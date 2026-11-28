@@ -6,13 +6,15 @@ The four review sweeps for `/build-docs-site` Phase 6. Run each pass fully befor
 
 > **Quoting.** Command values go in single quotes, and a `'` inside a value is written `'\''`: chat text in double quotes would let `$(…)` or backticks run before the command starts.
 
+> **Paths.** This checklist is read as a file, so its commands name the scripts where the workspace holds them, under `.claude/skills/ulysses/`. Those paths are relative to the workspace root — the launcher, where the Ulysses plugin is installed — so run them from there, whatever directory the site itself is being built in.
+
 ## Pass 1 — Leak grep (implementation-detail detection)
 
 **What it does:** Scans the project's dependency manifests to derive a list of installed packages, then greps documentation content for any mention of those names. Project-accurate detection, no hardcoded master list.
 
 **Run:**
 ```bash
-node .claude/skills/build-docs-site/scripts/leak-grep.mjs '{project-root}' '{docs-path}'
+node .claude/skills/ulysses/skills/build-docs-site/scripts/leak-grep.mjs '{project-root}' '{docs-path}'
 ```
 
 Optional flags:
@@ -41,7 +43,7 @@ Optional flags:
 
 **Run:**
 ```bash
-node .claude/skills/build-docs-site/scripts/forbidden-word-grep.mjs '{docs-path}' '{wordlist.json}' [--word-boundary] [--case-sensitive]
+node .claude/skills/ulysses/skills/build-docs-site/scripts/forbidden-word-grep.mjs '{docs-path}' '{wordlist.json}' [--word-boundary] [--case-sensitive]
 ```
 
 The `wordlist.json` was created during Phase 1 from the user's answers. Default options are case-insensitive, no word-boundary requirement.

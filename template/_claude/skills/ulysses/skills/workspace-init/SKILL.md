@@ -10,6 +10,8 @@ description: First-time workspace initialization, or joining a workspace a teamm
 
 Guided initialization for a newly scaffolded workspace. Clones repos, installs template components from the `.workspace-update/` payload, extracts team knowledge from documentation sources and prior Claude chat history, populates shared context, and configures the workspace for use.
 
+Scripts are named by where the workspace holds them, `.claude/skills/ulysses/scripts/<name>.mjs`, never through the plugin-root variable. The Ulysses plugin is installed there before this skill can run — by `npm create` with the rest of the template, by `--init` from the payload — and this skill is read as a file: a fresh `--init` workspace is sent to the payload's copy, where nothing is substituted. Every command below resolves from the workspace root as written, so run it there.
+
 Initialization runs once per workspace and ends by setting `workspace.initialized: true` in workspace.json. Every later person who clones that workspace runs this skill too — it detects the initialized workspace and runs the **join flow** instead, which sets up only the per-user, machine-local pieces.
 
 ## Choose the mode
@@ -42,25 +44,25 @@ A join sets up one person on one machine. It never touches tracked files, create
 1. **Report what is missing** — one line per piece from the join check, and say this run is a join, not an init.
 2. **User identity.** If `workspace.user` is unset, get the default from the team roster (`workspace.team`, gh:133):
    ```bash
-   node "${CLAUDE_PLUGIN_ROOT}/scripts/team-roster.mjs" --suggest --root .
+   node .claude/skills/ulysses/scripts/team-roster.mjs --suggest --root .
    ```
    It prints a `suggestion` and its `source`. That is the roster member whose forge login or git email matches this machine. Failing that, it is the OS username, mapped to its owner when the roster lists it as an alias. Ask "What name should be used for your user-scoped context? [{suggestion}]". List the roster's `members`, with their names, and the existing `folders`, so a returning person picks the one that is theirs. If the answer is an alias, use its owner, and say so: an alias is exactly the second folder this check exists to prevent. The name must match `^[A-Za-z0-9_-]+$`. Write it to `.claude/settings.local.json`, merging into any existing content rather than replacing it:
    ```json
    { "workspace": { "user": "{name}" } }
    ```
-   If the workspace has a roster (`roster: true`) and the name is not one of its members, this is a new team member. A join writes no tracked file, so it doesn't add them itself. Tell them to add themselves in their first change, with `node "${CLAUDE_PLUGIN_ROOT}/scripts/team-roster.mjs" --add '{name}' --detect --root .` (pass `--name '{display name}'` too). The session-start hook reminds them until they do.
+   If the workspace has a roster (`roster: true`) and the name is not one of its members, this is a new team member. A join writes no tracked file, so it doesn't add them itself. Tell them to add themselves in their first change, with `node .claude/skills/ulysses/scripts/team-roster.mjs --add '{name}' --detect --root .` (pass `--name '{display name}'` too). The session-start hook reminds them until they do.
 3. **Clone missing repos.** For each repo in `workspace.json` without `repos/{name}`: ask "Clone {name} from {remote}? [Y/n]", then `git clone -- '{remote}' 'repos/{name}'` (values go in single quotes, and a `'` inside a value is written `'\''`; the `--` keeps a remote that starts with `-` from being read as an option). If the entry names a `branch`, check that the clone is on it. A clone that fails (no access, wrong URL) is reported and skipped, never retried in a loop.
 
    With the clones in place — all of them, not only the ones this run made — register each on the workspace repo:
    ```bash
-   node "${CLAUDE_PLUGIN_ROOT}/scripts/repo-remotes.mjs" --root .
+   node .claude/skills/ulysses/scripts/repo-remotes.mjs --root .
    ```
    Claude Code Desktop matches a pull request to a chat through the remotes of the chat's folders, and a chat runs at the workspace root, so each clone needs a `repo-{name}` remote there carrying its origin. Without one, a PR opened in a project repo is not matched to the chat. A remote made this way cannot be pushed to, and no fetch reaches it. Report the lines the script prints, and name any clone it reports as a conflict.
 
 4. **Per-user folder.** If `workspace-context/team-member/{user}/` does not exist, create it. The generator in the next step builds an index only for folders that exist, so without it `CLAUDE.local.md` would import a missing file.
 5. **CLAUDE.local.md.** Run:
    ```bash
-   node "${CLAUDE_PLUGIN_ROOT}/scripts/generate-claude-local.mjs" --root .
+   node .claude/skills/ulysses/scripts/generate-claude-local.mjs --root .
    ```
    It writes `CLAUDE.local.md` from `workspace.user` and regenerates the workspace-context indexes, including the per-user one. If it refuses because a `CLAUDE.local.md` with different content exists, show the difference and ask before re-running with `--force`.
 6. **Report:**
@@ -113,7 +115,7 @@ For each repo in `workspace.json`:
 
 With the clones in place — all of them, not only the ones this step made — register each on the workspace repo:
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/repo-remotes.mjs" --root .
+node .claude/skills/ulysses/scripts/repo-remotes.mjs --root .
 ```
 Claude Code Desktop matches a pull request to a chat through the remotes of the chat's folders, and a chat runs at the workspace root, so each clone needs a `repo-{name}` remote there carrying its origin. Without one, a PR opened in a project repo is not matched to the chat. A remote made this way cannot be pushed to, and no fetch reaches it. Report the lines the script prints, and name any clone it reports as a conflict. Step 16 asks for `origin` alone, because from here on the repo's list of remotes is never empty.
 
@@ -193,7 +195,7 @@ What is left is what the workspace decides for itself, and each of those files i
 
 **Write the template baseline** now that the components are installed, so future `/workspace-update` runs can tell template changes from local edits (three-way classification):
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/classify-update.mjs" --root . --write-baseline --payload .workspace-update
+node .claude/skills/ulysses/scripts/classify-update.mjs --root . --write-baseline --payload .workspace-update
 ```
 It hashes the payload's verbatim files — run it before Step 14 deletes the payload.
 
@@ -334,7 +336,7 @@ MCP (Model Context Protocol) servers extend what Claude can do inside the worksp
 
 ### Step 12: Configure user identity and start the team roster
 
-If `.claude/settings.local.json` already holds a `workspace.user`, it is the default. The interactive `npm create` scaffold asks for it and writes it. Otherwise run `node "${CLAUDE_PLUGIN_ROOT}/scripts/team-roster.mjs" --suggest --root .` for the default. On a fresh workspace this is usually the OS username. If `workspace.json` arrived with a roster, it is whichever member's forge login or git email matches this machine. Ask: "What name should be used for your user-scoped context? [{default}]".
+If `.claude/settings.local.json` already holds a `workspace.user`, it is the default. The interactive `npm create` scaffold asks for it and writes it. Otherwise run `node .claude/skills/ulysses/scripts/team-roster.mjs --suggest --root .` for the default. On a fresh workspace this is usually the OS username. If `workspace.json` arrived with a roster, it is whichever member's forge login or git email matches this machine. Ask: "What name should be used for your user-scoped context? [{default}]".
 Save it to `.claude/settings.local.json`, keeping any other keys the file already has:
 ```json
 {
@@ -346,7 +348,7 @@ Save it to `.claude/settings.local.json`, keeping any other keys the file alread
 
 Then make the person initializing the first entry in the team roster (`workspace.json` → `workspace.team`). The roster is how later sessions tell that a teammate's name, forge login and git email belong to the same person, and notice when they drift apart. Ask "Start the team roster with you as its first member? [Y/n]". On yes:
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/team-roster.mjs" --add '{name}' --name '{git config user.name}' --detect --root .
+node .claude/skills/ulysses/scripts/team-roster.mjs --add '{name}' --name '{git config user.name}' --detect --root .
 ```
 `--detect` records this machine's forge login and git email. Leave out `--name` when git has no `user.name`. Each teammate adds their own entry in their first change after joining. On no, skip the roster: every roster check stays off until a team adds one.
 
@@ -404,9 +406,9 @@ Fix ALL issues found. This step must not be rushed.
 The root `CLAUDE.md` imports `workspace-context/canonical.md` and `workspace-context/index.md`, and `CLAUDE.local.md` imports this user's index. Nothing earlier in the flow writes them. Without them, the locked knowledge from Step 10 never reaches the main session, and the next session start reports "Setup incomplete". Create this user's folder if it is missing (`workspace-context/team-member/{user}/`), then run:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/generate-claude-local.mjs" --root .
-node "${CLAUDE_PLUGIN_ROOT}/scripts/build-workspace-context.mjs" --write --root .
-node "${CLAUDE_PLUGIN_ROOT}/scripts/build-workspace-context.mjs" --check --root .
+node .claude/skills/ulysses/scripts/generate-claude-local.mjs --root .
+node .claude/skills/ulysses/scripts/build-workspace-context.mjs --write --root .
+node .claude/skills/ulysses/scripts/build-workspace-context.mjs --check --root .
 ```
 
 The first writes `CLAUDE.local.md` from `workspace.user` and regenerates the indexes, including the per-user one. The second writes the shared catalogs, and `--check` must then report them current. `CLAUDE.local.md` and the per-user index are gitignored. `canonical.md` and `index.md` are tracked.

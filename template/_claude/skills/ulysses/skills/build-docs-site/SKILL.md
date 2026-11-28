@@ -236,9 +236,9 @@ While writing, draw from the Phase 2 sources. Each chapter may consolidate conte
 
 Walk through `checklists/review.md`. Four passes:
 
-1. **Leak grep** — `node .claude/skills/build-docs-site/scripts/leak-grep.mjs '{project-root}' '{docs-path}'`. For each hit, propose a replacement. User approves, rewrites, or marks acceptable.
+1. **Leak grep** — `node "${CLAUDE_PLUGIN_ROOT}/skills/build-docs-site/scripts/leak-grep.mjs" '{project-root}' '{docs-path}'`. For each hit, propose a replacement. User approves, rewrites, or marks acceptable.
 
-2. **Forbidden-word sweep** — `node .claude/skills/build-docs-site/scripts/forbidden-word-grep.mjs '{docs-path}' '{wordlist.json}'`. For each hit, user decides.
+2. **Forbidden-word sweep** — `node "${CLAUDE_PLUGIN_ROOT}/skills/build-docs-site/scripts/forbidden-word-grep.mjs" '{docs-path}' '{wordlist.json}'`. For each hit, user decides.
 
 3. **Coverage check** — verify every item in the existing-docs mapping is covered in the new site. Update mapping rows: `replaced`, `partial`, or `superseded`.
 
@@ -298,7 +298,7 @@ Reuse aggressively — if the same concept appears in multiple chapters, import 
 `checklists/pitfalls.md` has the full reference. The most important ones:
 
 - **CSS variables in SVG fill don't paint reliably** — always use `className={cls.fill.X}`, never `fill={...}`. The primitives already do this.
-- **Bulk migration regressions** — if you wrote chapter components with `fill={colors.X}` and need to migrate, run `python3 .claude/skills/build-docs-site/scripts/bulk-fill-migration.py {chapters-dir}`. The script handles duplicate `className=`, missing imports, and reports variable-bound fills for manual review.
+- **Bulk migration regressions** — if you wrote chapter components with `fill={colors.X}` and need to migrate, run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/build-docs-site/scripts/bulk-fill-migration.py" {chapters-dir}`. The script handles duplicate `className=`, missing imports, and reports variable-bound fills for manual review.
 - **Automated viewport screenshots can lie** — if a screenshot from the browser automation tool comes back blank, inspect the DOM via the tool's evaluate hook before assuming the diagram is broken.
 - **Arrowhead markers don't theme-switch** — acceptable cosmetic mismatch, or render two markers with media query switching.
 - **SSR for browser-only diagrams** — wrap any diagram that uses browser APIs in `<BrowserOnly>` with a function child. The primitives don't need this; it only matters if a chapter component uses `window` or `document`.

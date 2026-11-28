@@ -39,7 +39,7 @@ Two checks before anything is pushed. First the tag: if `v{version}` already exi
 git -C repos/{repo} ls-remote --exit-code origin 'refs/tags/v{version}'
 ```
 
-Second the release path. Build the repo's forge with `forgeConfigForRepo(root, '{repo}', ws)` from `.claude/skills/ulysses/scripts/merge-mode.mjs` — it picks the adapter from the repo's own origin, so a GitLab repo gets the gitlab adapter whatever `workspace.forge` says — and decide now who creates the release (Step 6): the repo's CI, or this skill. If the flow needs something the forge cannot do, stop here — past this point the tag is pushed, and a publish that cannot run is much harder to unwind.
+Second the release path. Build the repo's forge with `forgeConfigForRepo(root, '{repo}', ws)` from `"${CLAUDE_PLUGIN_ROOT}/scripts/merge-mode.mjs"` — it picks the adapter from the repo's own origin, so a GitLab repo gets the gitlab adapter whatever `workspace.forge` says — and decide now who creates the release (Step 6): the repo's CI, or this skill. If the flow needs something the forge cannot do, stop here — past this point the tag is pushed, and a publish that cannot run is much harder to unwind.
 
 **Step 3: Bump on a branch**
 

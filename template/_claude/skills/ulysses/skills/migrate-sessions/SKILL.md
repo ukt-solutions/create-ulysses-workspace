@@ -5,7 +5,7 @@ description: Drain the work sessions a workspace still holds under the old sessi
 
 # Migrate Sessions
 
-Drain the sessions a workspace still holds under the old session lifecycle. New work already starts as a task — nothing selects the lifecycle any more — so every entry under the sessions directory is work from before the task lifecycle, and this skill is how each one leaves it: landed through a pull request, or archived out of the way. The script is `.claude/skills/ulysses/scripts/migrate-sessions.mjs`; this skill is the operator procedure around it.
+Drain the sessions a workspace still holds under the old session lifecycle. New work already starts as a task — nothing selects the lifecycle any more — so every entry under the sessions directory is work from before the task lifecycle, and this skill is how each one leaves it: landed through a pull request, or archived out of the way. The script is run as `node "${CLAUDE_PLUGIN_ROOT}/scripts/migrate-sessions.mjs"`; this skill is the operator procedure around it.
 
 **Scope rule, before anything else: this skill acts only on the workspace it is run in.** Never read, inventory, or act on any other workspace or directory — even if asked to "do them all." Each workspace runs its own migration from its own root, by its own operator, on its own schedule.
 
