@@ -303,6 +303,41 @@ assertEq(PLUGIN_ROOT, '.claude/skills/ulysses', 'the plugin installs at .claude/
     assertEq(rewriteLegacyPaths(text, null), rewriteLegacyPaths(text), 'rewriteLegacyPaths given null follows every reference, as the one-argument form does');
   }
   assertEq(rewriteLegacyPaths('', known), '', 'rewriteLegacyPaths of empty text is empty');
+
+  // ---- rewriteFollowsAnchoredReference ----
+  // A reference with an anchor is looked up without the anchor, which stays
+  // in the text.
+  for (const [text, expected, what] of [
+    ['see .claude/scripts/chat-record.mjs#L10', 'see .claude/skills/ulysses/scripts/chat-record.mjs#L10', 'a held file with a line anchor'],
+    ['`.claude/scripts/trackers/#adapters`', '`.claude/skills/ulysses/scripts/trackers/#adapters`', 'a held folder with an anchor'],
+    ['`.claude/scripts/gone.mjs#L10`', '`.claude/scripts/gone.mjs#L10`', "a file the plugin does not hold, anchor or not"],
+  ]) {
+    assertEq(rewriteLegacyPaths(text, known), expected, `rewriteFollowsAnchoredReference: ${what}`);
+  }
+
+  // ---- rewriteFollowsSlashlessFolder ----
+  // A folder named without its trailing slash is a folder all the same when
+  // a held file lies in it.
+  for (const [text, expected, what] of [
+    ['the adapters in `.claude/scripts/trackers`', 'the adapters in `.claude/skills/ulysses/scripts/trackers`', 'a folder holding a held file'],
+    ['`.claude/scripts/forges`', '`.claude/scripts/forges`', 'a folder holding none'],
+    ['`.claude/scripts/chat-record`', '`.claude/scripts/chat-record`', 'the start of a held file\'s name, which is no folder'],
+  ]) {
+    assertEq(rewriteLegacyPaths(text, known), expected, `rewriteFollowsSlashlessFolder: ${what}`);
+  }
+
+  // ---- rewriteLeavesVariableReference ----
+  // A reference completed by a shell variable names no file the set can
+  // know, and stays as it is.
+  for (const [text, what] of [
+    ['node .claude/scripts/$NAME.mjs', 'a shell variable'],
+    ['node ".claude/scripts/${name}.mjs"', 'a braced one'],
+    ['node "$DIR"/.claude/scripts/$NAME.mjs', 'beside a variable before the path'],
+  ]) {
+    assertEq(rewriteLegacyPaths(text, known), text, `rewriteLeavesVariableReference: ${what}`);
+    assertEq(rewriteLegacyPaths(text), text.replace('.claude/scripts/', '.claude/skills/ulysses/scripts/'),
+      `rewriteLeavesVariableReference: without the set the reference is followed, ${what}`);
+  }
 }
 
 // 7. hookNameFromCommand: the hook an old registration runs
@@ -345,6 +380,8 @@ assertEq(PLUGIN_ROOT, '.claude/skills/ulysses', 'the plugin installs at .claude/
   ]) {
     assertEq(hookNameFromCommand(entry), expected, `hookNameFromCommand of ${what}`);
   }
+  // The first script named is the hook, whatever follows it in the command.
+  assertEq(hookNameFromCommand('node .claude/hooks/a.mjs && node .claude/hooks/b.mjs'), 'a', 'hookNameFromCommand of a command naming two scripts');
 }
 
 // 8. rewriteHookPath: a registration with its script's path followed to the
@@ -370,7 +407,14 @@ assertEq(PLUGIN_ROOT, '.claude/skills/ulysses', 'the plugin installs at .claude/
     [{ type: 'command', command: 'node', args: ['$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.mjs', '--verbose'], timeout: 30 },
       { type: 'command', command: 'node', args: ['$CLAUDE_PROJECT_DIR/.claude/skills/ulysses/hooks/session-start.mjs', '--verbose'], timeout: 30 }, 'the exec form, the other arguments and the timeout kept'],
     [{ command: 'node', args: ['--trace-warnings', '.claude/hooks/session-start.mjs', '.claude/hooks/session-start.mjs'] },
-      { command: 'node', args: ['--trace-warnings', '.claude/skills/ulysses/hooks/session-start.mjs', '.claude/hooks/session-start.mjs'] }, 'the first element that names the script, and no other'],
+      { command: 'node', args: ['--trace-warnings', '.claude/skills/ulysses/hooks/session-start.mjs', '.claude/skills/ulysses/hooks/session-start.mjs'] }, 'each element that names the script'],
+    // Every occurrence, and in every string of the registration.
+    [{ command: 'node .claude/hooks/session-start.mjs && node .claude/hooks/session-start.mjs' },
+      { command: 'node .claude/skills/ulysses/hooks/session-start.mjs && node .claude/skills/ulysses/hooks/session-start.mjs' }, 'a path named twice in one command'],
+    [{ command: 'node', args: ['.claude/hooks/session-start.mjs; .claude\\hooks\\subagent-start.mjs', '--hook', '.claude/hooks/session-start.mjs'] },
+      { command: 'node', args: ['.claude/skills/ulysses/hooks/session-start.mjs; .claude\\skills\\ulysses\\hooks\\subagent-start.mjs', '--hook', '.claude/skills/ulysses/hooks/session-start.mjs'] }, 'every occurrence in an element, and every element'],
+    [{ type: 'command', command: 'node .claude/hooks/session-start.mjs', args: ['--hook', '.claude/hooks/subagent-start.mjs'] },
+      { type: 'command', command: 'node .claude/skills/ulysses/hooks/session-start.mjs', args: ['--hook', '.claude/skills/ulysses/hooks/subagent-start.mjs'] }, 'the command and the args alike'],
     // Nothing to follow: the registration comes back as it went in.
     [{ type: 'command', command: 'node', args: [`${PLUGIN}/hooks/session-start.mjs`] }, null, 'a registration already pointed at the plugin'],
     [{ type: 'command', command: 'echo hi' }, null, 'a registration naming no script'],

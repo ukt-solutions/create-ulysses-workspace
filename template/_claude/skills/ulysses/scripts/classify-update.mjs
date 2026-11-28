@@ -156,7 +156,9 @@
 //                scripts are still installed: the move has not happened yet,
 //                and the plugin would run every hook the workspace switched
 //                off before the update. False once anything is to be
-//                retired, changed or disabled, and false after the move.
+//                retired, changed or disabled, once the legacy scripts are
+//                gone, and once the hook migration has run: its list in
+//                workspace.json, workspace.disabledHooks, is then an array.
 //                `keep` — [{ event, index }]: registrations naming no shipped
 //                hook. The workspace's own, left exactly where they are.
 //   staleTests — *.test.mjs files under .claude/ with no payload counterpart.
@@ -265,8 +267,11 @@
 //                      registration goes, and so does the hooks key once no
 //                      event is left) and the hooks to disable are added to
 //                      workspace.json's workspace.disabledHooks — after the
-//                      entries already there, none twice. The operator's
-//                      answers to the changed registrations ride along:
+//                      entries already there, none twice. Every run leaves
+//                      the list there, empty when nothing is to be disabled:
+//                      it is what tells a later pass the migration has run.
+//                      The operator's answers to the changed registrations
+//                      ride along:
 //     --plugin-hooks 'Event/hook,…'
 //                      the plugin's registration is taken: every
 //                      registration of that hook on that event is retired.
@@ -295,9 +300,10 @@
 //                      two writes is safe to run again — with the same
 //                      answers, which the changed registration still waits
 //                      for. Both files are worked out before either is
-//                      written, so a workspace.json that is missing or does
-//                      not parse is refused with settings.json untouched, and
-//                      each is written in the line endings it already has.
+//                      written, so a workspace.json that is missing, does not
+//                      parse or holds a disabledHooks that is not an array is
+//                      refused with settings.json untouched, and each is
+//                      written in the line endings it already has.
 //                      Prints JSON { retired, kept, disabled } — `kept` the
 //                      registrations rewritten, `disabled` the list as it
 //                      stands afterwards.
@@ -1050,7 +1056,10 @@ function changedEntry(event, name, workspace, base, workspaceMatcher, baseMatche
  * being installed says the move has not happened yet and the plugin is about
  * to run every hook the workspace had switched off; the operator is asked
  * whether to keep them all off. It is false once anything is to be retired,
- * changed or disabled, and once the legacy scripts are gone.
+ * changed or disabled, and once the legacy scripts are gone. A run of the
+ * migration that precedes the move leaves the same state behind — nothing
+ * registered, scripts in place — so it is false once the migration has run,
+ * which workspace.disabledHooks being an array says: every run writes it.
  *
  * A registration naming anything else is the workspace's own and goes to
  * `keep`. Nothing here is written: --apply-hook-migration acts on the lists.
@@ -1153,12 +1162,26 @@ function hookMigration(absRoot, absPayload, baseline) {
   // The all-off question. No shipped hook is registered, none is named to be
   // disabled, and the legacy scripts are still installed — the move has not
   // happened yet. The plugin would otherwise start running every hook this
-  // workspace switched off before the update, with nothing to stop it.
+  // workspace switched off before the update, with nothing to stop it. A run
+  // of this migration that precedes the move leaves the same state behind,
+  // so the list it writes in workspace.json puts the question off.
   migration.askAllOff = migration.retire.length === 0
     && migration.changed.length === 0
     && migration.disable.length === 0
+    && !disabledHooksListed(absRoot)
     && [...shipped].some((name) => isRegularFileAt(join(absRoot, '.claude', 'hooks', `${name}.mjs`)));
   return migration;
+}
+
+// Whether workspace.json carries workspace.disabledHooks as an array — the
+// mark of a hook migration already applied, since every run leaves that list
+// and nothing else writes the key.
+function disabledHooksListed(absRoot) {
+  try {
+    return Array.isArray(JSON.parse(readFileSync(join(absRoot, 'workspace.json'), 'utf8'))?.workspace?.disabledHooks);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -1824,7 +1847,14 @@ function retireRegistrations(hooks, retire) {
 /**
  * The hooks the update switches off, added to workspace.json's
  * workspace.disabledHooks after the entries already there and none twice.
- * Returns the config to write, or null when the list needs no change.
+ * Returns the config to write, or null when the list already stands as it
+ * should.
+ *
+ * Every run of the hook migration leaves the list there, empty when nothing
+ * is to be disabled. No template wrote the key before the plugin, so a list
+ * says the migration has run — which is what keeps a later pass from asking
+ * the all-off question. A value of another kind cannot be added to, and is
+ * refused rather than replaced.
  */
 function withDisabledHooks(absRoot, disable) {
   let config;
@@ -1837,10 +1867,14 @@ function withDisabledHooks(absRoot, disable) {
     throw new Error('the hooks to disable cannot be recorded: workspace.json does not hold a JSON object — fix it before applying the hook migration; nothing was written');
   }
   const workspace = isPlainObject(config.workspace) ? config.workspace : {};
-  const listed = Array.isArray(workspace.disabledHooks) ? workspace.disabledHooks : [];
-  const missing = disable.filter((name) => !listed.includes(name));
-  if (missing.length === 0) return null;
-  return { ...config, workspace: { ...workspace, disabledHooks: [...listed, ...missing] } };
+  const listed = workspace.disabledHooks;
+  if (listed !== undefined && !Array.isArray(listed)) {
+    throw new Error('the hooks to disable cannot be recorded: workspace.disabledHooks is not an array — fix it before applying the hook migration; nothing was written');
+  }
+  const entries = listed ?? [];
+  const missing = disable.filter((name) => !entries.includes(name));
+  if (Array.isArray(listed) && missing.length === 0) return null;
+  return { ...config, workspace: { ...workspace, disabledHooks: [...entries, ...missing] } };
 }
 
 /**
@@ -1975,12 +2009,13 @@ function applyHookMigration({ root, payload, baseline, pluginHooks = [], keepHoo
   }
 
   const toDisable = [...new Set([...hookMigration.disable, ...keep, ...allOff])];
-  const config = toDisable.length > 0 ? withDisabledHooks(absRoot, toDisable) : null;
+  const config = withDisabledHooks(absRoot, toDisable);
 
-  // The disable list goes first. Adding to it repeats nothing — a name
-  // already listed is left as it is — so a crash between the two writes is
-  // safe to run again: the second run retires what the first did not reach,
-  // and adds nothing twice.
+  // The list goes first, and every run leaves it there — the mark that the
+  // migration has run. Adding to it repeats nothing — a name already listed
+  // is left as it is — so a crash between the two writes is safe to run
+  // again: the second run retires what the first did not reach, and adds
+  // nothing twice.
   if (config) writeJsonText(join(absRoot, 'workspace.json'), JSON.stringify(config, null, 2) + '\n');
   if (settings) writeJsonText(settingsPath, JSON.stringify(settings, null, 2) + '\n');
 

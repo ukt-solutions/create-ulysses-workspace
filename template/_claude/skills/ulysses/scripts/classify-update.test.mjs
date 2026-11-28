@@ -2793,13 +2793,12 @@ console.log('# classify-update');
   {
     // The plugin's registration is taken: all ten go, and no hook is disabled.
     const taken = nineHooked();
-    const workspaceBefore = bytesOf(taken.root, 'workspace.json');
     assertEq(runCli(['--apply-hook-migration', '--root', taken.root]).status, 1, 'answeredAfterRefusalDisablesNothingWrongly: the run with no answer is refused');
     const r = runCli(['--apply-hook-migration', '--root', taken.root, '--plugin-hooks', 'SessionEnd/session-end']);
     assertEq([r.status, r.json.retired.length, r.json.kept, r.json.disabled], [0, 10, [], []],
       'answeredAfterRefusalDisablesNothingWrongly: the answered run retires all ten registrations, the changed one among them, and disables nothing');
-    assertEq([bytesOf(taken.root, 'workspace.json'), readJson(taken.root, '.claude/settings.json').hooks], [workspaceBefore, undefined],
-      'answeredAfterRefusalDisablesNothingWrongly: workspace.json is byte-identical — the eight hooks a refused run would have retired are not disabled — and no registration is left');
+    assertEq([readJson(taken.root, 'workspace.json').workspace.disabledHooks, readJson(taken.root, '.claude/settings.json').hooks], [[], undefined],
+      'answeredAfterRefusalDisablesNothingWrongly: disabledHooks is written empty — the eight hooks a refused run would have retired are not disabled — and no registration is left');
 
     // The workspace's own registration is kept: it is the only hook disabled.
     const { root } = nineHooked();
@@ -2823,15 +2822,25 @@ console.log('# classify-update');
     // The plugin's registration is taken: session-end is retired with the rest.
     {
       const { root } = nineHooked();
-      const workspaceJsonBefore = bytesOf(root, 'workspace.json');
       const first = runCli(['--apply-hook-migration', '--root', root, '--plugin-hooks', 'SessionEnd/session-end']);
       assertEq([first.status, first.json.retired.length, first.json.kept, first.json.disabled], [0, 10, [], []],
         'rerunAfterChangedDoesNotDisable: the first run retires all ten registrations, the changed one among them, and disables nothing');
+      assertEq(readJson(root, 'workspace.json').workspace.disabledHooks, [], 'the list is written empty: nothing is disabled');
       assertEq(readJson(root, '.claude/settings.json').hooks, undefined, 'no registration is left in settings.json');
+      const workspaceJsonAfterFirst = bytesOf(root, 'workspace.json');
+      const settingsAfterFirst = bytesOf(root, '.claude/settings.json');
       const second = runCli(['--apply-hook-migration', '--root', root]);
       assertEq([second.status, second.json.retired, second.json.disabled], [0, [], []],
         'rerunAfterChangedDoesNotDisable: the second run returns disabled: [] — the hooks the first run retired are not switched off');
-      assertEq(readFileSync(join(root, 'workspace.json'), 'utf8'), workspaceJsonBefore, 'and workspace.json is unchanged — no disabledHooks key was written');
+      assertEq(bytesOf(root, 'workspace.json'), workspaceJsonAfterFirst, 'and workspace.json is unchanged — the list stays empty');
+
+      // The same command again has nothing left to answer: it is refused, and
+      // writes nothing. A rerun of the update is what resumes an interrupted
+      // one, by classifying again.
+      const repeated = runCli(['--apply-hook-migration', '--root', root, '--plugin-hooks', 'SessionEnd/session-end']);
+      assertEq([repeated.status, bytesOf(root, 'workspace.json'), bytesOf(root, '.claude/settings.json')],
+        [1, workspaceJsonAfterFirst, settingsAfterFirst], 'rerunAfterChangedDoesNotDisable: the same command again is refused with exit 1 and writes nothing');
+      assertTrue(repeated.stderr.includes('names no changed registration in this pass'), 'rerunAfterChangedDoesNotDisable: the refusal says why');
       rmSync(root, { recursive: true, force: true });
     }
 
@@ -2982,8 +2991,8 @@ console.log('# classify-update');
     assertEq(r.json.disabled, [], 'pluginAnswerRetiresChanged: nothing is disabled');
     assertEq(readJson(fx.root, '.claude/settings.json'), { permissions: { allow: ['Bash(git:*)'], deny: [] } },
       'pluginAnswerRetiresChanged: they are out of settings.json — both events are left with nothing and go, the hooks key with them — and the rest is as it was');
-    assertTrue(!existsSync(join(fx.root, 'workspace.json')) || !('disabledHooks' in readJson(fx.root, 'workspace.json').workspace),
-      'pluginAnswerRetiresChanged: workspace.json is untouched');
+    assertEq(readJson(fx.root, 'workspace.json').workspace.disabledHooks, [],
+      'pluginAnswerRetiresChanged: nothing is disabled — the list is written empty');
     rmSync(fx.root, { recursive: true, force: true });
   }
 
@@ -3093,6 +3102,28 @@ console.log('# classify-update');
       'keepRewritesExecFormArgs: with no base an exec-form registration of a shipped hook is retired with the rest');
     rmSync(fx.root, { recursive: true, force: true });
     rmSync(noBase.root, { recursive: true, force: true });
+  }
+
+  // ---- keepRewritesEveryOccurrence ----
+  // A command may name its script more than once, and so may an argument:
+  // every occurrence is followed, so that none is left on the script the
+  // move takes.
+  {
+    const fx = staged((settings) => {
+      settings.hooks.SessionStart[0].hooks[1].command = 'node .claude/hooks/session-start.mjs --log .claude/hooks/session-start.mjs';
+      settings.hooks.PreToolUse[0].hooks[1] = {
+        type: 'command', command: 'node', args: ['.claude/hooks/repo-write-detection.mjs', '--hook', '.claude/hooks/repo-write-detection.mjs'],
+      };
+    });
+    assertEq(changedPairs(fx.root), ['SessionStart/session-start', 'PreToolUse/repo-write-detection'], 'keepRewritesEveryOccurrence: both registrations are changed');
+    const r = runCli(['--apply-hook-migration', '--root', fx.root, '--keep-hooks', 'session-start, repo-write-detection']);
+    assertEq([r.status, r.json.kept.length], [0, 2], `keepRewritesEveryOccurrence: both are kept (stderr: ${r.stderr.trim().slice(0, 200)})`);
+    const { SessionStart, PreToolUse } = readJson(fx.root, '.claude/settings.json').hooks;
+    assertEq([SessionStart[0].hooks[0].command, PreToolUse[0].hooks[0].args], [
+      'node .claude/skills/ulysses/hooks/session-start.mjs --log .claude/skills/ulysses/hooks/session-start.mjs',
+      ['.claude/skills/ulysses/hooks/repo-write-detection.mjs', '--hook', '.claude/skills/ulysses/hooks/repo-write-detection.mjs'],
+    ], 'keepRewritesEveryOccurrence: every path in the command, and in each argument, is followed');
+    rmSync(fx.root, { recursive: true, force: true });
   }
 
   // ---- keepOnAlreadyMovedIsNoop ----
@@ -3296,6 +3327,111 @@ console.log('# classify-update');
     assertEq(after.hookMigration, { retire: [], disable: [], changed: [], keep: [{ event: 'SessionStart', index: 0 }], askAllOff: false },
       'askAllOffAfterMove: once the legacy hook scripts are gone, there is nothing the plugin would take over from');
     rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- askAllOffStillTrueBeforeMigration ----
+  // The question is for a workspace that registers none of the shipped hooks
+  // while their scripts are installed and has not been through the hook
+  // migration: nothing in workspace.json says it has. What says so is a list;
+  // a value of another kind is none.
+  {
+    const { root } = setup029();
+    editSettings(root, (settings) => {
+      delete settings.hooks.PreToolUse;
+      settings.hooks.SessionStart = [{ hooks: [{ type: 'command', command: 'echo "tool used"' }] }];
+    });
+    assertTrue(!('disabledHooks' in readJson(root, 'workspace.json').workspace), 'askAllOffStillTrueBeforeMigration: the fixture has no disabledHooks key');
+    assertEq(classifyUpdate({ root }).hookMigration, { retire: [], disable: [], changed: [], keep: [{ event: 'SessionStart', index: 0 }], askAllOff: true },
+      'askAllOffStillTrueBeforeMigration: legacy scripts installed, nothing registered, no list — the question is still asked');
+    const config = readJson(root, 'workspace.json');
+    putJson(root, 'workspace.json', { ...config, workspace: { ...config.workspace, disabledHooks: 'none' } });
+    assertEq(classifyUpdate({ root }).hookMigration.askAllOff, true, 'askAllOffStillTrueBeforeMigration: a disabledHooks that is not an array is no mark');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- askAllOffFalseAfterMigrationBeforeMove ----
+  // The hook migration runs before the move, and a rerun between the two finds
+  // no shipped hook registered and the legacy scripts still in place — the
+  // state the all-off question is read from. Answered "off" there, it would
+  // switch off every hook the plugin registers. What tells a migration
+  // already applied from a workspace that never registered the hooks is the
+  // list the migration leaves in workspace.json.
+  {
+    const { root } = setup029();
+    putJson(root, '.claude/settings.json', settings029({
+      SessionStart: [{ hooks: [oldHook('session-start', { timeout: 30000 })] }],
+      PreToolUse: [{ hooks: [oldHook('repo-write-detection')] }],
+    }));
+    const first = runCli(['--apply-hook-migration', '--root', root]);
+    assertEq([first.status, first.json.retired.map((entry) => entry.hook)], [0, ['session-start', 'repo-write-detection']],
+      `askAllOffFalseAfterMigrationBeforeMove: the first run retires both (stderr: ${first.stderr.trim().slice(0, 200)})`);
+    assertTrue(existsSync(join(root, legacy('hooks/session-start.mjs'))), 'askAllOffFalseAfterMigrationBeforeMove: the legacy scripts are still in place — the move has not run');
+    assertEq(classifyUpdate({ root }).hookMigration, { retire: [], disable: [], changed: [], keep: [], askAllOff: false },
+      'askAllOffFalseAfterMigrationBeforeMove: a rerun after the hook migration and before the move does not ask the all-off question');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- askAllOffFalseAfterAllKept ----
+  // The changed registration answered "keep": it is the workspace's own
+  // afterwards, nothing is left to retire, and the scripts are still in
+  // place before the move. The list the run wrote says the migration has run.
+  {
+    const { root } = nineHooked();
+    const r = runCli(['--apply-hook-migration', '--root', root, '--keep-hooks', 'session-end']);
+    assertEq([r.status, r.json.kept.map((entry) => entry.hook), r.json.disabled], [0, ['session-end'], ['session-end']],
+      `askAllOffFalseAfterAllKept: the run keeps the changed registration (stderr: ${r.stderr.trim().slice(0, 200)})`);
+    assertEq(classifyUpdate({ root }).hookMigration, { retire: [], disable: [], changed: [], keep: [{ event: 'SessionEnd', index: 0 }], askAllOff: false },
+      'askAllOffFalseAfterAllKept: a rerun does not ask the all-off question');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- migrationAlwaysWritesDisabledHooksArray ----
+  // Every run of the hook migration writes workspace.disabledHooks, an empty
+  // list when there is nothing to disable: a run that only retires, one with
+  // nothing to do, and the all-off answer. No template before the plugin
+  // wrote the key, so a list there always means the migration has run. A
+  // value of another kind is refused, never replaced.
+  {
+    // Retire only: every shipped hook registered as shipped, so none is disabled.
+    const { root } = setup029();
+    put(root, 'workspace.json', crlf(bytesOf(root, 'workspace.json')));
+    const r = runCli(['--apply-hook-migration', '--root', root]);
+    assertEq([r.status, r.json.retired.length, r.json.disabled], [0, 5, []], `migrationAlwaysWritesDisabledHooksArray: the run retires five (stderr: ${r.stderr.trim().slice(0, 200)})`);
+    assertEq(readJson(root, 'workspace.json'), {
+      workspace: { name: 'fixture', initialized: true, templateVersion: '0.29.0', disabledHooks: [] },
+      repos: {},
+    }, 'migrationAlwaysWritesDisabledHooksArray: a run that retires only leaves an empty list, and changes nothing else');
+    assertTrue(isCrlf(bytesOf(root, 'workspace.json')), 'migrationAlwaysWritesDisabledHooksArray: and the file keeps its line endings');
+    const after = bytesOf(root, 'workspace.json');
+    assertEq([runCli(['--apply-hook-migration', '--root', root]).status, bytesOf(root, 'workspace.json')], [0, after],
+      'migrationAlwaysWritesDisabledHooksArray: a rerun leaves the list as it is');
+
+    // Nothing to do at all — no registration, no script: the list is written all the same.
+    const idle = setup029();
+    editSettings(idle.root, (settings) => { delete settings.hooks; });
+    rmSync(join(idle.root, '.claude/hooks'), { recursive: true });
+    const idleRun = runCli(['--apply-hook-migration', '--root', idle.root]);
+    assertEq([idleRun.status, readJson(idle.root, 'workspace.json').workspace.disabledHooks], [0, []],
+      `migrationAlwaysWritesDisabledHooksArray: a run with nothing to do writes an empty list (stderr: ${idleRun.stderr.trim().slice(0, 200)})`);
+
+    // The all-off answer with no hook it can name.
+    const off = setup029();
+    rmSync(join(off.root, '.claude/.template-baseline.json'));
+    put(off.payload, `${PLUGIN}/hooks/hooks.json`, '{ not json\n');
+    editSettings(off.root, (settings) => { delete settings.hooks; });
+    const offRun = runCli(['--apply-hook-migration', '--root', off.root, '--all-hooks-off']);
+    assertEq([offRun.status, readJson(off.root, 'workspace.json').workspace.disabledHooks], [0, []],
+      `migrationAlwaysWritesDisabledHooksArray: --all-hooks-off with no hook to name writes an empty list (stderr: ${offRun.stderr.trim().slice(0, 200)})`);
+
+    // A value of another kind: the run stops before either file is touched.
+    const odd = setup029();
+    putJson(odd.root, 'workspace.json', { ...readJson(odd.root, 'workspace.json'), workspace: { ...readJson(odd.root, 'workspace.json').workspace, disabledHooks: 'none' } });
+    const oddBefore = snapshot(odd.root);
+    const oddRun = runCli(['--apply-hook-migration', '--root', odd.root]);
+    assertEq(oddRun.status, 1, `migrationAlwaysWritesDisabledHooksArray: a disabledHooks that is not an array is refused (stderr: ${oddRun.stderr.trim().slice(0, 200)})`);
+    assertTrue(oddRun.stderr.includes('disabledHooks'), 'migrationAlwaysWritesDisabledHooksArray: the refusal names the key');
+    assertEq(snapshot(odd.root), oddBefore, 'migrationAlwaysWritesDisabledHooksArray: the value is not replaced and nothing was retired');
+    for (const dir of [root, idle.root, off.root, odd.root]) rmSync(dir, { recursive: true, force: true });
   }
 
   // ---- allOffAnswerDisablesEveryHook ----

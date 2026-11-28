@@ -307,7 +307,9 @@ The skill carries the move out through the classifier's two apply modes. They ar
 - `classify-update.mjs --apply-moves`, with `--shadow 'skill,…'` for the skills kept at their old path.
 - `classify-update.mjs --apply-hook-migration`, with `--plugin-hooks 'Event/hook,…'` for the registrations the plugin takes over, `--keep-hooks 'hook,…'` for the ones the workspace keeps, and `--all-hooks-off` for a workspace that registers none of them.
 
-The hook migration runs first, while the old hook scripts are still in place, and the move follows. Each classifies the workspace again as it starts and writes only under the root it is given, so an interrupted update is safe to run again: neither repeats work it has already done.
+The hook migration runs first, while the old hook scripts are still in place, and the move follows. Each classifies the workspace again as it starts and writes only under the root it is given, so rerunning `/workspace-update` after an interruption asks only what is still open and repeats nothing that is done. The hook migration records that it has run by writing `workspace.disabledHooks`, an empty list when there is nothing to disable; that list is what keeps the rerun from asking the all-off question again.
+
+One window stays open. An update interrupted after the hook step and before the move can leave a kept registration pointing at the plugin's copy of a script the move has not written yet. That hook fails to start until `/workspace-update` is rerun and completes the move.
 
 ## Upgrading to v0.10.0 (in-worktree session layout)
 

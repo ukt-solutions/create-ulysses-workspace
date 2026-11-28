@@ -160,21 +160,20 @@ const LEGACY_REFERENCE = /\.claude\/(scripts|hooks|lib|agents|recipes)\/[^\s\\`'
  *
  * `held` is the set of files the plugin holds, each as the workspace-relative
  * path it had before the plugin. Given it, a reference is followed only when
- * what it names is among them: a file by its path; a bare folder, a glob or a
- * placeholder by the folder holding one. A reference to a script or an agent
- * of the workspace's own names a file that never moved — it is still where
- * the text says, and the text stays as it is. Without the set every reference
- * is followed.
+ * what it names is among them: a file by its path, an anchor (`#L10`) aside;
+ * a folder, a glob or a placeholder by the folder holding one, trailing slash
+ * or none. A reference to a script or an agent of the workspace's own names a
+ * file that never moved — it is still where the text says, and the text stays
+ * as it is, as does one completed by a shell variable. Without the set every
+ * reference is followed.
  */
 export function rewriteLegacyPaths(text, held = null) {
   if (held === null) return text.replace(LEGACY_LOCATION, `${PLUGIN_ROOT}/$1/`);
   const moved = (reference) => reference.replace(LEGACY_LOCATION, `${PLUGIN_ROOT}/$1/`);
   return text.replace(LEGACY_REFERENCE, (reference) => {
-    const named = reference.replace(/\.+$/, '');
-    const folder = named.endsWith('/');
-    return held.has(named) || (folder && [...held].some((path) => path.startsWith(named)))
-      ? moved(reference)
-      : reference;
+    const named = reference.split('#')[0].replace(/\.+$/, '');
+    const folder = named.endsWith('/') ? named : `${named}/`;
+    return held.has(named) || [...held].some((path) => path.startsWith(folder)) ? moved(reference) : reference;
   });
 }
 
@@ -182,6 +181,9 @@ export function rewriteLegacyPaths(text, held = null) {
 // read as either slash: a workspace on Windows spells the path with
 // backslashes, and git's autocrlf aside, a hand-edited one may mix them.
 const HOOK_SCRIPT = /\.claude([\\/])hooks([\\/])([a-z0-9-]+)\.mjs/;
+// The same path at every occurrence, for following it; the name is read from
+// the first.
+const HOOK_SCRIPTS = /\.claude([\\/])hooks([\\/])([a-z0-9-]+)\.mjs/g;
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -220,18 +222,17 @@ export function hookNameFromCommand(commandOrEntry) {
  * plugin's copy, and nothing else about it touched: not the form it is in,
  * not what comes before the path — a project directory, quoted or not — nor
  * what follows it, its arguments. The separators stay as they were spelled,
- * and the inserted ones take the style of the first. The path is followed
- * where the registration names it, in `command` or in the element of `args`
- * that names it. A registration that names no old path comes back as it is.
+ * and the inserted ones take the style of the first. Every occurrence is
+ * followed, in `command` and in each element of `args` that names one. A
+ * registration that names no old path comes back as it is.
  */
 export function rewriteHookPath(entry) {
   if (!isPlainObject(entry)) return entry;
-  const followed = (text) => text.replace(HOOK_SCRIPT, (_match, first, second, name) => `.claude${first}skills${first}ulysses${first}hooks${second}${name}.mjs`);
-  if (hookNameFromCommand(entry.command) !== null) return { ...entry, command: followed(entry.command) };
-  const args = Array.isArray(entry.args) ? entry.args : [];
-  const at = args.findIndex((arg) => hookNameFromCommand(arg) !== null);
-  if (at === -1) return entry;
-  const next = [...args];
-  next[at] = followed(args[at]);
-  return { ...entry, args: next };
+  const followed = (text) => text.replace(HOOK_SCRIPTS, (_match, first, second, name) => `.claude${first}skills${first}ulysses${first}hooks${second}${name}.mjs`);
+  const command = typeof entry.command === 'string' ? followed(entry.command) : entry.command;
+  const args = Array.isArray(entry.args) && entry.args.map((arg) => (typeof arg === 'string' ? followed(arg) : arg));
+  if (command === entry.command && (!args || args.every((arg, at) => arg === entry.args[at]))) return entry;
+  const next = args ? { ...entry, args } : { ...entry };
+  if (command !== entry.command) next.command = command;
+  return next;
 }
