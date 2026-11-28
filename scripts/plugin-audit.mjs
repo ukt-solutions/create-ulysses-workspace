@@ -18,11 +18,14 @@
 //                              seconds
 //   checkSettingsHasNoHooks  — the template's settings.json registers no
 //                              hooks of its own
-//   checkNoLegacyPaths       — the plugin's skills and agents name the
-//                              machinery where the plugin keeps it, address
-//                              the agents through the plugin's namespace, and
-//                              keep the plugin-root substitution out of
-//                              /workspace-update
+//   checkHooksRegistered     — every hook the plugin ships is registered in
+//                              hooks.json
+//   checkNoLegacyPaths       — the plugin's markdown, the rules and
+//                              CLAUDE.md.tmpl name the machinery where the
+//                              plugin keeps it, address the agents through the
+//                              plugin's namespace, and use the plugin-root
+//                              substitution only where it is substituted: a
+//                              plugin skill's own SKILL.md
 //
 // Each takes a repository root and returns [{ kind, details }] in the shape
 // the audit prints. scripts/ is not part of the published package.
@@ -283,28 +286,47 @@ export function checkSettingsHasNoHooks(root = REPO_ROOT) {
   }];
 }
 
-// Where the machinery sat before the plugin, under a workspace's .claude/.
-// A skill or agent that still names one of these sends the model to a file
-// that is no longer there.
-const LEGACY_PATH = /\.claude\/(?:scripts|hooks|lib|agents)\//;
+// Where the machinery sat before the plugin, under a workspace's .claude/: the
+// scripts, hooks, lib, agents and recipes directories, and the skills
+// themselves directly under .claude/skills/. Text that still names one of
+// these sends the model to a file that is no longer there. A skill is named
+// by a real name: `*`, `{name}` and `**` are a workspace's own skills or a
+// placeholder, and the plugin's own tree begins with ulysses/.
+const LEGACY_PATH = /\.claude\/(?:scripts|hooks|lib|agents|recipes)\/|\.claude\/skills\/(?!ulysses\/)[A-Za-z0-9_-]+\//g;
 
 // The agents the plugin ships, and how a dispatch names one: a `subagent_type`
 // in YAML, in a list, with a backticked or quoted key, after a `:` or an `=`.
 // Prose may put a word between the key and the name ("`subagent_type`: use
 // the `aside-researcher` agent").
-const SHIPPED_AGENTS = ['researcher', 'reviewer', 'implementer', 'aside-researcher'];
+const AGENT = '(?:researcher|reviewer|implementer|aside-researcher)';
+const AGENT_NAMES = ['researcher', 'reviewer', 'implementer', 'aside-researcher'];
 const SUBAGENT_TYPE = /\bsubagent_type["'`]?\s*[:=]\s*(?:(?:use|the|is)\s+){0,2}["'`]?([A-Za-z0-9_:-]+)/g;
+// The same agents named as the one to dispatch in prose: a backticked agent,
+// or the value of an `agent:` field.
+const BACKTICKED_AGENT = new RegExp('`(' + AGENT + ')` (?:agent|subagent)\\b', 'g');
+const AGENT_FIELD = new RegExp('\\b(?:sub)?agent:\\s*["\']?(' + AGENT + ')\\b', 'g');
 
-// What Claude Code substitutes in a plugin skill's text, and to nothing else.
+// What Claude Code substitutes in a plugin skill's SKILL.md, and only there:
+// the text of any other file arrives as written.
 const PLUGIN_ROOT = '${CLAUDE_PLUGIN_ROOT}';
 
-// The one skill whose prose may name the old layout, as a path under the
-// plugin. /workspace-update is the procedure an update runs to retire those
-// files, so it has to say which. A command inside it is held to the same
-// rule as everywhere else.
-const SKILL_THAT_DESCRIBES_THE_OLD_LAYOUT = 'skills/workspace-update/';
+// The two skills whose prose may name the old layout, as paths under the
+// plugin. /workspace-update and /migrate-sessions are procedures for the work
+// a workspace is moving off, so each has to say what it retires or drains. A
+// command inside them is held to the same rule as everywhere else.
+const SKILLS_THAT_DESCRIBE_THE_OLD_LAYOUT = ['skills/workspace-update/', 'skills/migrate-sessions/'];
 
-// Every regular file with one of these extensions under `dir`.
+// The two skills the session-start hook sends a workspace to read from the
+// payload, as a file: /workspace-init after --init, /workspace-update after
+// --upgrade. Nothing substitutes the plugin root in a file read that way, so
+// neither may use it, SKILL.md or a file beside it.
+const SKILLS_READ_FROM_THE_PAYLOAD = ['skills/workspace-update/', 'skills/workspace-init/'];
+
+// Where --upgrade installs /workspace-update on a workspace that has no plugin
+// yet. The procedure names it, and restores it with a command.
+const BOOTSTRAP_LOCATION = '.claude/skills/workspace-update/';
+
+// Every regular file with a .md extension under `dir`, sorted.
 function markdownFiles(dir, base, found = []) {
   let entries;
   try {
@@ -318,6 +340,26 @@ function markdownFiles(dir, base, found = []) {
     else if (entry.isFile() && entry.name.endsWith('.md')) found.push(posix(relative(base, full)));
   }
   return found;
+}
+
+/**
+ * The text a session reads and acts on, as repo-relative posix paths: every
+ * markdown file in the plugin — skills with the files beside their SKILL.md,
+ * agents, recipes — and, beside the plugin, the rules (active and optional)
+ * and CLAUDE.md.tmpl.
+ */
+function scannedMarkdown(root) {
+  const pluginRoot = join(root, PLUGIN_DIR);
+  const files = markdownFiles(pluginRoot, pluginRoot).map((rel) => posix(join(PLUGIN_DIR, rel)));
+  const rulesDir = join(root, 'template', '_claude', 'rules');
+  try {
+    for (const entry of readdirSync(rulesDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.isFile()) files.push(posix(join('template', '_claude', 'rules', entry.name)));
+    }
+  } catch {
+    // no rules directory: none to read
+  }
+  return [...files, 'template/CLAUDE.md.tmpl'];
 }
 
 // Whether each line of a markdown file sits inside a fenced code block. A
@@ -334,57 +376,154 @@ function fenceStates(lines) {
   });
 }
 
+// The inline code spans of a line that are commands — they open with `node ` —
+// as [start, end] offsets into the line.
+function inlineCommands(line) {
+  const spans = [];
+  for (const match of line.matchAll(/`([^`]+)`/g)) {
+    if (/^node\s/.test(match[1])) spans.push([match.index, match.index + match[0].length]);
+  }
+  return spans;
+}
+
+const startsWithAny = (path, prefixes) => prefixes.some((prefix) => path.startsWith(prefix));
+
 /**
- * The plugin's skills and agents point at the plugin.
+ * The plugin's text points at the plugin, and at agents that exist.
  *
- * The machinery — scripts, hooks, lib and agents — used to sit at the top of
- * a workspace's .claude/. It now lives in the plugin, and a skill that still
- * names the old location sends the model to a file that is not there. A
- * skill reaches a script as `node "${CLAUDE_PLUGIN_ROOT}/scripts/x.mjs"`,
- * and dispatches a shipped agent as `ulysses:<name>`: a bare name is an
- * agent that is not found.
+ * Covers every markdown file the plugin ships and, beside it, the rules and
+ * CLAUDE.md.tmpl — all of it text a session reads as a file.
  *
- * /workspace-update is the exception both ways. Its prose may describe the
- * old layout, because retiring it is what an update does; and it never uses
- * the plugin-root substitution, because the CLI bootstraps it as a project
- * skill on a workspace that has no plugin yet, where nothing substitutes.
+ * Three things are refused wherever they appear:
+ *
+ *   - a pre-plugin location: the scripts, hooks, lib, agents and recipes
+ *     directories, or a template skill named directly under .claude/skills/.
+ *     The machinery lives in the plugin. A skill reaches a script as
+ *     `node "${CLAUDE_PLUGIN_ROOT}/scripts/x.mjs"`, or by its workspace path;
+ *   - a shipped agent named bare as the one to dispatch, in a `subagent_type`
+ *     or in prose. It is `ulysses:<name>` now — a bare name is not found;
+ *   - the plugin-root substitution anywhere but a plugin skill's own SKILL.md.
+ *     Claude Code substitutes it only when it loads that file as a skill.
+ *     Read with the Read tool — a supporting file, a SKILL.md read by path, a
+ *     rule, CLAUDE.md, a recipe — the text arrives as written, and a command
+ *     in it runs as /scripts/... and fails. /workspace-update and
+ *     /workspace-init are held to that too: the session-start hook sends the
+ *     workspace to read both from the payload, so for them even SKILL.md is
+ *     read as a file.
+ *
+ * /workspace-update and /migrate-sessions may name the old layout in prose,
+ * because saying what is being retired or drained is their job. A command is
+ * not prose, whether fenced or an inline span that opens with `node `. And
+ * /workspace-update may always name its own bootstrap location, where --
+ * upgrade installs it on a workspace that has no plugin yet.
  */
 export function checkNoLegacyPaths(root = REPO_ROOT) {
-  const pluginRoot = join(root, PLUGIN_DIR);
-  const files = [
-    ...markdownFiles(join(pluginRoot, 'skills'), pluginRoot, []),
-    ...markdownFiles(join(pluginRoot, 'agents'), pluginRoot, []),
-  ];
   const violations = [];
-  for (const rel of files) {
-    const lines = readFileSync(join(pluginRoot, rel), 'utf8').split(/\r?\n/);
+  for (const file of scannedMarkdown(root)) {
+    let text;
+    try {
+      text = readFileSync(join(root, file), 'utf8');
+    } catch {
+      continue; // absent or unreadable: nothing to read
+    }
+    const underPlugin = file.startsWith(posix(PLUGIN_DIR) + '/');
+    const rel = underPlugin ? file.slice(posix(PLUGIN_DIR).length + 1) : '';
+    const describesOldLayout = startsWithAny(rel, SKILLS_THAT_DESCRIBE_THE_OLD_LAYOUT);
+    const mayNameBootstrap = rel.startsWith('skills/workspace-update/') ? BOOTSTRAP_LOCATION : null;
+    const ownSkillDoc = /^skills\/[^/]+\/SKILL\.md$/.test(rel);
+    const mayUsePluginRoot = ownSkillDoc && !startsWithAny(rel, SKILLS_READ_FROM_THE_PAYLOAD);
+
+    const lines = text.split(/\r?\n/);
     const inFence = fenceStates(lines);
-    const mayDescribe = rel.startsWith(SKILL_THAT_DESCRIBES_THE_OLD_LAYOUT);
-    const file = posix(join(PLUGIN_DIR, rel));
     lines.forEach((line, index) => {
       const at = `${file}:${index + 1}`;
-      const legacy = LEGACY_PATH.exec(line);
-      if (legacy && (inFence[index] || !mayDescribe)) {
+      const inline = inFence[index] ? [] : inlineCommands(line);
+      const inCommand = (offset) => inFence[index] || inline.some(([start, end]) => offset >= start && offset < end);
+
+      for (const match of line.matchAll(LEGACY_PATH)) {
+        if (mayNameBootstrap && match[0].startsWith(mayNameBootstrap)) continue;
+        if (describesOldLayout && !inCommand(match.index)) continue;
         violations.push({
           kind: 'legacy-path',
-          details: `${at}: names ${legacy[0]} — the machinery lives in the plugin, at .claude/skills/ulysses/`,
+          details: `${at}: names ${match[0]} — the template's skills and scripts live in the plugin, at .claude/skills/ulysses/`,
         });
       }
+
+      const typed = new Set();
       for (const match of line.matchAll(SUBAGENT_TYPE)) {
-        if (SHIPPED_AGENTS.includes(match[1])) {
-          violations.push({
-            kind: 'bare-subagent-type',
-            details: `${at}: subagent_type names a shipped agent bare (${match[1]}) — dispatch it as ulysses:${match[1]}`,
-          });
-        }
+        if (!AGENT_NAMES.includes(match[1])) continue;
+        typed.add(match[1]);
+        violations.push({
+          kind: 'bare-subagent-type',
+          details: `${at}: subagent_type names a shipped agent bare (${match[1]}) — dispatch it as ulysses:${match[1]}`,
+        });
       }
-      if (mayDescribe && line.includes(PLUGIN_ROOT)) {
+      // The same agent again in the line's prose is that one dispatch, not a second.
+      const bare = new Set();
+      for (const pattern of [BACKTICKED_AGENT, AGENT_FIELD]) {
+        for (const match of line.matchAll(pattern)) bare.add(match[1]);
+      }
+      for (const name of bare) {
+        if (typed.has(name)) continue;
+        violations.push({
+          kind: 'bare-agent-name',
+          details: `${at}: names ${name} bare as the agent to dispatch — a shipped agent is ulysses:${name}`,
+        });
+      }
+
+      if (!mayUsePluginRoot && line.includes(PLUGIN_ROOT)) {
         violations.push({
           kind: 'plugin-root-substitution',
-          details: `${at}: uses ${PLUGIN_ROOT} — nothing substitutes it where /workspace-update runs; name the script by path`,
+          details: `${at}: uses ${PLUGIN_ROOT} — nothing substitutes it where this text is read, and a command in it runs as /scripts/...; name the script by its path instead`,
         });
       }
     });
   }
   return violations;
+}
+
+// The hooks the plugin ships, by file name: the .mjs files in hooks/ that are
+// neither helpers (_*.mjs) nor tests.
+function shippedHookFiles(root) {
+  try {
+    return readdirSync(join(root, HOOKS_DIR), { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.mjs') && !entry.name.endsWith('.test.mjs') && !entry.name.startsWith('_'))
+      .map((entry) => entry.name)
+      .sort();
+  } catch {
+    return []; // no hooks directory: nothing is shipped
+  }
+}
+
+/**
+ * Every hook the plugin ships is registered.
+ *
+ * A hook file that hooks.json never names never runs, whatever else is right
+ * about it — and nothing else in the audit would say so, because the
+ * registration is checked entry by entry and an absent entry breaks no rule.
+ * Registered at least once is the bar: a hook may sit on two events, as the
+ * update check does.
+ */
+export function checkHooksRegistered(root = REPO_ROOT) {
+  const file = posix(HOOKS_JSON);
+  const shipped = shippedHookFiles(root);
+  const { value: document, error } = readJson(root, HOOKS_JSON);
+  const events = !error && isPlainObject(document) && isPlainObject(document.hooks) ? document.hooks : null;
+  if (events === null) {
+    if (shipped.length === 0) return [];
+    return [{
+      kind: 'hook-not-registered',
+      details: `${file} registers none of the ${shipped.length} hook(s) the plugin ships (${shipped.join(', ')}) — it cannot be read in the shape Claude Code loads`,
+    }];
+  }
+  const registered = new Set(Object.values(events)
+    .flatMap((groups) => (Array.isArray(groups) ? groups : []))
+    .flatMap((group) => (isPlainObject(group) && Array.isArray(group.hooks) ? group.hooks : []))
+    .map((hook) => (isPlainObject(hook) && typeof hook.args?.[0] === 'string' ? hook.args[0].split('/').pop() : null)));
+  return shipped
+    .filter((name) => !registered.has(name))
+    .map((name) => ({
+      kind: 'hook-not-registered',
+      details: `hooks/${name} is shipped but ${file} does not register it — it never runs; register it under the event it belongs to, or remove the file`,
+    }));
 }

@@ -9,7 +9,7 @@
 // the checks against the code this repo actually ships. The fixtures live only
 // in this test — scripts/ is not part of the published package.
 
-import { checkPluginManifest, checkHooksExecForm, checkSettingsHasNoHooks, checkNoLegacyPaths } from './plugin-audit.mjs';
+import { checkPluginManifest, checkHooksExecForm, checkHooksRegistered, checkSettingsHasNoHooks, checkNoLegacyPaths } from './plugin-audit.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -448,6 +448,14 @@ const SKILL_SUPPORT = join(PLUGIN, 'skills', 'aside', 'reference.md');
 const AGENT = join(PLUGIN, 'agents', 'researcher.md');
 const UPDATE_SKILL = join(PLUGIN, 'skills', 'workspace-update', 'SKILL.md');
 const UPDATE_SUPPORT = join(PLUGIN, 'skills', 'workspace-update', 'reference.md');
+const MIGRATE_SKILL = join(PLUGIN, 'skills', 'migrate-sessions', 'SKILL.md');
+const INIT_SKILL = join(PLUGIN, 'skills', 'workspace-init', 'SKILL.md');
+const INIT_SUPPORT = join(PLUGIN, 'skills', 'workspace-init', 'reference.md');
+const NESTED = join(PLUGIN, 'skills', 'aside', 'checklists', 'review.md');
+const RECIPE = join(PLUGIN, 'recipes', 'migrate-from-notion.md');
+const RULE = join('template', '_claude', 'rules', 'git-conventions.md');
+const RULE_SKIP = join('template', '_claude', 'rules', 'config-review.md.skip');
+const TMPL = join('template', 'CLAUDE.md.tmpl');
 const ANCHOR = 'ANCHOR: the next section goes here';
 const PLUGIN_ROOT = '${CLAUDE_PLUGIN_ROOT}';
 
@@ -483,6 +491,22 @@ const clean = {
     ANCHOR,
     '',
   ].join('\n'),
+  // The other kinds of text the scan covers. /workspace-init is read as a
+  // file — the session-start hook sends a fresh --init workspace to the
+  // payload's copy — so its clean form names scripts by workspace path.
+  [UPDATE_SUPPORT]: `# Reference\n\n${ANCHOR}\n`,
+  [MIGRATE_SKILL]: `---\nname: migrate-sessions\n---\n\n${ANCHOR}\n`,
+  [INIT_SKILL]: [
+    '---', 'name: workspace-init', '---', '', '```bash',
+    'node .claude/skills/ulysses/scripts/repo-remotes.mjs --root .',
+    '```', '', ANCHOR, '',
+  ].join('\n'),
+  [INIT_SUPPORT]: `# Reference\n\n${ANCHOR}\n`,
+  [NESTED]: `# Review checklist\n\n${ANCHOR}\n`,
+  [RECIPE]: `# Migrate from Notion\n\n${ANCHOR}\n`,
+  [RULE]: `# Git Conventions\n\n${ANCHOR}\n`,
+  [RULE_SKIP]: `# Config Review\n\n${ANCHOR}\n`,
+  [TMPL]: `## Workspace: demo\n\n${ANCHOR}\n`,
 };
 
 // A root holding the clean markdown, with `over` applied on top of it.
@@ -607,15 +631,276 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
 }
 
 {
-  // Files outside skills/ and agents/ — the recipes, the hook registration,
-  // the rules beside the plugin — are not what this check reads.
-  const root = makeMarkdownRoot({
-    [join(PLUGIN, 'recipes', 'migrate-from-notion.md')]: 'Run node .claude/scripts/x.mjs\n',
-    [HOOKS]: '{ "hooks": { "SessionStart": "node .claude/hooks/x.mjs" } }\n',
-  });
-  check('recipes and hooks.json are outside the check', JSON.stringify(checkNoLegacyPaths(root)) === '[]',
+  // Claude Code substitutes the plugin root only when it loads a plugin
+  // skill's SKILL.md as a skill. Everywhere else the text is read as a file,
+  // as written, and a command in it runs as /scripts/... and fails.
+  const command = `Run \`node "${PLUGIN_ROOT}/scripts/chat-record.mjs" --list\` first.`;
+  for (const [file, label] of [
+    [UPDATE_SKILL, 'skills/workspace-update/SKILL.md'],
+    [UPDATE_SUPPORT, 'a supporting file under /workspace-update'],
+    [INIT_SKILL, 'skills/workspace-init/SKILL.md'],
+    [INIT_SUPPORT, 'a supporting file under /workspace-init'],
+    [NESTED, 'a checklist under a skill'],
+    [RECIPE, 'a recipe'],
+    [RULE, 'an active rule'],
+    [RULE_SKIP, 'an optional rule'],
+    [TMPL, 'CLAUDE.md.tmpl'],
+  ]) {
+    const content = inPlaceOf(file, command);
+    const root = makeMarkdownRoot({ [file]: content });
+    const violations = checkNoLegacyPaths(root);
+    check(`${PLUGIN_ROOT} in ${label} is flagged, at its line`,
+      at(violations, 'plugin-root-substitution', file, content, command, /\/scripts\/\.\.\./),
+      JSON.stringify(violations, null, 1));
+    rmSync(root, { recursive: true, force: true });
+  }
+  // Any other skill's SKILL.md keeps it.
+  const keep = makeMarkdownRoot({ [SKILL]: inPlaceOf(SKILL, command) });
+  check(`${PLUGIN_ROOT} in any other skill's SKILL.md is left alone`,
+    JSON.stringify(checkNoLegacyPaths(keep)) === '[]', JSON.stringify(checkNoLegacyPaths(keep), null, 1));
+  rmSync(keep, { recursive: true, force: true });
+}
+
+{
+  // An agent that ships in the plugin is addressed as ulysses:<name>. A bare
+  // name as a dispatch target — a backticked agent in prose, an `agent:`
+  // field — names an agent that is not found.
+  for (const [sentence, name] of [
+    ['Dispatch the `researcher` agent when the map is missing.', 'researcher'],
+    ['Review with one `reviewer` subagent, read-only.', 'reviewer'],
+    ['Hand the task to the `implementer` agent.', 'implementer'],
+    ['Park it with an `aside-researcher` subagent.', 'aside-researcher'],
+    ['agent: researcher', 'researcher'],
+    ['agent: "reviewer"', 'reviewer'],
+    ["agent: 'implementer'", 'implementer'],
+    ['subagent: aside-researcher', 'aside-researcher'],
+  ]) {
+    const content = inPlaceOf(SKILL, sentence);
+    const root = makeMarkdownRoot({ [SKILL]: content });
+    const violations = checkNoLegacyPaths(root);
+    check(`a bare "${name}" as a dispatch target ("${sentence}") is flagged, naming the namespaced form`,
+      at(violations, 'bare-agent-name', SKILL, content, sentence, new RegExp(`ulysses:${name}`)),
+      JSON.stringify(violations, null, 1));
+    rmSync(root, { recursive: true, force: true });
+  }
+  for (const sentence of [
+    'Dispatch the `ulysses:researcher` agent when the map is missing.',
+    'agent: ulysses:reviewer',
+    'agent: "ulysses:implementer"',
+    'Three researchers run in parallel, one per question.',
+    'researcher-style agents, spawned fresh each phase.',
+    'The agency: researchers own the map.',
+  ]) {
+    const root = makeMarkdownRoot({ [SKILL]: inPlaceOf(SKILL, sentence) });
+    check(`"${sentence}" is no bare shipped agent, and is left alone`,
+      JSON.stringify(checkNoLegacyPaths(root)) === '[]', JSON.stringify(checkNoLegacyPaths(root), null, 1));
+    rmSync(root, { recursive: true, force: true });
+  }
+  // One dispatch target, one violation: a subagent_type whose prose repeats
+  // the bare name is reported once, as the subagent_type it is.
+  const twice = inPlaceOf(SKILL, '`subagent_type`: use the `aside-researcher` agent');
+  const once = makeMarkdownRoot({ [SKILL]: twice });
+  check('a subagent_type and the same bare name in its prose are one violation',
+    checkNoLegacyPaths(once).length === 1 && checkNoLegacyPaths(once)[0].kind === 'bare-subagent-type',
+    JSON.stringify(checkNoLegacyPaths(once), null, 1));
+  rmSync(once, { recursive: true, force: true });
+}
+
+{
+  // hooks.json is data, not text a session reads and acts on: outside the check.
+  const root = makeMarkdownRoot({ [HOOKS]: '{ "hooks": { "SessionStart": "node .claude/hooks/x.mjs" } }\n' });
+  check('hooks.json is outside the check', JSON.stringify(checkNoLegacyPaths(root)) === '[]',
     JSON.stringify(checkNoLegacyPaths(root), null, 1));
   rmSync(root, { recursive: true, force: true });
+}
+
+{
+  // A template skill named where it sat before the plugin, at the top of
+  // .claude/skills/, and the recipes where they sat, at the top of .claude/:
+  // nothing is there any more.
+  for (const legacy of [
+    '.claude/recipes/migrate-from-notion.md',
+    '.claude/skills/build-docs-site/scripts/leak-grep.mjs',
+    '.claude/skills/workspace-init/SKILL.md',
+  ]) {
+    const content = inPlaceOf(SKILL, `Read ${legacy} before going on.`);
+    const root = makeMarkdownRoot({ [SKILL]: content });
+    const violations = checkNoLegacyPaths(root);
+    check(`a skill naming ${legacy} is flagged, at its line`,
+      at(violations, 'legacy-path', SKILL, content, legacy), JSON.stringify(violations, null, 1));
+    rmSync(root, { recursive: true, force: true });
+  }
+  // Not a location: a glob over a workspace's own skills, a placeholder for
+  // any skill, a path into the plugin itself.
+  for (const fine of [
+    '.claude/skills/*/SKILL.md',
+    '.claude/skills/{name}/SKILL.md',
+    '.claude/skills/**',
+    '.claude/skills/ulysses/scripts/x.mjs',
+    '.claude/skills/ulysses/skills/build-docs-site/scripts/leak-grep.mjs',
+  ]) {
+    const root = makeMarkdownRoot({ [SKILL]: inPlaceOf(SKILL, `It covers ${fine} too.`) });
+    check(`"${fine}" names no pre-plugin location, and is left alone`,
+      JSON.stringify(checkNoLegacyPaths(root)) === '[]', JSON.stringify(checkNoLegacyPaths(root), null, 1));
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+{
+  // The scan covers every markdown file the plugin ships — a checklist beside
+  // a SKILL.md, a recipe — and the rules and CLAUDE.md.tmpl beside the
+  // plugin: all of it is read as a file, and each rule applies in all of it.
+  for (const [file, label] of [
+    [NESTED, 'a checklist under a skill'], [RECIPE, 'a recipe'], [RULE, 'an active rule'],
+    [RULE_SKIP, 'an optional rule'], [TMPL, 'CLAUDE.md.tmpl'],
+  ]) {
+    for (const [kind, sentence, pattern] of [
+      ['legacy-path', 'See .claude/scripts/task-pr.mjs for the details.', /\.claude\/scripts\//],
+      ['plugin-root-substitution', `Run \`node "${PLUGIN_ROOT}/scripts/chat-record.mjs" --list\` first.`, /\/scripts\/\.\.\./],
+      ['bare-agent-name', 'Dispatch the `researcher` agent when the map is missing.', /ulysses:researcher/],
+    ]) {
+      const content = inPlaceOf(file, sentence);
+      const root = makeMarkdownRoot({ [file]: content });
+      const violations = checkNoLegacyPaths(root);
+      check(`${label}: ${kind} is flagged there, at its line`,
+        at(violations, kind, file, content, sentence, pattern), JSON.stringify(violations, null, 1));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+}
+
+{
+  // /migrate-sessions, like /workspace-update, is a procedure for work a
+  // workspace is moving off: its prose may name the layout it drains, and
+  // its commands may not use it.
+  const prose = 'Sessions left under `.claude/scripts/migrate-sessions.mjs` are drained first.';
+  const allowed = makeMarkdownRoot({ [MIGRATE_SKILL]: inPlaceOf(MIGRATE_SKILL, prose) });
+  check('prose in /migrate-sessions may describe the old layout', JSON.stringify(checkNoLegacyPaths(allowed)) === '[]',
+    JSON.stringify(checkNoLegacyPaths(allowed), null, 1));
+  rmSync(allowed, { recursive: true, force: true });
+
+  const fenced = clean[MIGRATE_SKILL].replace(ANCHOR, '```bash\nnode .claude/scripts/migrate-sessions.mjs --inventory\n```');
+  const flagged = makeMarkdownRoot({ [MIGRATE_SKILL]: fenced });
+  check('a legacy path in a fenced command of /migrate-sessions is flagged',
+    at(checkNoLegacyPaths(flagged), 'legacy-path', MIGRATE_SKILL, fenced, '.claude/scripts/migrate-sessions.mjs'),
+    JSON.stringify(checkNoLegacyPaths(flagged), null, 1));
+  rmSync(flagged, { recursive: true, force: true });
+}
+
+{
+  // /workspace-update's own bootstrap location: --upgrade installs the skill
+  // at .claude/skills/workspace-update/ on a workspace that has no plugin
+  // yet, so the procedure may name it — in prose and in the command that
+  // restores it. In any other skill that path is a skill left at the top of
+  // .claude/skills/.
+  const prose = '`--upgrade` replaced `.claude/skills/workspace-update/` in the launcher.';
+  const inProse = makeMarkdownRoot({ [UPDATE_SKILL]: inPlaceOf(UPDATE_SKILL, prose) });
+  check('/workspace-update may name its bootstrap location in prose', JSON.stringify(checkNoLegacyPaths(inProse)) === '[]',
+    JSON.stringify(checkNoLegacyPaths(inProse), null, 1));
+  rmSync(inProse, { recursive: true, force: true });
+
+  const fenced = clean[UPDATE_SKILL].replace(ANCHOR, '```bash\ngit -C {launcher} checkout -- .claude/skills/workspace-update/\n```');
+  const inACommand = makeMarkdownRoot({ [UPDATE_SKILL]: fenced });
+  check('/workspace-update may name its bootstrap location in a command',
+    JSON.stringify(checkNoLegacyPaths(inACommand)) === '[]', JSON.stringify(checkNoLegacyPaths(inACommand), null, 1));
+  rmSync(inACommand, { recursive: true, force: true });
+
+  const elsewhere = inPlaceOf(SKILL, prose);
+  const other = makeMarkdownRoot({ [SKILL]: elsewhere });
+  check('the same path in another skill is flagged', at(checkNoLegacyPaths(other), 'legacy-path', SKILL, elsewhere, prose),
+    JSON.stringify(checkNoLegacyPaths(other), null, 1));
+  rmSync(other, { recursive: true, force: true });
+}
+
+{
+  // An inline code span that is a command — it starts with `node ` — is held
+  // to the rule for a fenced command: the prose exemption is for prose.
+  const command = 'Once installed, `node .claude/scripts/classify-update.mjs --root .` is equivalent.';
+  const content = inPlaceOf(UPDATE_SKILL, command);
+  const root = makeMarkdownRoot({ [UPDATE_SKILL]: content });
+  check('a legacy path in an inline command of /workspace-update is flagged',
+    at(checkNoLegacyPaths(root), 'legacy-path', UPDATE_SKILL, content, '.claude/scripts/classify-update.mjs'),
+    JSON.stringify(checkNoLegacyPaths(root), null, 1));
+  rmSync(root, { recursive: true, force: true });
+
+  const notACommand = inPlaceOf(UPDATE_SKILL, 'It prunes with `{payload}/.claude/skills/ulysses/scripts/classify-update.mjs`.');
+  const fine = makeMarkdownRoot({ [UPDATE_SKILL]: notACommand });
+  check("an inline span that is not a command keeps the prose exemption for the plugin's own paths",
+    JSON.stringify(checkNoLegacyPaths(fine)) === '[]', JSON.stringify(checkNoLegacyPaths(fine), null, 1));
+  rmSync(fine, { recursive: true, force: true });
+}
+
+console.log('# checkHooksRegistered');
+
+// A plugin hooks/ directory: two shipped hooks, both registered, beside a
+// helper and a test that are not hooks the plugin registers.
+function makeHooksRoot() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hooks-registered-')));
+  for (const name of ['session-start', 'repo-write-detection', '_utils', 'session-start.test']) {
+    write(root, join(PLUGIN, 'hooks', `${name}.mjs`), '// hook\n');
+  }
+  write(root, HOOKS, wrapped({
+    SessionStart: [{ hooks: [entry('session-start')] }],
+    PreToolUse: [{ hooks: [entry('repo-write-detection')] }],
+  }));
+  return root;
+}
+
+{
+  const root = makeHooksRoot();
+  check('every shipped hook registered reports nothing', JSON.stringify(checkHooksRegistered(root)) === '[]',
+    JSON.stringify(checkHooksRegistered(root), null, 1));
+  rmSync(root, { recursive: true, force: true });
+}
+
+{
+  // A hook the plugin ships and never registers never runs.
+  const root = makeHooksRoot();
+  write(root, join(PLUGIN, 'hooks', 'never-registered.mjs'), '// hook\n');
+  const violations = checkHooksRegistered(root);
+  check('a shipped hook that hooks.json does not register is reported, by name',
+    violations.length === 1 && violations[0].kind === 'hook-not-registered' && violations[0].details.includes('hooks/never-registered.mjs'),
+    JSON.stringify(violations, null, 1));
+  rmSync(root, { recursive: true, force: true });
+}
+
+{
+  // An event dropped from the registration orphans its hook; every other one
+  // is still accounted for.
+  const root = makeHooksRoot();
+  write(root, HOOKS, wrapped({ SessionStart: [{ hooks: [entry('session-start')] }] }));
+  const violations = checkHooksRegistered(root);
+  check('a hook whose event was dropped is reported, and only it',
+    violations.length === 1 && violations[0].details.includes('hooks/repo-write-detection.mjs'),
+    JSON.stringify(violations, null, 1));
+  rmSync(root, { recursive: true, force: true });
+}
+
+{
+  // Registered on two events is fine — at least once is the rule — and the
+  // helper and the test beside the hooks are never demanded.
+  const root = makeHooksRoot();
+  write(root, HOOKS, wrapped({
+    SessionStart: [{ hooks: [entry('session-start'), entry('session-start')] }],
+    PreToolUse: [{ hooks: [entry('repo-write-detection')] }],
+  }));
+  check('a hook registered more than once is fine, and _*.mjs and *.test.mjs are not shipped hooks',
+    JSON.stringify(checkHooksRegistered(root)) === '[]', JSON.stringify(checkHooksRegistered(root), null, 1));
+  rmSync(root, { recursive: true, force: true });
+}
+
+{
+  // A registration Claude Code cannot read registers nothing.
+  for (const [what, content] of [['missing', undefined], ['unwrapped', JSON.stringify(EVENTS)]]) {
+    const root = makeHooksRoot();
+    if (content === undefined) rmSync(join(root, HOOKS)); else write(root, HOOKS, content);
+    const violations = checkHooksRegistered(root);
+    check(`a ${what} hooks.json is reported once, naming every shipped hook`,
+      violations.length === 1 && violations[0].kind === 'hook-not-registered'
+      && ['session-start.mjs', 'repo-write-detection.mjs'].every((name) => violations[0].details.includes(name)),
+      JSON.stringify(violations, null, 1));
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 console.log('# the plugin this repo ships');
@@ -662,8 +947,8 @@ console.log('# the plugin this repo ships');
   check('every shipped hook file is registered, and only shipped hook files are',
     JSON.stringify([...new Set(registered)].sort()) === JSON.stringify(shipped.sort()), `shipped ${shipped}; registered ${registered}`);
 
-  // The three checks pass against the real tree.
-  for (const [name, fn] of [['checkPluginManifest', checkPluginManifest], ['checkHooksExecForm', checkHooksExecForm], ['checkSettingsHasNoHooks', checkSettingsHasNoHooks], ['checkNoLegacyPaths', checkNoLegacyPaths]]) {
+  // Every check passes against the real tree.
+  for (const [name, fn] of [['checkPluginManifest', checkPluginManifest], ['checkHooksExecForm', checkHooksExecForm], ['checkHooksRegistered', checkHooksRegistered], ['checkSettingsHasNoHooks', checkSettingsHasNoHooks], ['checkNoLegacyPaths', checkNoLegacyPaths]]) {
     const violations = fn(REPO_ROOT);
     check(`${name} passes on this repository`, violations.length === 0, JSON.stringify(violations, null, 1));
   }

@@ -5,8 +5,9 @@
 // forbidden ones, exceeds a sane size, drifts from the README's claimed
 // counts, carries a non-minimal permissions allowlist, ships code that builds
 // a shell command line, or breaks the plugin the template installs as — its
-// manifest, the hooks it registers, the settings shipped beside it, and the
-// paths its skills and agents name.
+// manifest, the hooks it registers and whether every shipped hook is among
+// them, the settings shipped beside it, and the paths its skills, agents and
+// rules name.
 //
 // On any violation: prints `Audit failed:` to stderr followed by one line per
 // violation, then exits 1. On success: one line `Audit OK — N files, X.X kB.`
@@ -17,7 +18,7 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, extname, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanShellExecFiles } from './shell-exec-scan.mjs';
-import { checkPluginManifest, checkHooksExecForm, checkSettingsHasNoHooks, checkNoLegacyPaths } from './plugin-audit.mjs';
+import { checkPluginManifest, checkHooksExecForm, checkHooksRegistered, checkSettingsHasNoHooks, checkNoLegacyPaths } from './plugin-audit.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -223,6 +224,11 @@ function checkRequiredFiles(files) {
     'template/_gitignore',
     'template/.claudeignore',
     'template/_claude/settings.json',
+    // The plugin the machinery ships as: the manifest that makes the folder
+    // load as a plugin, and the registration of its hooks. Without the first
+    // nothing loads; without the second no hook runs.
+    'template/_claude/skills/ulysses/.claude-plugin/plugin.json',
+    'template/_claude/skills/ulysses/hooks/hooks.json',
     'template/_claude/skills/ulysses/scripts/forges/interface.mjs',
     'template/_claude/skills/ulysses/scripts/forges/github.mjs',
     'template/_claude/skills/ulysses/scripts/forges/gitlab.mjs',
@@ -492,6 +498,7 @@ function main() {
     ...checkSettingsSanity(),
     ...checkPluginManifest(),
     ...checkHooksExecForm(),
+    ...checkHooksRegistered(),
     ...checkNoLegacyPaths(),
     ...checkSizeBound(result.size),
     ...checkReadmeCounts(),
