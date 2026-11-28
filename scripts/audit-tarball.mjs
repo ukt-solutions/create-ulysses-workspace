@@ -255,6 +255,11 @@ function checkRequiredFiles(files) {
     // write the baseline through it. Without it every update treats template
     // changes as local edits and asks per file.
     'template/_claude/skills/ulysses/scripts/template-baseline.mjs',
+    // The map from the layout a workspace had before the plugin onto the
+    // plugin. classify-update.mjs, template-baseline.mjs and
+    // template-merge.mjs import it: without it none of the three loads, and
+    // no update can classify or merge anything.
+    'template/_claude/skills/ulysses/scripts/plugin-move.mjs',
     // The scripted audit behind /maintenance audit and the post-update
     // verification in /workspace-update (gh:180). Without it both skills fall
     // back to hand-walking seven sections of prose checks per run.

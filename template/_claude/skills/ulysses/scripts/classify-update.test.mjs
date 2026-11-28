@@ -2,6 +2,8 @@
 // Unit tests for classify-update.mjs
 // Run: node template/_claude/skills/ulysses/scripts/classify-update.test.mjs
 import { classifyUpdate, mergeClaudeMd } from './classify-update.mjs';
+// The three-way merge the update applies to a file that differs on both sides.
+import { mergeTemplateFiles } from './template-merge.mjs';
 import { createHash } from 'node:crypto';
 import {
   cpSync,
@@ -2485,6 +2487,104 @@ console.log('# classify-update');
     assertEq(readJson(broken.root, '.claude/settings.json').hooks.SessionStart[0].hooks.length, 2,
       'applyHookMigration: settings.json was not touched');
     for (const r of [root, changedFx.root, allShipped.root, broken.root]) rmSync(r, { recursive: true, force: true });
+  }
+
+  // ---- upgrade029to030 ----
+  // One workspace, end to end: a 0.29 workspace with a locally edited skill
+  // that the template changed too, a locally edited script, a PostToolUse
+  // hook of its own, and one shipped registration removed. The update runs
+  // the steps /workspace-update runs — classify, apply the moves, apply the
+  // hook migration, apply the clean three-way merge, rewrite the baseline —
+  // and ends on the plugin layout with every local decision kept.
+  {
+    const { root, payload } = setup029();
+    // The edited skill: changed on both sides, in different places.
+    const handoffBase = '# handoff\n\nstep one\nstep two\n';
+    const handoffLocal = '# handoff\n\nstep one\nstep two\n\n## Our own step\n';
+    const handoffTemplate = '# handoff\n\nStep one, reworded\nstep two\n';
+    put(root, legacy('skills/handoff/SKILL.md'), handoffLocal);
+    put(payload, plugin('skills/handoff/SKILL.md'), handoffTemplate);
+    put(payload, `.template-base/${legacy('skills/handoff/SKILL.md')}`, handoffBase);
+    // The edited script: the workspace's change alone.
+    const rosterLocal = '// team-roster v1\n\n// our addition\n';
+    put(root, legacy('scripts/team-roster.mjs'), rosterLocal);
+    // The baseline records what 0.29 shipped: the skill as staged above.
+    const baseline = readJson(root, '.claude/.template-baseline.json');
+    baseline.files[legacy('skills/handoff/SKILL.md')] = sha(handoffBase);
+    putJson(root, '.claude/.template-baseline.json', baseline);
+    // Hooks: one of the workspace's own, and bash-output-advisory removed.
+    const userHook = { type: 'command', command: 'echo "tool used"' };
+    editSettings(root, (settings) => {
+      settings.hooks.PreToolUse[0].hooks = settings.hooks.PreToolUse[0].hooks.filter((hook) => !hook.command.includes('bash-output-advisory'));
+      settings.hooks.PostToolUse = [{ hooks: [userHook] }];
+    });
+
+    // 1. Classify.
+    const first = classifyUpdate({ root });
+    assertEq(first.moved.length, 13, 'upgrade029to030: every file the baseline records at a legacy path is a moved entry');
+    assertEq(first.moved.filter((entry) => !['identical', 'updated'].includes(entry.kind)).map((entry) => [entry.file, entry.kind]), [
+      [plugin('scripts/team-roster.mjs'), 'localOnly'],
+      [plugin('skills/handoff/SKILL.md'), 'differs'],
+    ], 'upgrade029to030: the two local edits are the two entries that are not plain moves');
+    assertEq(asRegistrations(first.hookMigration.retire).length, 4, 'upgrade029to030: four shipped registrations are retired');
+    assertEq(first.hookMigration.disable, ['bash-output-advisory'], 'upgrade029to030: the registration removed before the update is one to disable');
+    assertEq(first.hookMigration.keep, [{ event: 'PostToolUse', index: 0 }], 'upgrade029to030: the workspace\'s own hook is kept');
+
+    // 2. Apply the moves.
+    const moves = runCli(['--apply-moves', '--root', root]);
+    assertEq(moves.status, 0, `upgrade029to030: --apply-moves exits 0 (stderr: ${moves.stderr.trim().slice(0, 200)})`);
+    assertEq([moves.json.moved.length, moves.json.skipped.map((entry) => entry.kind)], [12, ['differs']],
+      'upgrade029to030: twelve files move; the skill that differs on both sides waits');
+    assertEq(readFileSync(join(root, plugin('scripts/team-roster.mjs')), 'utf8'), rosterLocal,
+      'upgrade029to030: the edited script moved in the workspace\'s own bytes');
+
+    // 3. Apply the hook migration.
+    const hooks = runCli(['--apply-hook-migration', '--root', root]);
+    assertEq(hooks.status, 0, `upgrade029to030: --apply-hook-migration exits 0 (stderr: ${hooks.stderr.trim().slice(0, 200)})`);
+    assertEq([hooks.json.retired.length, hooks.json.disabled], [4, ['bash-output-advisory']], 'upgrade029to030: four registrations retired, one hook disabled');
+
+    // 4. Apply the clean merge, as the skill does once the operator approves
+    //    it: the merged file goes to the plugin path and the old copy goes.
+    const merge = mergeTemplateFiles({ root });
+    assertEq(merge.merged.map((entry) => [entry.path, entry.conflicts]), [[plugin('skills/handoff/SKILL.md'), 0]],
+      'upgrade029to030: the skill that differs on both sides merges cleanly');
+    const mergedText = readFileSync(merge.merged[0].out, 'utf8');
+    cpSync(merge.merged[0].out, join(root, plugin('skills/handoff/SKILL.md')));
+    rmSync(join(root, legacy('skills/handoff/SKILL.md')));
+    runCli(['--prune-empty', '--root', root, legacy('skills/handoff/SKILL.md')]);
+
+    // What the update leaves.
+    assertEq(mergedText, '# handoff\n\nStep one, reworded\nstep two\n\n## Our own step\n',
+      'upgrade029to030: the merged skill keeps the template\'s change and the local edit');
+    assertEq([
+      readFileSync(join(root, plugin('skills/handoff/SKILL.md')), 'utf8'),
+      readFileSync(join(root, plugin('scripts/team-roster.mjs')), 'utf8'),
+      readFileSync(join(root, plugin('scripts/chat-record.mjs')), 'utf8'),
+    ], [mergedText, rosterLocal, '// chat-record v2\n'],
+    'upgrade029to030: the edits are at the plugin paths, and the template\'s change is taken where there was none');
+    for (const folder of ['hooks', 'scripts', 'lib', 'agents', 'recipes']) {
+      assertTrue(!existsSync(join(root, '.claude', folder)), `upgrade029to030: nothing is left under .claude/${folder}/`);
+    }
+    assertEq(filesUnder(root, '.claude/skills/my-skill'), ['SKILL.md'], 'upgrade029to030: the workspace\'s own skill is where it was');
+    const settings = readJson(root, '.claude/settings.json');
+    assertEq(settings.hooks, { PostToolUse: [{ hooks: [userHook] }] }, 'upgrade029to030: the user hook is kept');
+    assertTrue(!JSON.stringify(settings).includes('.claude/hooks/'), 'upgrade029to030: settings.json has no shipped-hook entry');
+    assertEq(readJson(root, 'workspace.json').workspace.disabledHooks, ['bash-output-advisory'],
+      'upgrade029to030: the hook removed before the update stays off');
+
+    // 5. The update ends by rewriting the baseline. From then on the
+    //    workspace is on the plugin layout: nothing is left to move, and the
+    //    two local edits are what they are — the workspace's own.
+    const rewrite = runCli(['--write-baseline', '--root', root]);
+    assertEq(rewrite.status, 0, 'upgrade029to030: --write-baseline exits 0');
+    const after = classifyUpdate({ root });
+    assertEq([after.moved, after.hookMigration], [[], { retire: [], disable: [], changed: [], keep: [] }],
+      'upgrade029to030: nothing is left to move, and no registration is left to migrate');
+    assertEq(after.removed, [{ file: legacy('skills/my-skill/SKILL.md'), userOwned: true }],
+      'upgrade029to030: only the workspace\'s own skill is offered, and as its own');
+    assertEq(after.localOnly.map(pathOf), [plugin('scripts/team-roster.mjs'), plugin('skills/handoff/SKILL.md')],
+      'upgrade029to030: the two local edits are reported as local, at the plugin paths');
+    rmSync(root, { recursive: true, force: true });
   }
 }
 
