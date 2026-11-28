@@ -29,12 +29,17 @@
 // Usage:
 //   node workspace-diagnostics.mjs --root . --out workspace-scratchpad/diagnostics-report.md
 //   node workspace-diagnostics.mjs --root . --json
+//   node workspace-diagnostics.mjs --root . --claude-version
 //
-//   --root <path>   workspace root to diagnose (default: .)
-//   --out <path>    write markdown report to this path; without it, print
-//                   the markdown to stdout
-//   --json          emit the raw aggregate object instead of markdown
-//   --since <ISO>   optional lower bound on records considered
+//   --root <path>    workspace root to diagnose (default: .)
+//   --out <path>     write markdown report to this path; without it, print
+//                    the markdown to stdout
+//   --json           emit the raw aggregate object instead of markdown
+//   --since <ISO>    optional lower bound on records considered
+//   --claude-version print {"version": "<v>"} — the Claude Code hosting the
+//                    workspace's newest session — or {"version": null} when
+//                    no transcript carries one; a mode of its own, printing
+//                    no report and writing nothing
 //
 // Data sources (see gh:139 for the full source list):
 //   - ~/.claude/projects/<slug>/*.jsonl        — session transcripts
@@ -69,13 +74,14 @@ function isMainModule(metaUrl) {
 }
 
 function parseArgs(argv) {
-  const args = { root: process.cwd(), out: null, json: false, since: null };
+  const args = { root: process.cwd(), out: null, json: false, since: null, claudeVersion: false };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--root') args.root = argv[++i];
     else if (a === '--out') args.out = argv[++i];
     else if (a === '--json') args.json = true;
     else if (a === '--since') args.since = argv[++i];
+    else if (a === '--claude-version') args.claudeVersion = true;
   }
   return args;
 }
@@ -316,6 +322,45 @@ export function aggregateTranscripts({ projectsDir, sinceDate = null }) {
       daysSpanned,
     },
   };
+}
+
+// ---------- the Claude Code hosting the workspace ----------
+
+/**
+ * The version of the Claude Code hosting this workspace's newest session —
+ * the `version` of the newest transcript record in this project's directory —
+ * or null when no transcript there carries one.
+ *
+ * An update that moves a workspace onto the Ulysses plugin reads it to warn
+ * before applying: the plugin loads only from 2.1.331 on. The transcripts
+ * are the source because each record names the binary that wrote it, the one
+ * running the session — where `claude --version` on PATH can be another, in
+ * Claude Desktop or another host.
+ *
+ * Records without a version (summaries, results) are passed over, and so is
+ * every subagent transcript, which the report counts and never opens. The
+ * newest record is the one with the latest timestamp, whatever file it lies
+ * in; should no record carry a parsable timestamp, the last versioned record
+ * read stands in for the newest, since transcripts are appended to.
+ *
+ * `claudeHome` is explicit here for the reason resolveProjectsDir takes it:
+ * tests point it at a fixture. A version string is all this reads of a
+ * transcript, and all it returns.
+ */
+export function latestClaudeCodeVersion({ root, claudeHome } = {}) {
+  const projectsDir = resolveProjectsDir(root, claudeHome);
+  let newest = null;
+  let lastRead = null;
+  for (const file of listTranscriptFiles(projectsDir)) {
+    for (const record of readJsonlRecords(file)) {
+      if (!record || typeof record !== 'object' || typeof record.version !== 'string' || !record.version) continue;
+      lastRead = record.version;
+      const time = Date.parse(record.timestamp);
+      if (Number.isNaN(time)) continue;
+      if (newest === null || time > newest.time) newest = { time, version: record.version };
+    }
+  }
+  return newest === null ? lastRead : newest.version;
 }
 
 // ---------- available skills (for zero-invocation call-out) ----------
@@ -643,6 +688,11 @@ async function main() {
       process.stderr.write(`error: --since value is not a valid date: ${args.since}\n`);
       process.exit(1);
     }
+  }
+
+  if (args.claudeVersion) {
+    process.stdout.write(`${JSON.stringify({ version: latestClaudeCodeVersion({ root: args.root }) })}\n`);
+    return;
   }
 
   const aggregate = await buildReport({ root: args.root, since: args.since });

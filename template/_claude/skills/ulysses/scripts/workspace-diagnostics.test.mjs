@@ -7,15 +7,18 @@
 // points the diagnostics functions at it via their injectable parameters
 // (projectsDir / claudeHome / root are all explicit arguments).
 
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   deriveProjectsSlug,
   resolveProjectsDir,
   aggregateTranscripts,
   aggregateSessionLog,
   readTemplateVersion,
+  latestClaudeCodeVersion,
   listAvailableSkills,
   loadFootprint,
   buildReport,
@@ -520,6 +523,104 @@ console.log('# missing projects directory reports unavailable, not a crash');
   const result = aggregateTranscripts({ projectsDir });
   assertEq(result, { available: false }, 'missing projects dir -> unavailable');
   cleanup(claudeHome);
+}
+
+// ============================================================
+console.log('# the Claude Code hosting the workspace');
+
+// latestVersionFromNewestTranscript: the version on the newest record of
+// the project's transcripts — the binary running the latest session. An
+// update that moves the workspace onto the plugin needs it, because the
+// plugin loads only from 2.1.331 on, and the sessions of one project may
+// well have run on several versions.
+{
+  const root = tmpRoot('wd-version-root-');
+  const claudeHome = tmpRoot('wd-version-ch-');
+  const projectsDir = resolveProjectsDir(root, claudeHome);
+  // An older session that began on 2.1.20 and, Claude Code being updated
+  // mid-way, ended on 2.1.40; then a newer one on 2.1.50.
+  writeTranscript(projectsDir, 'older', [
+    assistantRecord({ version: '2.1.20', timestamp: '2026-04-20T10:00:00.000Z', content: [] }),
+    { type: 'user', timestamp: '2026-04-20T10:05:00.000Z', cwd: '/fixture/cwd', version: '2.1.40' },
+  ]);
+  writeTranscript(projectsDir, 'newer', [
+    assistantRecord({ version: '2.1.50', timestamp: '2026-04-25T09:00:00.000Z', content: [] }),
+    // Records that carry no version — summaries, results — are passed over,
+    // newest or not.
+    { type: 'summary', timestamp: '2026-04-25T09:10:00.000Z', summary: 'a summary' },
+  ]);
+  assertEq(latestClaudeCodeVersion({ root, claudeHome }), '2.1.50',
+    'latestVersionFromNewestTranscript: the version on the newest record that carries one, across every transcript of the project');
+  cleanup(root, claudeHome);
+}
+
+// The file order is no guide: a transcript written last is not the newest session.
+{
+  const root = tmpRoot('wd-version-order-');
+  const claudeHome = tmpRoot('wd-version-order-ch-');
+  const projectsDir = resolveProjectsDir(root, claudeHome);
+  writeTranscript(projectsDir, 'aaa-named-first-but-newest', [
+    assistantRecord({ version: '2.1.60', timestamp: '2026-05-01T00:00:00.000Z', content: [] }),
+  ]);
+  writeTranscript(projectsDir, 'zzz-named-last-but-older', [
+    assistantRecord({ version: '2.1.10', timestamp: '2026-01-01T00:00:00.000Z', content: [] }),
+  ]);
+  assertEq(latestClaudeCodeVersion({ root, claudeHome }), '2.1.60', 'the newest record is found by its timestamp, not by its file\'s name');
+  cleanup(root, claudeHome);
+}
+
+// Records with no timestamp at all still answer: the last one read is the
+// newest a transcript has, since transcripts are appended to.
+{
+  const root = tmpRoot('wd-version-undated-');
+  const claudeHome = tmpRoot('wd-version-undated-ch-');
+  const projectsDir = resolveProjectsDir(root, claudeHome);
+  // Written raw: assistantRecord fills an empty timestamp in.
+  writeTranscript(projectsDir, 'undated', [
+    { type: 'assistant', timestamp: '', version: '2.1.10' },
+    { type: 'assistant', timestamp: 'not a date', version: '2.1.20' },
+  ]);
+  assertEq(latestClaudeCodeVersion({ root, claudeHome }), '2.1.20', 'with no parsable timestamp the last versioned record read stands in for the newest');
+  cleanup(root, claudeHome);
+}
+
+// latestVersionNoTranscripts: nothing to read is no version — never a guess.
+{
+  const root = tmpRoot('wd-version-none-');
+  const claudeHome = tmpRoot('wd-version-none-ch-');
+  assertEq(latestClaudeCodeVersion({ root, claudeHome }), null, 'latestVersionNoTranscripts: no projects directory -> null');
+  const projectsDir = resolveProjectsDir(root, claudeHome);
+  mkdirSync(projectsDir, { recursive: true });
+  assertEq(latestClaudeCodeVersion({ root, claudeHome }), null, 'an empty projects directory -> null');
+  // Written raw: assistantRecord fills an empty version in.
+  writeTranscript(projectsDir, 's', [
+    { type: 'summary', timestamp: '2026-04-25T00:00:00.000Z', summary: 'x' },
+    '{ not json',
+    { type: 'assistant', timestamp: '2026-04-25T00:00:00.000Z', version: '' },
+  ]);
+  assertEq(latestClaudeCodeVersion({ root, claudeHome }), null, 'transcripts with no record that carries a version -> null');
+  cleanup(root, claudeHome);
+}
+
+// The flag: --claude-version prints {"version": "<v>"}, or null, and nothing else.
+// The CLI has no claudeHome parameter — it reads ~/.claude — so the fixture
+// home is a home directory with a .claude inside, and HOME points at it.
+{
+  const script = join(dirname(fileURLToPath(import.meta.url)), 'workspace-diagnostics.mjs');
+  const root = tmpRoot('wd-version-cli-');
+  const home = tmpRoot('wd-version-cli-home-');
+  const claudeHome = join(home, '.claude');
+  const projectsDir = resolveProjectsDir(root, claudeHome);
+  writeTranscript(projectsDir, 's', [assistantRecord({ version: '2.1.77', content: [] })]);
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  const found = spawnSync(process.execPath, [script, '--claude-version', '--root', root], { encoding: 'utf8', env });
+  assertEq([found.status, found.stdout, found.stderr], [0, '{"version":"2.1.77"}\n', ''], '--claude-version prints the version as JSON and nothing else');
+  rmSync(projectsDir, { recursive: true, force: true });
+  const none = spawnSync(process.execPath, [script, '--claude-version', '--root', root], { encoding: 'utf8', env });
+  assertEq([none.status, none.stdout], [0, '{"version":null}\n'], '--claude-version prints null when no transcript carries a version');
+  // The flag is a mode of its own: no report follows it.
+  assert(!found.stdout.includes('Diagnostics Report') && !existsSync(join(root, 'workspace-scratchpad')), 'the flag prints no report and writes nothing');
+  cleanup(root, home);
 }
 
 console.log('');
