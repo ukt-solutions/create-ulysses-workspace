@@ -1607,6 +1607,56 @@ function teamWorkspace(team = TEAM) {
   cleanup(fromWorktree);
 }
 
+// 22. section 3 — workspace.disabledHooks, the switch for the hooks the
+//     Ulysses plugin registers. A name that matches a shipped hook is the
+//     switch working and reports nothing; a name that matches none — a typo,
+//     or a hook a later template renamed or removed — is one info line on
+//     workspace.json. It switches nothing off, so nothing is broken: info,
+//     and the exit code stays 0.
+{
+  const disabled = (result) => bySection(result, 'structure').filter((f) => f.message.includes('disabledHooks'));
+  const withDisabledHooks = (disabledHooks) => makeWorkspace({}, (r) => {
+    const config = JSON.parse(readFileSync(join(r, 'workspace.json'), 'utf8'));
+    config.workspace.disabledHooks = disabledHooks;
+    writeFileSync(join(r, 'workspace.json'), JSON.stringify(config, null, 2) + '\n');
+  });
+  const UNKNOWN = (name) => `workspace.disabledHooks names '${name}', which matches no shipped hook — the entry switches nothing off; remove it or correct the name`;
+
+  // unknownDisabledHookReported
+  const mixed = withDisabledHooks(['session-start', 'no-such-hook', 'bash-output-advisory']);
+  const result = await audit(mixed);
+  assertEq(disabled(result).map((f) => [f.severity, f.file, f.message]), [
+    ['info', 'workspace.json', UNKNOWN('no-such-hook')],
+  ], 'unknownDisabledHookReported: each name matching no shipped hook is one info line, and shipped names report nothing');
+  assertEq(result.summary.exitCode, 0, 'an unknown disabledHooks name is info — the exit code stays 0');
+  assertEq(result.summary.issues, 0, 'and it is never counted as an issue');
+  assertTrue(renderReport(result).includes(UNKNOWN('no-such-hook')), 'the human report carries the line');
+  cleanup(mixed);
+
+  // Several unknown names are several lines, each naming its own entry.
+  const several = withDisabledHooks(['typo-hook', 'pre-compact', 'retired-hook']);
+  assertEq(disabled(await audit(several)).map((f) => f.message), [UNKNOWN('typo-hook'), UNKNOWN('retired-hook')],
+    'every unknown name is its own line, in the order of the list, and a shipped name among them reports nothing');
+  cleanup(several);
+
+  // An update that retires a hook leaves the workspace's entry behind, so
+  // the line can be caused by an update: with workspace.json on the changed
+  // list it is marked like any other such finding.
+  const updated = withDisabledHooks(['retired-hook']);
+  const fromUpdate = await audit(updated, { changed: ['workspace.json'] });
+  assertEq(disabled(fromUpdate).map((f) => f.fromUpdate), [true], 'the finding is marked "(from this update)" when workspace.json is on the changed list');
+  cleanup(updated);
+
+  // An empty list, no list at all, a list that is not a list, and entries
+  // that are not names: the hooks read none of them as a switch, and the
+  // audit passes over them too — nothing to report.
+  for (const hooks of [[], undefined, 'session-start', { 0: 'no-such-hook' }, null, [42, null]]) {
+    const root = withDisabledHooks(hooks);
+    assertEq(disabled(await audit(root)), [], `a disabledHooks of ${JSON.stringify(hooks)} reports nothing`);
+    cleanup(root);
+  }
+}
+
 // 8a. no roster → no findings, one ✓ line that says the checks are off
 {
   const root = makeWorkspace();

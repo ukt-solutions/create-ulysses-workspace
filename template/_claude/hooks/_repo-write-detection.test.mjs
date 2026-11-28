@@ -10,7 +10,11 @@
 //    judge-what-remains semantics (N2);
 //  - a chat opened inside a leftover session worktree: the launcher is
 //    found from the filesystem, and the warning carries one line pointing
-//    at /migrate-sessions.
+//    at /migrate-sessions;
+//  - a workspace that switches the hook off from workspace.json.
+//
+// Every spawn names the workspace in the child's CLAUDE_PROJECT_DIR: the hook
+// takes its root from there, never from its own location.
 import { spawnSync } from 'node:child_process';
 import {
   cpSync, mkdtempSync, mkdirSync, symlinkSync, rmSync, writeFileSync, realpathSync,
@@ -72,13 +76,17 @@ check(isTaskWorktreeWrite(root, '/w/.claude/worktrees/x/../../../secret.txt'), f
 check(isTaskWorktreeWrite(root, 'repos/app/.claude/worktrees/x/f'), false, 'relative path is resolved, not blind-matched', 'relative');
 
 // === Spawn-level: the hook through a symlinked workspace (N1) ===
-// The fixture copies .claude/ rather than symlinking it: a symlinked .claude
-// would make getWorkspaceRoot() resolve to the template, not the fixture.
+// The fixture copies .claude/ rather than symlinking it — a copy is the
+// installed layout — and every run hands the hook its workspace as
+// CLAUDE_PROJECT_DIR, the variable Claude Code sets.
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLAUDE_DIR = resolve(HERE, '..');
 
 function makeFixture() {
-  const fx = mkdtempSync(join(tmpdir(), 'rwd-fx-'));
+  // realpath: macOS tmpdir() is a /var → /private/var symlink. The root
+  // reaches the hook as it is spelled here, and the launcher the warning
+  // names is derived from it — compared below against git's real spelling.
+  const fx = realpathSync(mkdtempSync(join(tmpdir(), 'rwd-fx-')));
   // Leave machine-local state behind: settings.local.json names this
   // machine's user, which the fixture has none of.
   cpSync(CLAUDE_DIR, join(fx, '.claude'), {
@@ -88,11 +96,17 @@ function makeFixture() {
   return fx;
 }
 
-function runHook(scriptPath, payload, cwd) {
+// Run the hook for a chat opened in `cwd`: that directory is the workspace.
+// `env` adds to the environment; `withoutProjectDir` drops the variable, for
+// the one case that checks the hook falls back to where it was started.
+function runHook(scriptPath, payload, cwd, { env = {}, withoutProjectDir = false } = {}) {
+  const hookEnv = { ...process.env, ...env };
+  if (!withoutProjectDir) hookEnv.CLAUDE_PROJECT_DIR = cwd;
   return spawnSync(process.execPath, [scriptPath], {
     input: JSON.stringify(payload),
     encoding: 'utf-8',
     cwd,
+    env: hookEnv,
     timeout: 30000,
   });
 }
@@ -163,6 +177,29 @@ try {
 
   const wsMixed = runHook(hook, { tool_name: 'Bash', tool_input: { command: `rm -rf "${wsWt}/src" && rm -rf "${fx}/.claude/rules/x.md"` } }, fx);
   check(String(wsMixed.stdout).includes(WARN), true, 'workspace worktree + .claude path in one command warns', 'judged on the .claude token');
+
+  // === Spawn-level: switched off from workspace.json ===
+  // workspace.disabledHooks counts for the registration the Ulysses plugin
+  // makes — the run that carries CLAUDE_PLUGIN_ROOT. That run exits 0 and
+  // prints nothing, for a write that would otherwise warn. The same
+  // workspace, the same write, without that variable: this is the hook a
+  // workspace registers itself in settings.json, and the list leaves it
+  // alone. A list that is not a list is no switch either.
+  writeFileSync(join(fx, 'workspace.json'), JSON.stringify({ workspace: { name: 'fixture', disabledHooks: ['repo-write-detection'] }, repos: {} }));
+  const PLUGIN = { CLAUDE_PLUGIN_ROOT: join(fx, '.claude', 'skills', 'ulysses') };
+  const off = runHook(hook, sourceEdit, fx, { env: PLUGIN });
+  check([off.status, String(off.stdout), String(off.stderr)].join('|'), '0||', 'a listed hook exits 0 with no output under the plugin registration', `got ${off.status}, stdout ${JSON.stringify(off.stdout)}, stderr ${JSON.stringify(off.stderr)}`);
+  check(String(runHook(hook, sourceEdit, fx).stdout).includes(WARN), true, 'a listed hook still warns without CLAUDE_PLUGIN_ROOT', 'the workspace\'s own registration');
+  for (const disabledHooks of ['repo-write-detection', null]) {
+    writeFileSync(join(fx, 'workspace.json'), JSON.stringify({ workspace: { name: 'fixture', disabledHooks }, repos: {} }));
+    const bad = runHook(hook, sourceEdit, fx, { env: PLUGIN });
+    check(String(bad.stdout).includes(WARN), true, `a disabledHooks of ${JSON.stringify(disabledHooks)} is no switch — the write still warns`, 'bad input leaves the guard on');
+  }
+
+  // With no CLAUDE_PROJECT_DIR at all, the workspace is the directory the
+  // hook was started in.
+  const byCwd = runHook(hook, sourceEdit, fx, { withoutProjectDir: true });
+  check(String(byCwd.stdout).includes(WARN), true, 'without CLAUDE_PROJECT_DIR the cwd is the workspace', 'a hook run by hand');
 } finally {
   rmSync(fx, { recursive: true, force: true });
 }

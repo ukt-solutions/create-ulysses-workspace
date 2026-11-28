@@ -24,10 +24,12 @@
 //                         legacy workspace.json keys, keys that escape
 //                         .claude/, and registrations the workspace abandoned
 //                         are info, a registry that doesn't parse is a
-//                         warning (gh:194) — and the sessions a workspace
-//                         still holds under the legacy session lifecycle are
-//                         one info line, decided by the sessions directory
-//                         alone
+//                         warning (gh:194), one info line for the sessions a
+//                         workspace still holds under the legacy session
+//                         lifecycle, decided by the sessions directory alone,
+//                         and one info line for each workspace.disabledHooks
+//                         name that matches no shipped hook — an entry that
+//                         switches nothing off
 //   4. git              — launcher on its default branch with a clean tracked
 //                         tree. Audited from a linked worktree (a task
 //                         worktree), the launcher-level questions — the
@@ -173,6 +175,26 @@ function isAutoFileRel(rel, wcDir) {
   return rel === `${wcDir}/index.md`
     || rel === `${wcDir}/canonical.md`
     || new RegExp(`^${wcDir}/team-member/[^/]+/index\\.md$`).test(rel);
+}
+
+/**
+ * The hooks this template ships, by name — the name a workspace.json
+ * `disabledHooks` entry uses: each non-test, non-underscore .mjs file in
+ * hooks/, the directory of the _utils.mjs this audit imports. Null when no
+ * shipped hook can be read there: a location that stages only part of the
+ * tree has nothing to judge the list against.
+ */
+function shippedHookNames() {
+  let entries;
+  try {
+    entries = readdirSync(fileURLToPath(new URL('../hooks/', import.meta.url)), { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const names = entries
+    .filter((e) => e.isFile() && e.name.endsWith('.mjs') && !e.name.endsWith('.test.mjs') && !e.name.startsWith('_'))
+    .map((e) => e.name.slice(0, -'.mjs'.length));
+  return names.length === 0 ? null : new Set(names);
 }
 
 /** Extract one `## heading` section, or null when the heading is absent. */
@@ -436,6 +458,24 @@ export async function runAudit({
     if (legacy.length > 0) {
       add('structure', 'info', sessionsDir,
         `${legacy.length} work session(s) under the old session model: ${legacy.join(', ')} — /migrate-sessions can inventory and drain them`);
+    }
+  }
+  // workspace.disabledHooks is where a workspace switches off a hook the
+  // Ulysses plugin registers. An entry naming no shipped hook — a typo, or a
+  // hook a later template renamed or removed — switches nothing off while
+  // reading as though a guard were off, so each is one info line. An entry
+  // that is not a string is not a name and is passed over. The hooks are read
+  // from the tree this audit ships in, never from the audited workspace: the
+  // question is what this version ships, whatever the workspace has left.
+  if (Array.isArray(ws.disabledHooks)) {
+    const shipped = shippedHookNames();
+    if (shipped) {
+      for (const name of ws.disabledHooks) {
+        if (typeof name === 'string' && !shipped.has(name)) {
+          add('structure', 'info', 'workspace.json',
+            `workspace.disabledHooks names '${name}', which matches no shipped hook — the entry switches nothing off; remove it or correct the name`);
+        }
+      }
     }
   }
 

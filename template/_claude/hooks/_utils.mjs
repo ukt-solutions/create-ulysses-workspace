@@ -1,10 +1,48 @@
 import { readFileSync, readdirSync } from 'fs';
-import { resolve, dirname, join } from 'path';
-import { fileURLToPath } from 'url';
+import { resolve, join } from 'path';
 
-export function getWorkspaceRoot(importMetaUrl) {
-  const hookDir = dirname(fileURLToPath(importMetaUrl));
-  return resolve(hookDir, '..', '..');
+// An environment variable that names something: set, and not blank.
+const names = (value) => typeof value === 'string' && value.trim() !== '';
+
+/**
+ * The workspace a hook runs for: the project directory Claude Code names in
+ * CLAUDE_PROJECT_DIR, else the current working directory.
+ *
+ * A hook's own location says nothing about where the workspace is — the hooks
+ * ship inside the Ulysses plugin at .claude/skills/ulysses/hooks/, and older
+ * workspaces also register them straight from .claude/hooks/ — so the root is
+ * never derived from it. A chat at the workspace root names the workspace; a
+ * chat opened in a task worktree names the worktree.
+ */
+export function getWorkspaceRoot() {
+  const projectDir = process.env.CLAUDE_PROJECT_DIR;
+  return resolve(names(projectDir) ? projectDir : process.cwd());
+}
+
+/**
+ * Whether the workspace has switched this hook off.
+ *
+ * The Ulysses plugin registers the hooks, and a workspace cannot unregister a
+ * plugin hook, so the switch is a list in its own workspace.json:
+ *
+ *   { "workspace": { "disabledHooks": ["bash-output-advisory"] } }
+ *
+ * An entry is a hook's name: its script's file name without `.mjs`. An entry
+ * counts only when the plugin's own registration is running, which is what
+ * CLAUDE_PLUGIN_ROOT in the environment says — Claude Code sets it for a
+ * plugin hook and for nothing else. A workspace that registers the same hook
+ * file in its own settings.json therefore keeps that registration: the list
+ * silences the plugin's copy, never the workspace's.
+ *
+ * This fails open. No workspace.json, one that does not parse and a
+ * disabledHooks that is not an array all mean nothing is disabled — a broken
+ * file must never silence the guards. /maintenance reports names in the list
+ * that match no shipped hook.
+ */
+export function isHookDisabled(root, hookName, env = process.env) {
+  if (!names(env.CLAUDE_PLUGIN_ROOT)) return false;
+  const list = readJSON(join(root, 'workspace.json'))?.workspace?.disabledHooks;
+  return Array.isArray(list) && list.includes(hookName);
 }
 
 export async function readStdin() {

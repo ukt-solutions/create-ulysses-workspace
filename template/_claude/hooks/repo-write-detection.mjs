@@ -14,6 +14,7 @@ import { realpathSync } from 'fs';
 import { fileURLToPath } from 'url';
 import {
   getWorkspaceRoot,
+  isHookDisabled,
   readStdin,
   respond,
   readJSON,
@@ -124,7 +125,8 @@ export function leftoverSessionLauncher(root) {
 }
 
 async function main() {
-  const root = getWorkspaceRoot(import.meta.url);
+  const root = getWorkspaceRoot();
+  if (isHookDisabled(root, 'repo-write-detection')) process.exit(0);
   const input = await readStdin();
   const toolName = input.tool_name || '';
 

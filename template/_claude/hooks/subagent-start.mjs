@@ -8,7 +8,7 @@
 // That follows the just-in-time guidance and keeps the injection stable as canon grows.
 import { readdirSync, readFileSync, existsSync, statSync } from 'fs';
 import { join, basename, relative, sep } from 'path';
-import { getWorkspaceRoot, readJSON, respond } from './_utils.mjs';
+import { getWorkspaceRoot, isHookDisabled, readJSON, respond } from './_utils.mjs';
 import {
   readDescription,
   gitIgnoredPaths,
@@ -16,7 +16,8 @@ import {
   isLocalOnlyName,
 } from '../scripts/build-workspace-context.mjs';
 
-const root = getWorkspaceRoot(import.meta.url);
+const root = getWorkspaceRoot();
+if (isHookDisabled(root, 'subagent-start')) process.exit(0);
 const config = readJSON(join(root, 'workspace.json'));
 const lockedRel = 'workspace-context/shared/locked';
 const lockedDir = join(root, 'workspace-context', 'shared', 'locked');

@@ -2,9 +2,10 @@
 // SessionStart + PreToolUse hook — detect pending workspace update payload
 import { existsSync } from 'fs';
 import { join } from 'path';
-import { getWorkspaceRoot, readJSON, respond } from './_utils.mjs';
+import { getWorkspaceRoot, isHookDisabled, readJSON, respond } from './_utils.mjs';
 
-const root = getWorkspaceRoot(import.meta.url);
+const root = getWorkspaceRoot();
+if (isHookDisabled(root, 'workspace-update-check')) process.exit(0);
 const payloadDir = join(root, '.workspace-update');
 
 // Fast bail if no payload exists

@@ -9,7 +9,7 @@
 // result; the cost of crying wolf is a permanently-ignored hook.
 import { fileURLToPath } from 'url';
 import { realpathSync } from 'fs';
-import { readStdin, respond } from './_utils.mjs';
+import { getWorkspaceRoot, isHookDisabled, readStdin, respond } from './_utils.mjs';
 
 // Only run the hook body when invoked directly (not when imported by tests).
 // import.meta.url is the real file while argv[1] stays as the host typed it,
@@ -23,6 +23,8 @@ function isMainModule(metaUrl) {
   } catch { return false; }
 }
 if (isMainModule(import.meta.url)) {
+  const root = getWorkspaceRoot();
+  if (isHookDisabled(root, 'bash-output-advisory')) process.exit(0);
   const input = await readStdin();
   if (input.tool_name !== 'Bash') {
     respond();

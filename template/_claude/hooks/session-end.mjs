@@ -12,13 +12,15 @@ import { join } from 'path';
 import { execFileSync } from 'child_process';
 import {
   getWorkspaceRoot,
+  isHookDisabled,
   readStdin,
   readJSON,
   respond,
   getWorkspacePaths,
 } from './_utils.mjs';
 
-const root = getWorkspaceRoot(import.meta.url);
+const root = getWorkspaceRoot();
+if (isHookDisabled(root, 'session-end')) process.exit(0);
 const { scratchpadDir } = getWorkspacePaths(root);
 const logFile = join(scratchpadDir, 'session-log.jsonl');
 const settings = readJSON(join(root, '.claude', 'settings.local.json'));

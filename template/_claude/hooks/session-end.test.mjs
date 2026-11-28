@@ -5,13 +5,15 @@
 // The hook has one job: append a line to the workspace session log. Each case
 // builds a real workspace in a temp directory (a workspace repo and a copy of
 // .claude/) and runs the hook as a subprocess with a SessionEnd payload on
-// stdin. A SessionEnd hook that throws breaks the user's session end, so the
-// line must be written whatever the hook is given — and nothing else may be
-// written: the cases snapshot the workspace around the run.
+// stdin, from a directory that is not the workspace. A SessionEnd hook that
+// throws breaks the user's session end, so the line must be written whatever
+// the hook is given — and nothing else may be written: the cases snapshot the
+// workspace around the run. The last case switches the hook off from
+// workspace.json, where nothing at all may be written.
 //
-// The fixture copies .claude/ rather than symlinking it: the hook derives
-// the workspace root from import.meta.url, and a symlink would resolve it to
-// the template's real path instead of the fixture.
+// The hook takes its workspace from CLAUDE_PROJECT_DIR, never from its own
+// location, so the fixture names the root in the child's environment — the
+// variable Claude Code sets when it runs a hook.
 
 import { execFileSync, spawnSync } from 'child_process';
 import {
@@ -39,9 +41,12 @@ function assertEq(actual, expected, msg) {
 
 // Hermetic git: a fixed identity and an empty global config, so the user's
 // signing, hooks, or default-branch settings cannot change the outcome.
-function gitEnv(base) {
+// CLAUDE_PROJECT_DIR is what tells the hook where the workspace is; nothing
+// else does, as the hook runs from elsewhere.
+function gitEnv(base, ws) {
   return {
     ...process.env,
+    CLAUDE_PROJECT_DIR: ws,
     GIT_CONFIG_GLOBAL: join(base, 'gitconfig'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 't',
@@ -55,15 +60,16 @@ function gitEnv(base) {
 // workspace is written as the file's `workspace` object; withUser adds a
 // settings.local.json naming the machine's user.
 function makeWorkspace({ workspace = { name: 'fixture' }, withUser = true } = {}) {
-  // realpath: macOS tmpdir() is a /var → /private/var symlink, while the
-  // hook's root comes from import.meta.url, which Node resolves.
+  // realpath: macOS tmpdir() is a /var → /private/var symlink. The root
+  // reaches the hook as it is spelled here, while git reports paths by their
+  // real name.
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'send-test-')));
   const ws = join(base, 'ws');
   const cwd = join(base, 'cwd');
   writeFileSync(join(base, 'gitconfig'), '');
   mkdirSync(ws);
   mkdirSync(cwd);
-  const env = gitEnv(base);
+  const env = gitEnv(base, ws);
   const git = (dir, ...args) => execFileSync('git', args, { cwd: dir, env, encoding: 'utf-8', stdio: 'pipe' });
 
   git(ws, 'init', '-q', '-b', 'main');
@@ -81,10 +87,10 @@ function makeWorkspace({ workspace = { name: 'fixture' }, withUser = true } = {}
   return { base, ws, cwd, env, git };
 }
 
-function runHook(fx, payload) {
+function runHook(fx, payload, env = fx.env) {
   const input = payload === undefined ? '' : JSON.stringify(payload);
   const r = spawnSync(process.execPath, [join(fx.ws, '.claude', 'hooks', 'session-end.mjs')], {
-    cwd: fx.cwd, env: fx.env, encoding: 'utf-8', input,
+    cwd: fx.cwd, env, encoding: 'utf-8', input,
   });
   return { status: r.status, stdout: r.stdout.trim(), stderr: r.stderr };
 }
@@ -198,6 +204,44 @@ withFixture({ workspace: { name: 'fixture', scratchpadDir: 'scratch-custom' } },
   assertEq(readLog(fx, 'scratch-custom').length, 1, 'the log is written under the configured scratchpadDir');
   assert(!existsSync(join(fx.ws, 'workspace-scratchpad')), 'and not under the default name');
   assert(statSync(join(fx.ws, 'scratch-custom')).isDirectory(), 'the directory is created when it is missing');
+});
+
+// === A workspace switches the hook off, and only the plugin's copy goes quiet ===
+// workspace.disabledHooks counts for the registration the Ulysses plugin
+// makes — the run that carries CLAUDE_PLUGIN_ROOT. That run writes no line
+// and creates nothing, not even the scratchpad. The same workspace run
+// without that variable is the hook it registers itself in settings.json,
+// and the list leaves it alone.
+withFixture({}, (fx) => {
+  const pluginEnv = { ...fx.env, CLAUDE_PLUGIN_ROOT: join(fx.ws, '.claude', 'skills', 'ulysses') };
+  // Every workspace.json this case writes, so the tree can be put back as it
+  // was for the closing "nothing else was written" comparison.
+  const writeWorkspace = (workspace) =>
+    writeFileSync(join(fx.ws, 'workspace.json'), JSON.stringify({ workspace, repos: {} }, null, 2));
+  const listed = { name: 'fixture', disabledHooks: ['session-end'] };
+
+  writeWorkspace(listed);
+  const before = snapshot(fx);
+  const off = runHook(fx, { session_id: 's1', reason: 'exit' }, pluginEnv);
+  assertEq([off.status, off.stdout, off.stderr], [0, '', ''], 'a listed hook exits 0 with no output under the plugin registration');
+  assertEq(readLog(fx), [], 'and appends no line');
+  assert(!existsSync(join(fx.ws, 'workspace-scratchpad')), 'nor creates the scratchpad');
+  assertEq(snapshot(fx), before, 'the disabled run writes nothing at all');
+
+  const own = runHook(fx, { session_id: 's1', reason: 'exit' });
+  assertEq([own.status, own.stdout], [0, '{}'], 'a listed hook still runs without CLAUDE_PLUGIN_ROOT');
+  assertEq(readLog(fx).map((e) => [e.session_id, e.reason]), [['s1', 'exit']], 'and writes its line');
+
+  // A list that is not a list switches nothing off, whatever runs the hook.
+  for (const disabledHooks of ['session-end', null]) {
+    writeWorkspace({ name: 'fixture', disabledHooks });
+    const bad = runHook(fx, { session_id: 's2', reason: 'exit' }, pluginEnv);
+    assertEq(bad.status, 0, `a disabledHooks of ${JSON.stringify(disabledHooks)} is no switch — the hook exits 0`);
+  }
+  assertEq(readLog(fx).length, 3, 'and each of those runs wrote its line');
+
+  writeWorkspace(listed);
+  assertEq(snapshot(fx), before, 'the hook writes nothing but the log');
 });
 
 console.log(`Passed: ${passed}, Failed: ${failed}`);

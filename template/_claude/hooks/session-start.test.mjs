@@ -5,7 +5,7 @@
 // Three kinds of case. Most call the hook's helpers directly. The repo-remotes
 // cases and the legacy-session cases at the end run the hook itself, against
 // a real workspace built in a temp directory the way session-end.test.mjs
-// builds its fixture.
+// builds its fixture, and the last one switches the hook off from workspace.json.
 //
 // The config summary must state what workspace.json says — never a default the
 // scripts don't apply: broken tracker/forge/repos values surface as
@@ -18,7 +18,7 @@
 // archive alone is none, and workspace.sessionModel is never consulted.
 import { execFileSync, spawnSync } from 'child_process';
 import {
-  cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync,
+  cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, existsSync,
 } from 'fs';
 import { tmpdir } from 'os';
 import { join, dirname, resolve } from 'path';
@@ -184,11 +184,12 @@ console.log('# session-start hook: repo remotes');
 
 // Each case builds a real workspace in a temp directory (a workspace repo, a
 // project repo with a bare origin, a copy of .claude/) and runs the hook as a
-// subprocess with a SessionStart payload on stdin. The fixture copies .claude/
-// rather than symlinking it: the hook derives the workspace root from
-// import.meta.url, and a symlink would resolve it to the template's real path
-// instead of the fixture. HOME is pointed into the fixture as well, because
-// the hook reads the session registry from there.
+// subprocess with a SessionStart payload on stdin, from a directory that is
+// not the workspace. The hook takes its workspace from CLAUDE_PROJECT_DIR,
+// never from its own location, so the fixture names the root in the child's
+// environment — the variable Claude Code sets when it runs a hook. HOME is
+// pointed into the fixture as well, because the hook reads the session
+// registry from there.
 const gitForHook = spawnSync('git', ['--version'], { encoding: 'utf-8' });
 if (gitForHook.error || gitForHook.status !== 0) {
   console.log('  (skip: git is not available on this machine)');
@@ -197,8 +198,9 @@ if (gitForHook.error || gitForHook.status !== 0) {
 
   // repoRemotes, when given, is written to workspace.json as-is.
   function makeRepoRemotesFixture({ repoRemotes } = {}) {
-    // realpath: macOS tmpdir() is a /var → /private/var symlink, while the
-    // hook's root comes from import.meta.url, which Node resolves.
+    // realpath: macOS tmpdir() is a /var → /private/var symlink. The root
+    // reaches the hook as it is spelled here, while git reports paths by
+    // their real name.
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'ss-remotes-')));
     const ws = join(base, 'ws');
     const cwd = join(base, 'cwd');
@@ -209,9 +211,11 @@ if (gitForHook.error || gitForHook.status !== 0) {
     mkdirSync(home);
     // Hermetic git: a fixed identity and an empty global config, so the
     // user's signing, hooks, or default-branch settings cannot change the
-    // outcome.
+    // outcome. CLAUDE_PROJECT_DIR is what tells the hook where the workspace
+    // is; nothing else does, as the hook runs from elsewhere.
     const env = {
       ...process.env,
+      CLAUDE_PROJECT_DIR: ws,
       HOME: home,
       USERPROFILE: home,
       GIT_CONFIG_GLOBAL: join(base, 'gitconfig'),
@@ -250,16 +254,17 @@ if (gitForHook.error || gitForHook.status !== 0) {
     return { base, ws, cwd, env, git, origin };
   }
 
-  function runSessionStart(fx) {
+  // `env` replaces the fixture's environment for one run.
+  function runSessionStart(fx, env = fx.env) {
     const r = spawnSync(process.execPath, [join(fx.ws, '.claude', 'hooks', 'session-start.mjs')], {
       cwd: fx.cwd,
-      env: fx.env,
+      env,
       encoding: 'utf-8',
       input: JSON.stringify({ session_id: 'session-1', hook_event_name: 'SessionStart', source: 'startup' }),
     });
     let context = null;
     try { context = JSON.parse(r.stdout).additionalContext ?? ''; } catch {}
-    return { status: r.status, context, stderr: r.stderr };
+    return { status: r.status, context, stdout: r.stdout, stderr: r.stderr };
   }
 
   function repoRemotesLines(context) {
@@ -398,6 +403,32 @@ if (gitForHook.error || gitForHook.status !== 0) {
     const present = runSessionStart(fx);
     assertEq(present.status, 0, 'the hook exits 0 with entries under the custom directory');
     assertEq(nudgeLines(present.context), [NUDGE.replace('{n}', 2)], 'the custom directory\'s entries are the count, dot entries aside');
+  });
+
+  // 21. A workspace switches the hook off with workspace.disabledHooks, and
+  // the switch counts only for the registration the Ulysses plugin makes —
+  // the run that carries CLAUDE_PLUGIN_ROOT. That run exits 0, prints
+  // nothing and writes nothing: no chat record, not even the scratchpad.
+  withRepoRemotesFixture({}, (fx) => {
+    writeWorkspaceJson(fx, { name: 'fixture', disabledHooks: ['session-start'] });
+    const pluginEnv = { ...fx.env, CLAUDE_PLUGIN_ROOT: join(fx.ws, '.claude', 'skills', 'ulysses') };
+    const off = runSessionStart(fx, pluginEnv);
+    assertEq([off.status, off.stdout, off.stderr], [0, '', ''], 'a listed hook exits 0 with no output under the plugin registration');
+    assertEq(existsSync(join(fx.ws, 'workspace-scratchpad')), false, 'and it writes nothing — no scratchpad, so no chat record');
+
+    // The same list, the same workspace, no plugin in the environment: this is
+    // the hook a workspace registers itself in settings.json, and the list
+    // leaves it alone.
+    const own = runSessionStart(fx);
+    assertEq(own.status, 0, 'a listed hook still runs without CLAUDE_PLUGIN_ROOT');
+    assert(typeof own.context === 'string' && own.context.startsWith('Workspace: fixture'), 'and injects its context as before');
+
+    // A workspace.json that does not parse is no reason to go quiet either:
+    // the guards stay on.
+    writeFileSync(join(fx.ws, 'workspace.json'), '{not json\n');
+    const broken = runSessionStart(fx, pluginEnv);
+    assertEq(broken.status, 0, 'with a workspace.json that does not parse the hook exits 0');
+    assert(typeof broken.context === 'string' && broken.context.startsWith('No workspace.json found'), 'and still answers, rather than reading as switched off');
   });
 }
 

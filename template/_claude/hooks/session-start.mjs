@@ -6,6 +6,7 @@ import { join, basename, relative } from 'path';
 import { execFileSync } from 'child_process';
 import {
   getWorkspaceRoot,
+  isHookDisabled,
   readJSON,
   readStdin,
   respond,
@@ -16,7 +17,8 @@ import {
 import { reconcile, readSessionRegistry, resolveChatName } from '../scripts/chat-record.mjs';
 import { normalizeRoster, sessionStartLines, readGitEmail } from '../lib/team-roster.mjs';
 
-const root = getWorkspaceRoot(import.meta.url);
+const root = getWorkspaceRoot();
+if (isHookDisabled(root, 'session-start')) process.exit(0);
 const input = await readStdin();
 const config = readJSON(join(root, 'workspace.json'));
 

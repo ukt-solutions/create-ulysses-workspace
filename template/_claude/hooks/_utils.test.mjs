@@ -1,13 +1,16 @@
 #!/usr/bin/env node
-// Unit tests for _utils.mjs: the config summary line the session-start hook
-// injects, and the legacy-session detection the nudge, the audit and
-// /workspace-update share.
-// Run: node .claude/hooks/_utils.test.mjs
+// Unit tests for _utils.mjs: where a hook finds its workspace and when it is
+// switched off, the config summary line the session-start hook injects, and
+// the legacy-session detection the nudge, the audit and /workspace-update
+// share.
+// Run: node template/_claude/hooks/_utils.test.mjs
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import {
   configSummary,
+  getWorkspaceRoot,
+  isHookDisabled,
   listLegacySessions,
 } from './_utils.mjs';
 
@@ -22,6 +25,89 @@ function assertEq(actual, expected, msg) {
   } else {
     failed++;
     console.error(`  FAIL: ${msg}\n    expected: ${e}\n    actual:   ${a}`);
+  }
+}
+
+// getWorkspaceRoot: the project directory the hook's caller names
+//
+// Claude Code hands a hook its workspace as CLAUDE_PROJECT_DIR. Anything else
+// that runs a hook — a test, a shell — sets no such variable, and the hook
+// falls back to the directory it was started in. The hook's own location is
+// never consulted: it says nothing about where the workspace is.
+{
+  const saved = process.env.CLAUDE_PROJECT_DIR;
+  try {
+    process.env.CLAUDE_PROJECT_DIR = '/x/ws';
+    assertEq(getWorkspaceRoot(), resolve('/x/ws'), 'CLAUDE_PROJECT_DIR is the workspace');
+
+    for (const blank of ['', '   ']) {
+      process.env.CLAUDE_PROJECT_DIR = blank;
+      assertEq(getWorkspaceRoot(), process.cwd(), `a blank CLAUDE_PROJECT_DIR (${JSON.stringify(blank)}) falls back to the cwd`);
+    }
+
+    delete process.env.CLAUDE_PROJECT_DIR;
+    assertEq(getWorkspaceRoot(), process.cwd(), 'with no CLAUDE_PROJECT_DIR the cwd is the workspace');
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_PROJECT_DIR;
+    else process.env.CLAUDE_PROJECT_DIR = saved;
+  }
+}
+
+// isHookDisabled: the workspace's switch for a hook the Ulysses plugin
+// registers. The list lives in workspace.json, and it counts only while the
+// plugin's own registration is running (CLAUDE_PLUGIN_ROOT is set) — a
+// workspace that registers the same hook file in its own settings.json keeps
+// that registration. Bad input always means "not disabled": the guards stay on.
+{
+  const roots = [];
+  // A root whose workspace.json holds the given `workspace` object.
+  const rootWith = (workspace) => {
+    const root = mkdtempSync(join(tmpdir(), 'utils-disabled-'));
+    roots.push(root);
+    writeFileSync(join(root, 'workspace.json'), JSON.stringify({ workspace, repos: {} }));
+    return root;
+  };
+  const PLUGIN = { CLAUDE_PLUGIN_ROOT: '/p' };
+  const HOOK = 'bash-output-advisory';
+  try {
+    // disabledHooksListed: under the plugin registration, a listed hook is
+    // off and an unlisted one keeps running.
+    const listed = rootWith({ disabledHooks: [HOOK] });
+    assertEq(isHookDisabled(listed, HOOK, PLUGIN), true, 'a listed hook is disabled when the plugin registration runs it');
+    assertEq(isHookDisabled(listed, 'session-start', PLUGIN), false, 'a hook that is not listed keeps running');
+    assertEq(isHookDisabled(listed, `${HOOK}.mjs`, PLUGIN), false, 'an entry is the bare name — the same name with .mjs is another hook');
+
+    // disabledHooksOnlyForPluginRuns: the same list with no plugin in the
+    // environment switches nothing off.
+    assertEq(isHookDisabled(listed, HOOK, {}), false, 'a listed hook keeps running without CLAUDE_PLUGIN_ROOT');
+    assertEq(isHookDisabled(listed, HOOK, { CLAUDE_PLUGIN_ROOT: '' }), false, 'and with an empty CLAUDE_PLUGIN_ROOT');
+    assertEq(isHookDisabled(listed, HOOK, { CLAUDE_PLUGIN_ROOT: '   ' }), false, 'and with a blank CLAUDE_PLUGIN_ROOT');
+
+    // With no env given, the process's own environment decides — and a test
+    // process, like a workspace's own settings.json registration, has none.
+    assertEq(isHookDisabled(listed, HOOK), false, 'the default is the process environment, where no plugin registration is running');
+
+    // No list, or an empty one: nothing is disabled.
+    assertEq(isHookDisabled(rootWith({}), HOOK, PLUGIN), false, 'a workspace without the key disables nothing');
+    assertEq(isHookDisabled(rootWith({ disabledHooks: [] }), HOOK, PLUGIN), false, 'an empty list disables nothing');
+
+    // disabledHooksBadInput: each of these leaves the hook running.
+    const missing = mkdtempSync(join(tmpdir(), 'utils-disabled-'));
+    roots.push(missing);
+    assertEq(isHookDisabled(missing, HOOK, PLUGIN), false, 'no workspace.json at all');
+
+    const broken = mkdtempSync(join(tmpdir(), 'utils-disabled-'));
+    roots.push(broken);
+    writeFileSync(join(broken, 'workspace.json'), '{not json');
+    assertEq(isHookDisabled(broken, HOOK, PLUGIN), false, 'a workspace.json that does not parse');
+
+    assertEq(isHookDisabled(rootWith({ disabledHooks: HOOK }), HOOK, PLUGIN), false, 'a string where the list should be');
+    assertEq(isHookDisabled(rootWith({ disabledHooks: [42] }), HOOK, PLUGIN), false, 'a list holding something that is not a hook name');
+    assertEq(isHookDisabled(rootWith({ disabledHooks: { 0: HOOK } }), HOOK, PLUGIN), false, 'an object where the list should be');
+    assertEq(isHookDisabled(rootWith({ disabledHooks: null }), HOOK, PLUGIN), false, 'a null in place of the list');
+    assertEq(isHookDisabled(rootWith('not an object'), HOOK, PLUGIN), false, 'a workspace block that is not an object');
+  } finally {
+    for (const root of roots) rmSync(root, { recursive: true, force: true });
   }
 }
 

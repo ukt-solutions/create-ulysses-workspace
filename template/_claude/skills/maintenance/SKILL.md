@@ -49,6 +49,8 @@ It also checks the template-modification registry (`.claude/template-modificatio
 
 Sessions still under the old session lifecycle are one info line. New work is always a task, so whatever sits under the sessions directory (`workspace.workSessionsDir`, default `work-sessions/`) is work from before the task lifecycle: the script counts the entries whose names do not start with a dot — an archive under `.archived/` is not a session — and names them with a pointer to `/migrate-sessions`, which inventories them and finishes, archives or removes each one with the operator. The count comes from the directory alone, read at the launcher even when the audit runs from a worktree; `workspace.sessionModel` is not consulted. The line is information, not a fault: suggest `/migrate-sessions` and leave the decision to the operator.
 
+`workspace.disabledHooks` is where a workspace switches off a hook that the Ulysses plugin registers — each entry is a hook's name, the script's file name without `.mjs`. The script checks each entry against the hooks this template ships: a name that matches none — a typo, or a hook a later template renamed or removed — is one info line. The entry switches nothing off, so no guard is off; suggest removing it or correcting the name. That edits `workspace.json`, so the change goes in a commit.
+
 ### 4. Git state
 The script covers the launcher itself: on its default branch, tracked tree clean. Untracked paths are info — gitignored content is not counted.
 
