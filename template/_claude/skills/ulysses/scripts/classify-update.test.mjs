@@ -2087,7 +2087,8 @@ console.log('# classify-update');
       disable: [],
       changed: [],
       keep: [],
-    }, 'retireShippedHooks: every registration of a shipped hook is retired, by event and index; nothing else moves');
+      askAllOff: false,
+    }, "retireShippedHooks: every registration of a shipped hook is retired, by event and index; nothing else moves, and the all-off question is not this workspace's");
     rmSync(root, { recursive: true, force: true });
   }
 
@@ -2355,7 +2356,7 @@ console.log('# classify-update');
     editSettings(root, (settings) => { delete settings.hooks; });
     const result = classifyUpdate({ root });
     assertEq(result.moved, [], 'a workspace already on the plugin has nothing left to move');
-    assertEq(result.hookMigration, { retire: [], disable: [], changed: [], keep: [] },
+    assertEq(result.hookMigration, { retire: [], disable: [], changed: [], keep: [], askAllOff: false },
       'already on the plugin: a stale baseline record of the old paths retires nothing and disables nothing');
     rmSync(root, { recursive: true, force: true });
   }
@@ -2681,7 +2682,7 @@ console.log('# classify-update');
     const rewrite = runCli(['--write-baseline', '--root', root]);
     assertEq(rewrite.status, 0, 'upgrade029to030: --write-baseline exits 0');
     const after = classifyUpdate({ root });
-    assertEq([after.moved, after.hookMigration], [[], { retire: [], disable: [], changed: [], keep: [] }],
+    assertEq([after.moved, after.hookMigration], [[], { retire: [], disable: [], changed: [], keep: [], askAllOff: false }],
       'upgrade029to030: nothing is left to move, and no registration is left to migrate');
     assertEq(after.removed, [{ file: legacy('skills/my-skill/SKILL.md'), userOwned: true }],
       'upgrade029to030: only the workspace\'s own skill is offered, and as its own');
@@ -2694,52 +2695,68 @@ console.log('# classify-update');
   // The registrations 0.29 really shipped — nine hooks in ten places — with
   // session-end's timeout edited here and the merge base staged. The first
   // run retires what shipped unchanged and reports session-end as changed:
-  // nothing is switched off. The second run finds that changed registration
-  // still in place, the operator not having decided, and must not take the
-  // hooks the first run retired for ones the workspace switched off.
+  // nothing is switched off. The changed registration is resolved in that
+  // same run, by whichever answer the operator gives. The second run then
+  // finds nothing to retire and nothing changed, and must not take the hooks
+  // the first run retired for ones the workspace switched off.
   {
-    const { root, payload } = setup029();
-    // The five hooks the small fixture leaves out.
-    const rest = ['version-freshness-check', 'subagent-start', 'pre-compact', 'post-compact', 'session-end'];
-    const baseline = readJson(root, '.claude/.template-baseline.json');
-    for (const name of rest) {
-      put(root, legacy(`hooks/${name}.mjs`), `// ${name} v1\n`);
-      put(payload, plugin(`hooks/${name}.mjs`), `// ${name} v1\n`);
-      baseline.files[legacy(`hooks/${name}.mjs`)] = sha(`// ${name} v1\n`);
+    // The nine-hook fixture the two variants share.
+    function nineHooked() {
+      const { root, payload } = setup029();
+      const rest = ['version-freshness-check', 'subagent-start', 'pre-compact', 'post-compact', 'session-end'];
+      const baseline = readJson(root, '.claude/.template-baseline.json');
+      for (const name of rest) {
+        put(root, legacy(`hooks/${name}.mjs`), `// ${name} v1\n`);
+        put(payload, plugin(`hooks/${name}.mjs`), `// ${name} v1\n`);
+        baseline.files[legacy(`hooks/${name}.mjs`)] = sha(`// ${name} v1\n`);
+      }
+      putJson(root, '.claude/.template-baseline.json', baseline);
+      const shipped = settings029({
+        SessionStart: [{ hooks: [oldHook('workspace-update-check'), oldHook('session-start', { timeout: 30000 }), oldHook('version-freshness-check')] }],
+        SubagentStart: [{ hooks: [oldHook('subagent-start')] }],
+        PreCompact: [{ hooks: [oldHook('pre-compact')] }],
+        PostCompact: [{ hooks: [oldHook('post-compact')] }],
+        PreToolUse: [{ hooks: [oldHook('workspace-update-check'), oldHook('repo-write-detection'), oldHook('bash-output-advisory')] }],
+        SessionEnd: [{ hooks: [oldHook('session-end', { timeout: 15000 })] }],
+      });
+      putJson(root, '.claude/settings.json', shipped);
+      putJson(payload, '.template-base/.claude/settings.json', shipped);
+      editSettings(root, (settings) => { settings.hooks.SessionEnd[0].hooks[0].timeout = 60000; });
+      return { root, payload };
     }
-    putJson(root, '.claude/.template-baseline.json', baseline);
-    const shipped = settings029({
-      SessionStart: [{ hooks: [oldHook('workspace-update-check'), oldHook('session-start', { timeout: 30000 }), oldHook('version-freshness-check')] }],
-      SubagentStart: [{ hooks: [oldHook('subagent-start')] }],
-      PreCompact: [{ hooks: [oldHook('pre-compact')] }],
-      PostCompact: [{ hooks: [oldHook('post-compact')] }],
-      PreToolUse: [{ hooks: [oldHook('workspace-update-check'), oldHook('repo-write-detection'), oldHook('bash-output-advisory')] }],
-      SessionEnd: [{ hooks: [oldHook('session-end', { timeout: 15000 })] }],
-    });
-    putJson(root, '.claude/settings.json', shipped);
-    putJson(payload, '.template-base/.claude/settings.json', shipped);
-    editSettings(root, (settings) => { settings.hooks.SessionEnd[0].hooks[0].timeout = 60000; });
 
-    const first = runCli(['--apply-hook-migration', '--root', root]);
-    assertEq([first.status, first.json.retired.length, first.json.changed.map((entry) => entry.hook), first.json.disabled],
-      [0, 9, ['session-end'], []],
-      'rerunAfterChangedDoesNotDisable: the first run retires the nine unchanged registrations, reports session-end as changed, and disables nothing');
-    const settingsAfterFirst = readJson(root, '.claude/settings.json');
-    assertEq(settingsAfterFirst.hooks,
-      { SessionEnd: [{ hooks: [{ ...oldHook('session-end', { timeout: 15000 }), timeout: 60000 }] }] },
-      'rerunAfterChangedDoesNotDisable: only the changed registration is left in settings.json');
-    const workspaceJsonBefore = readFileSync(join(root, 'workspace.json'), 'utf8');
+    // The plugin's registration is taken: session-end is retired with the rest.
+    {
+      const { root } = nineHooked();
+      const workspaceJsonBefore = readFileSync(join(root, 'workspace.json'), 'utf8');
+      const first = runCli(['--apply-hook-migration', '--root', root, '--plugin-hooks', 'SessionEnd/session-end']);
+      assertEq([first.status, first.json.retired.length, first.json.changed, first.json.disabled], [0, 10, [], []],
+        'rerunAfterChangedDoesNotDisable: the first run retires all ten registrations, the changed one among them, and disables nothing');
+      assertEq(readJson(root, '.claude/settings.json').hooks, undefined, 'no registration is left in settings.json');
+      const second = runCli(['--apply-hook-migration', '--root', root]);
+      assertEq([second.status, second.json.retired, second.json.disabled], [0, [], []],
+        'rerunAfterChangedDoesNotDisable: the second run returns disabled: [] — the hooks the first run retired are not switched off');
+      assertEq(readFileSync(join(root, 'workspace.json'), 'utf8'), workspaceJsonBefore, 'and workspace.json is unchanged — no disabledHooks key was written');
+      rmSync(root, { recursive: true, force: true });
+    }
 
-    const second = runCli(['--apply-hook-migration', '--root', root]);
-    assertEq([second.status, second.json.retired, second.json.disabled], [0, [], []],
-      'rerunAfterChangedDoesNotDisable: the second run returns disabled: [] — the hooks the first run retired are not switched off');
-    assertEq(second.json.changed.map((entry) => entry.hook), ['session-end'],
-      'rerunAfterChangedDoesNotDisable: session-end is still the operator\'s to decide');
-    assertEq(readFileSync(join(root, 'workspace.json'), 'utf8'), workspaceJsonBefore,
-      'rerunAfterChangedDoesNotDisable: workspace.json is unchanged — no disabledHooks key was written');
-    assertEq(readJson(root, '.claude/settings.json'), settingsAfterFirst,
-      'rerunAfterChangedDoesNotDisable: and so is settings.json');
-    rmSync(root, { recursive: true, force: true });
+    // The workspace's own registration is kept: it is rewritten to the
+    // plugin's copy of the script, and the plugin's is disabled. Afterwards
+    // the rewritten registration is the workspace's own, not a shipped one,
+    // so a second run has nothing to retire and nothing changed.
+    {
+      const { root } = nineHooked();
+      const first = runCli(['--apply-hook-migration', '--root', root, '--keep-hooks', 'session-end']);
+      assertEq([first.status, first.json.retired.length, first.json.kept.map((entry) => entry.hook), first.json.disabled],
+        [0, 9, ['session-end'], ['session-end']],
+        'rerunAfterChangedDoesNotDisable: keeping the changed registration retires the other nine, rewrites it, and disables the plugin\'s copy of its hook');
+      const workspaceJsonAfterFirst = readFileSync(join(root, 'workspace.json'), 'utf8');
+      const second = runCli(['--apply-hook-migration', '--root', root]);
+      assertEq([second.status, second.json.retired, second.json.kept, second.json.disabled], [0, [], [], ['session-end']],
+        'rerunAfterChangedDoesNotDisable: the second run retires nothing, rewrites nothing, and leaves the list as it was');
+      assertEq(readFileSync(join(root, 'workspace.json'), 'utf8'), workspaceJsonAfterFirst, 'and workspace.json is unchanged');
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 
   // ---- crashBetweenWritesIsSafeToRerun ----
@@ -2829,6 +2846,287 @@ console.log('# classify-update');
       'noBaselineNoRewrite: nothing moves, and no key is rewritten while nothing moved');
     assertEq(readJson(root, '.claude/template-modifications.json'), { modifications: { 'scripts/chat-record.mjs': 'our title format' } },
       'noBaselineNoRewrite: the registry is as it was');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- the engine carries out the hook answers ----
+  // A changed registration gets one of two answers, and the mode applies
+  // both: `--plugin-hooks 'Event/hook,…'` retires the registration as if it
+  // had shipped unchanged, and `--keep-hooks 'hook,…'` keeps every
+  // registration of that hook, rewriting each to the plugin's copy of the
+  // script and disabling the plugin's own. A changed entry named in neither
+  // is left alone. The exec form a kept registration takes.
+  const execHook = (name, extra = {}) => ({ type: 'command', command: 'node', args: [`.claude/skills/ulysses/hooks/${name}.mjs`], ...extra });
+
+  // ---- pluginAnswerRetiresChanged ----
+  {
+    const fx = setup029();
+    stageBase(fx);
+    editSettings(fx.root, (settings) => {
+      settings.hooks.PreToolUse[0].matcher = 'Write|Edit'; // the whole group changed
+      settings.hooks.SessionStart[0].hooks[1].timeout = 60000; // session-start changed
+    });
+    const r = runCli([
+      '--apply-hook-migration', '--root', fx.root,
+      '--plugin-hooks', 'PreToolUse/repo-write-detection, SessionStart/session-start',
+    ]);
+    assertEq(r.status, 0, `pluginAnswerRetiresChanged: exits 0 (stderr: ${r.stderr.trim().slice(0, 200)})`);
+    assertEq(r.json.retired.map((entry) => [entry.event, entry.index, entry.hook]), [
+      ['SessionStart', 0, 'workspace-update-check'],
+      ['SessionStart', 1, 'session-start'],
+      ['PreToolUse', 1, 'repo-write-detection'],
+    ], 'pluginAnswerRetiresChanged: the named changed registrations are retired, with the retire list');
+    assertEq(r.json.kept, [], 'pluginAnswerRetiresChanged: nothing is kept');
+    assertEq(r.json.changed.map((entry) => entry.hook), ['workspace-update-check', 'bash-output-advisory'],
+      'pluginAnswerRetiresChanged: the changed registrations named in neither option are left alone, and reported as such');
+    assertEq(r.json.disabled, [], 'pluginAnswerRetiresDisabled: nothing is disabled');
+    assertEq(readJson(fx.root, '.claude/settings.json').hooks, {
+      PreToolUse: [{ hooks: [oldHook('workspace-update-check'), oldHook('bash-output-advisory')], matcher: 'Write|Edit' }],
+    }, 'pluginAnswerRetiresChanged: they are out of settings.json, the two not named still in their group, and the event left with nothing is gone');
+    assertTrue(!existsSync(join(fx.root, 'workspace.json')) || !('disabledHooks' in readJson(fx.root, 'workspace.json').workspace),
+      'pluginAnswerRetiresChanged: workspace.json is untouched');
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+
+  // ---- keepAnswerRewritesAndDisables ----
+  {
+    const fx = setup029();
+    stageBase(fx);
+    editSettings(fx.root, (settings) => {
+      settings.hooks.PreToolUse[0].hooks = settings.hooks.PreToolUse[0].hooks.filter((hook) => !hook.command.includes('bash-output-advisory'));
+      Object.assign(settings.hooks.SessionStart[0].hooks[1], { timeout: 60000, statusMessage: 'Syncing workspace...' });
+    });
+    const keptEntry = readJson(fx.root, '.claude/settings.json').hooks.SessionStart[0].hooks[1];
+    const r = runCli(['--apply-hook-migration', '--root', fx.root, '--keep-hooks', 'session-start']);
+    assertEq(r.status, 0, `keepAnswerRewritesAndDisables: exits 0 (stderr: ${r.stderr.trim().slice(0, 200)})`);
+    assertEq(r.json.retired.map((entry) => [entry.event, entry.hook]), [
+      ['SessionStart', 'workspace-update-check'],
+      ['PreToolUse', 'workspace-update-check'],
+      ['PreToolUse', 'repo-write-detection'],
+    ], 'keepAnswerRewritesAndDisables: the other registrations are retired as usual');
+    assertEq(r.json.kept, [{ event: 'SessionStart', index: 0, hook: 'session-start' }],
+      'keepAnswerRewritesAndDisables: the kept registration is reported where it now sits');
+    assertEq(readJson(fx.root, '.claude/settings.json').hooks, {
+      SessionStart: [{ hooks: [{ ...keptEntry, command: 'node', args: ['.claude/skills/ulysses/hooks/session-start.mjs'] }] }],
+    }, 'keepAnswerRewritesAndDisables: it stays in exec form, pointed at the plugin\'s copy, with its timeout and status message');
+    assertEq(readJson(fx.root, 'workspace.json').workspace.disabledHooks, ['bash-output-advisory', 'session-start'],
+      'keepAnswerRewritesAndDisables: the hook removed before the update and the hook kept are both disabled, the plugin\'s copy');
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+
+  // ---- keepAnswerCoversBothEvents ----
+  // workspace-update-check is registered on two events; only its PreToolUse
+  // registration was changed. Keeping the hook keeps both: the one on the
+  // retire list too, since disabling works by hook name.
+  {
+    const fx = setup029();
+    stageBase(fx);
+    editSettings(fx.root, (settings) => { settings.hooks.PreToolUse[0].hooks[0].timeout = 15000; });
+    const before = readJson(fx.root, '.claude/settings.json').hooks;
+    const r = runCli(['--apply-hook-migration', '--root', fx.root, '--keep-hooks', 'workspace-update-check']);
+    assertEq(r.status, 0, `keepAnswerCoversBothEvents: exits 0 (stderr: ${r.stderr.trim().slice(0, 200)})`);
+    assertEq(r.json.kept.map((entry) => [entry.event, entry.index, entry.hook]), [
+      ['SessionStart', 0, 'workspace-update-check'],
+      ['PreToolUse', 0, 'workspace-update-check'],
+    ], 'keepAnswerCoversBothEvents: both registrations of the hook are kept');
+    assertEq(r.json.retired.map((entry) => [entry.event, entry.hook]), [
+      ['SessionStart', 'session-start'],
+      ['PreToolUse', 'repo-write-detection'],
+      ['PreToolUse', 'bash-output-advisory'],
+    ], 'keepAnswerCoversBothEvents: and every other one is retired');
+    const kept = (entry) => ({ ...entry, command: 'node', args: ['.claude/skills/ulysses/hooks/workspace-update-check.mjs'] });
+    assertEq(readJson(fx.root, '.claude/settings.json').hooks, {
+      SessionStart: [{ hooks: [kept(before.SessionStart[0].hooks[0])] }],
+      PreToolUse: [{ hooks: [kept(before.PreToolUse[0].hooks[0])] }],
+    }, 'keepAnswerCoversBothEvents: both are rewritten, each keeping its own timeout');
+    assertEq(readJson(fx.root, 'workspace.json').workspace.disabledHooks, ['workspace-update-check'],
+      'keepAnswerCoversBothEvents: the hook is listed once');
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+
+  // ---- the options are modes' own, and are checked before anything is written ----
+  {
+    const fx = setup029();
+    const settingsBefore = readFileSync(join(fx.root, '.claude/settings.json'), 'utf8');
+    const refused = (args, what) => {
+      const r = runCli(args);
+      assertEq(r.status, 1, `${what}: exit 1`);
+      assertTrue(r.stderr.includes('classify-update:'), `${what}: the refusal names the problem (${r.stderr.trim().slice(0, 160)})`);
+    };
+    refused(['--root', fx.root, '--plugin-hooks', 'SessionStart/session-start'], '--plugin-hooks without --apply-hook-migration');
+    refused(['--root', fx.root, '--keep-hooks', 'session-start'], '--keep-hooks without --apply-hook-migration');
+    refused(['--root', fx.root, '--shadow', 'aside'], '--shadow without --apply-moves');
+    refused(['--root', fx.root, '--apply-hook-migration', '--plugin-hooks', 'session-start'], 'a --plugin-hooks item without its event');
+    refused(['--root', fx.root, '--apply-hook-migration', '--plugin-hooks', 'PreToolUse/../session-start'], 'a --plugin-hooks item that is no hook name');
+    refused(['--root', fx.root, '--apply-hook-migration', '--keep-hooks', 'hooks/session-start'], 'a --keep-hooks item that is no hook name');
+    refused(['--root', fx.root, '--apply-moves', '--shadow', '../aside'], 'a --shadow item that is no skill name');
+    refused(['--root', fx.root, '--apply-moves', '--shadow', 'never-moving'], '--shadow naming a skill that is not moving');
+    assertEq(readFileSync(join(fx.root, '.claude/settings.json'), 'utf8'), settingsBefore, 'and a refusal writes nothing');
+    assertTrue(existsSync(join(fx.root, legacy('skills/aside/SKILL.md'))) && !existsSync(join(fx.root, plugin('skills/aside/SKILL.md'))),
+      'and moves nothing');
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+
+  // ---- askAllOff ----
+  // A workspace that registers none of the shipped hooks, before the move:
+  // the plugin would run all nine again. The classifier says so, once, and
+  // stops saying it once the legacy hook scripts are gone.
+  {
+    const { root } = setup029();
+    editSettings(root, (settings) => {
+      delete settings.hooks.PreToolUse;
+      settings.hooks.SessionStart = [{ hooks: [{ type: 'command', command: 'echo "tool used"' }] }];
+    });
+    const before = classifyUpdate({ root });
+    assertEq(before.hookMigration, { retire: [], disable: [], changed: [], keep: [{ event: 'SessionStart', index: 0 }], askAllOff: true },
+      'askAllOffBeforeMove: nothing to retire, nothing changed, no shipped hook registered, and the legacy scripts still installed');
+    const moved = runCli(['--apply-moves', '--root', root]);
+    assertEq(moved.status, 0, 'the move runs');
+    const after = classifyUpdate({ root });
+    assertEq(after.hookMigration, { retire: [], disable: [], changed: [], keep: [{ event: 'SessionStart', index: 0 }], askAllOff: false },
+      'askAllOffAfterMove: once the legacy hook scripts are gone, there is nothing the plugin would take over from');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- allOffAnswerDisablesEveryHook ----
+  // "Keep them all off" is one answer for nine hooks: every hook the plugin
+  // registers goes into disabledHooks, each once.
+  {
+    const { root, payload } = setup029();
+    const rest = ['version-freshness-check', 'subagent-start', 'pre-compact', 'post-compact', 'session-end'];
+    for (const name of rest) put(root, legacy(`hooks/${name}.mjs`), `// ${name} v1\n`);
+    putJson(payload, `${PLUGIN}/hooks/hooks.json`, {
+      hooks: {
+        SessionStart: [{ hooks: [execHook('workspace-update-check'), execHook('session-start'), execHook('version-freshness-check')] }],
+        SubagentStart: [{ hooks: [execHook('subagent-start')] }],
+        PreCompact: [{ hooks: [execHook('pre-compact')] }],
+        PostCompact: [{ hooks: [execHook('post-compact')] }],
+        PreToolUse: [{ hooks: [execHook('workspace-update-check'), execHook('repo-write-detection'), execHook('bash-output-advisory')] }],
+        SessionEnd: [{ hooks: [execHook('session-end')] }],
+      },
+    });
+    putJson(root, '.claude/settings.json', { hooks: { PostToolUse: [{ hooks: [{ type: 'command', command: 'echo "tool used"' }] }] } });
+    assertEq(classifyUpdate({ root }).hookMigration.askAllOff, true, 'the fixture is the one the question is for');
+
+    const r = runCli(['--apply-hook-migration', '--root', root, '--all-hooks-off']);
+    assertEq(r.status, 0, `allOffAnswerDisablesEveryHook: exits 0 (stderr: ${r.stderr.trim().slice(0, 200)})`);
+    assertEq(readJson(root, 'workspace.json').workspace.disabledHooks, [
+      'bash-output-advisory', 'post-compact', 'pre-compact', 'repo-write-detection', 'session-end', 'session-start',
+      'subagent-start', 'version-freshness-check', 'workspace-update-check',
+    ], 'allOffAnswerDisablesEveryHook: the nine distinct hooks the plugin registers, each once, sorted');
+    assertEq(r.json.disabled.length, 9, 'and the output reports the list');
+    assertEq(readJson(root, '.claude/settings.json').hooks.PostToolUse[0].hooks[0].command, 'echo "tool used"',
+      'the workspace\'s own registration is not touched');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- disableFilledWhenAllRegistrationsChanged ----
+  // The gate on `disable` counts changed registrations too. A workspace whose
+  // remaining registrations were all changed, and which had removed others
+  // before the update, still has those named: there is a registration to
+  // act on in this pass, and the changed ones are resolved in it. A pass
+  // with nothing to retire and nothing changed names none.
+  {
+    const fx = setup029();
+    stageBase(fx);
+    editSettings(fx.root, (settings) => {
+      delete settings.hooks.SessionStart; // session-start removed before the update
+      settings.hooks.PreToolUse[0].matcher = 'Write|Edit'; // the rest all changed
+      settings.hooks.PreToolUse[0].hooks = settings.hooks.PreToolUse[0].hooks.filter((hook) => !hook.command.includes('bash-output-advisory'));
+    });
+    const result = classifyUpdate({ root: fx.root });
+    // Three changed entries: the two PreToolUse registrations, and the
+    // SessionStart one the base had for workspace-update-check, dropped here.
+    assertEq([result.hookMigration.retire, result.hookMigration.changed.length], [[], 3],
+      'disableFilledWhenAllRegistrationsChanged: nothing to retire, three changed entries');
+    assertEq(result.hookMigration.disable, ['bash-output-advisory', 'session-start'],
+      'disableFilledWhenAllRegistrationsChanged: the hooks removed before the update are named, changed registrations being a registration to act on');
+    assertEq(result.hookMigration.askAllOff, false, 'and with registrations of shipped hooks present, the all-off question is not this workspace\'s');
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+
+  // ---- a shadow keeps the whole skill ----
+  // The operator declines the merge for a moved skill and keeps theirs as a
+  // project skill. --shadow writes the plugin's copies all the same, leaves
+  // the legacy folder complete, rewrites the old locations in its markdown,
+  // and claims the folder for the workspace.
+  {
+    const { root, payload } = setup029();
+    // handoff has three files: SKILL.md edited here and changed in the
+    // template, an unchanged reference, and a checklist the template changed.
+    put(root, legacy('skills/handoff/SKILL.md'), '# handoff v1\n\n## ours\n');
+    put(payload, plugin('skills/handoff/SKILL.md'), '# handoff v2\n');
+    put(root, legacy('skills/handoff/reference.md'), '# reference v1\n');
+    put(payload, plugin('skills/handoff/reference.md'), '# reference v1\n');
+    put(root, legacy('skills/handoff/checklists/review.md'), '# review v1\n');
+    put(payload, plugin('skills/handoff/checklists/review.md'), '# review v2\n');
+    const baseline = readJson(root, '.claude/.template-baseline.json');
+    baseline.files[legacy('skills/handoff/reference.md')] = sha('# reference v1\n');
+    baseline.files[legacy('skills/handoff/checklists/review.md')] = sha('# review v1\n');
+    putJson(root, '.claude/.template-baseline.json', baseline);
+    const edited = readFileSync(join(root, legacy('skills/handoff/SKILL.md')), 'utf8');
+
+    const r = runCli(['--apply-moves', '--root', root, '--shadow', 'handoff']);
+    assertEq(r.status, 0, `shadowKeepsAllSiblings: exits 0 (stderr: ${r.stderr.trim().slice(0, 200)})`);
+    assertEq(r.json.shadows, [{
+      skill: 'handoff',
+      files: [
+        { file: plugin('skills/handoff/SKILL.md'), from: legacy('skills/handoff/SKILL.md'), kind: 'differs' },
+        { file: plugin('skills/handoff/checklists/review.md'), from: legacy('skills/handoff/checklists/review.md'), kind: 'updated' },
+        { file: plugin('skills/handoff/reference.md'), from: legacy('skills/handoff/reference.md'), kind: 'identical' },
+      ],
+    }], 'shadowKeepsAllSiblings: the skill is reported with every file, whatever its kind');
+    assertEq([
+      readFileSync(join(root, plugin('skills/handoff/SKILL.md')), 'utf8'),
+      readFileSync(join(root, plugin('skills/handoff/checklists/review.md')), 'utf8'),
+      readFileSync(join(root, plugin('skills/handoff/reference.md')), 'utf8'),
+    ], ['# handoff v2\n', '# review v2\n', '# reference v1\n'], 'the plugin gets all three, from the payload');
+    assertEq(filesUnder(root, legacy('skills/handoff')), ['SKILL.md', 'checklists/review.md', 'reference.md'],
+      'and the legacy folder is complete, not one file of it deleted');
+    assertEq(readFileSync(join(root, legacy('skills/handoff/SKILL.md')), 'utf8'), edited, 'with the edit still in it');
+    assertEq(readJson(root, '.claude/template-modifications.json'), { localFiles: ['skills/handoff/**'] },
+      'and claimed for the workspace in the registry');
+    assertTrue(!existsSync(join(root, '.claude/hooks')), 'everything outside the shadow moved as usual');
+    assertEq(r.json.skipped, [], 'and the shadowed files are in no other list');
+
+    // From now on the shadow is the workspace's own: not a leftover to
+    // resolve, and not offered as a removal. Saying so again changes nothing.
+    const after = classifyUpdate({ root });
+    assertTrue(!after.removed.some((entry) => pathOf(entry).startsWith('.claude/skills/handoff/')),
+      'the shadow is not reported as a removal or a leftover');
+    const again = runCli(['--apply-moves', '--root', root, '--shadow', 'handoff']);
+    assertEq([again.status, again.json.shadows, again.json.moved], [0, [], []], 'a second run has nothing left to do for it');
+    assertEq(readJson(root, '.claude/template-modifications.json'), { localFiles: ['skills/handoff/**'] }, 'and the claim is listed once');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- shadowRewritesLegacyPaths ----
+  // The shadow's text still names the machinery where it sat before the
+  // plugin. Every markdown file in the legacy folder is rewritten by the
+  // move's rule, files in subfolders included; the plugin's copies are left
+  // as the payload has them.
+  {
+    const { root, payload } = setup029();
+    put(root, legacy('skills/aside/SKILL.md'),
+      '# aside\n\nRun node .claude/scripts/capture-context.mjs, then read .claude/recipes/migrate-from-notion.md.\n');
+    put(root, legacy('skills/aside/checklists/review.md'),
+      'Imports .claude/lib/freshness.mjs and fires .claude/hooks/session-start.mjs; .claude/rules/x.md stays.\n');
+    put(payload, plugin('skills/aside/checklists/review.md'), '# the payload\'s review checklist\n');
+    const baseline = readJson(root, '.claude/.template-baseline.json');
+    baseline.files[legacy('skills/aside/checklists/review.md')] = sha(
+      'Imports .claude/lib/freshness.mjs and fires .claude/hooks/session-start.mjs; .claude/rules/x.md stays.\n');
+    putJson(root, '.claude/.template-baseline.json', baseline);
+
+    const r = runCli(['--apply-moves', '--root', root, '--shadow', 'aside']);
+    assertEq(r.status, 0, `shadowRewritesLegacyPaths: exits 0 (stderr: ${r.stderr.trim().slice(0, 200)})`);
+    assertEq(readFileSync(join(root, legacy('skills/aside/SKILL.md')), 'utf8'),
+      '# aside\n\nRun node .claude/skills/ulysses/scripts/capture-context.mjs, then read .claude/skills/ulysses/recipes/migrate-from-notion.md.\n',
+      'shadowRewritesLegacyPaths: the skill text names the machinery where it is now');
+    assertEq(readFileSync(join(root, legacy('skills/aside/checklists/review.md')), 'utf8'),
+      'Imports .claude/skills/ulysses/lib/freshness.mjs and fires .claude/skills/ulysses/hooks/session-start.mjs; .claude/rules/x.md stays.\n',
+      'a file in a subfolder is rewritten too, and what never moved is left alone');
+    assertEq(readFileSync(join(root, plugin('skills/aside/checklists/review.md')), 'utf8'), '# the payload\'s review checklist\n',
+      "the plugin's copy is the payload's, as shipped");
     rmSync(root, { recursive: true, force: true });
   }
 
