@@ -17,8 +17,10 @@
 //   legacyPath(pluginPath)     where a plugin file sat before the plugin
 //   pluginPath(legacyPath)     the inverse
 //   rewriteRegistryKeys(...)   .claude/template-modifications.json keys follow
-//   rewriteLegacyPaths(text)   a text's own references follow
-//   hookNameFromCommand(cmd)   the hook an old settings.json entry ran
+//   rewriteLegacyPaths(text, held)   a text's own references follow, for the
+//                                     files the plugin holds
+//   hookNameFromCommand(cmdOrEntry)  the hook an old settings.json entry ran
+//   rewriteHookPath(entry)           the entry with that script's path followed
 
 // Where the plugin installs in a workspace.
 export const PLUGIN_ROOT = '.claude/skills/ulysses';
@@ -140,6 +142,13 @@ export function rewriteRegistryKeys(registry, { movedFrom = [] } = {}) {
 // Where the template kept each part of its machinery before the plugin.
 const LEGACY_LOCATION = /\.claude\/(scripts|hooks|lib|agents|recipes)\//g;
 
+// One reference to that machinery in a text: the folder, then what follows
+// it up to the first character that ends a path in prose — whitespace, a
+// quote or a bracket around it, the punctuation of the sentence, a wildcard
+// or a placeholder standing for a file name. A dot does not end it, since
+// every file name holds one; a run of dots at the very end is a sentence's.
+const LEGACY_REFERENCE = /\.claude\/(scripts|hooks|lib|agents|recipes)\/[^\s\\`'"()<>\[\]{}|;,:!?*’“”‘]*/g;
+
 /**
  * A text's own references to the machinery, moved to where the machinery is
  * now: each `.claude/scripts/` (hooks, lib, agents, recipes) becomes
@@ -148,27 +157,81 @@ const LEGACY_LOCATION = /\.claude\/(scripts|hooks|lib|agents|recipes)\//g;
  * project skill owns the bare name — its text still points at the locations
  * it was written for. Already-rewritten paths are left alone, and so is
  * everything under .claude/skills/.
+ *
+ * `held` is the set of files the plugin holds, each as the workspace-relative
+ * path it had before the plugin. Given it, a reference is followed only when
+ * what it names is among them: a file by its path; a bare folder, a glob or a
+ * placeholder by the folder holding one. A reference to a script or an agent
+ * of the workspace's own names a file that never moved — it is still where
+ * the text says, and the text stays as it is. Without the set every reference
+ * is followed.
  */
-export function rewriteLegacyPaths(text) {
-  return text.replace(LEGACY_LOCATION, `${PLUGIN_ROOT}/$1/`);
+export function rewriteLegacyPaths(text, held = null) {
+  if (held === null) return text.replace(LEGACY_LOCATION, `${PLUGIN_ROOT}/$1/`);
+  const moved = (reference) => reference.replace(LEGACY_LOCATION, `${PLUGIN_ROOT}/$1/`);
+  return text.replace(LEGACY_REFERENCE, (reference) => {
+    const named = reference.replace(/\.+$/, '');
+    const folder = named.endsWith('/');
+    return held.has(named) || (folder && [...held].some((path) => path.startsWith(named)))
+      ? moved(reference)
+      : reference;
+  });
 }
 
 // The hook script an old registration ran, by file name. The separators are
 // read as either slash: a workspace on Windows spells the path with
 // backslashes, and git's autocrlf aside, a hand-edited one may mix them.
-const HOOK_IN_COMMAND = /\.claude[\\/]hooks[\\/]([a-z0-9-]+)\.mjs/;
+const HOOK_SCRIPT = /\.claude([\\/])hooks([\\/])([a-z0-9-]+)\.mjs/;
+
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /**
  * The name of the hook an old settings.json entry runs — its script's file
- * name without .mjs — or null when the command runs none. The registrations
- * the old template wrote named the script through a shell expression, with a
- * cygpath fork for Git Bash on Windows; the script's path is plain text at
- * the end of it, and that is what is read. A helper (`_utils.mjs`) is no
+ * name without .mjs — or null when it runs none. The registrations the old
+ * template wrote named the script through a shell expression, with a cygpath
+ * fork for Git Bash on Windows; the script's path is plain text at the end of
+ * it, and that is what is read.
+ *
+ * Given a string, only that string is read. Given the registration itself,
+ * the script is looked for where a registration names it: in `command` first,
+ * and then in the elements of `args` — the exec form, where the command is
+ * the program and the script is an argument. A helper (`_utils.mjs`) is no
  * hook, and neither is the plugin's own registration, which names no
  * .claude/hooks/ path.
  */
-export function hookNameFromCommand(cmd) {
-  if (typeof cmd !== 'string') return null;
-  const match = HOOK_IN_COMMAND.exec(cmd);
-  return match === null ? null : match[1];
+export function hookNameFromCommand(commandOrEntry) {
+  if (isPlainObject(commandOrEntry)) {
+    const fromCommand = hookNameFromCommand(commandOrEntry.command);
+    if (fromCommand !== null) return fromCommand;
+    const args = Array.isArray(commandOrEntry.args) ? commandOrEntry.args : [];
+    for (const arg of args) {
+      const name = hookNameFromCommand(arg);
+      if (name !== null) return name;
+    }
+    return null;
+  }
+  if (typeof commandOrEntry !== 'string') return null;
+  const match = HOOK_SCRIPT.exec(commandOrEntry);
+  return match === null ? null : match[3];
+}
+
+/**
+ * A registration with the path of the hook script it runs followed to the
+ * plugin's copy, and nothing else about it touched: not the form it is in,
+ * not what comes before the path — a project directory, quoted or not — nor
+ * what follows it, its arguments. The separators stay as they were spelled,
+ * and the inserted ones take the style of the first. The path is followed
+ * where the registration names it, in `command` or in the element of `args`
+ * that names it. A registration that names no old path comes back as it is.
+ */
+export function rewriteHookPath(entry) {
+  if (!isPlainObject(entry)) return entry;
+  const followed = (text) => text.replace(HOOK_SCRIPT, (_match, first, second, name) => `.claude${first}skills${first}ulysses${first}hooks${second}${name}.mjs`);
+  if (hookNameFromCommand(entry.command) !== null) return { ...entry, command: followed(entry.command) };
+  const args = Array.isArray(entry.args) ? entry.args : [];
+  const at = args.findIndex((arg) => hookNameFromCommand(arg) !== null);
+  if (at === -1) return entry;
+  const next = [...args];
+  next[at] = followed(args[at]);
+  return { ...entry, args: next };
 }

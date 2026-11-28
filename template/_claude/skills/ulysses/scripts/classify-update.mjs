@@ -120,7 +120,9 @@
 //                that the plugin registers the hooks itself:
 //                { retire, disable, changed, keep, askAllOff }. A
 //                registration is named by its event and by its index among
-//                that event's entries, counted across its matcher groups.
+//                that event's entries, counted across its matcher groups,
+//                and names its hook by the script it runs: the path in its
+//                command, or in the exec form the argument naming it.
 //                `retire` — [{ event, index, hook }]: registrations naming a
 //                hook the template shipped. Left in place they would fire
 //                twice, or fail on a script the move deletes.
@@ -237,8 +239,11 @@
 //                      differs and deletedLocally entries are the operator's
 //                      to decide and are left untouched, listed in the
 //                      output. The registry's keys follow their files
-//                      (plugin-move's rewriteRegistryKeys); a registry that
-//                      does not parse is refused before anything is moved.
+//                      (plugin-move's rewriteRegistryKeys). A registry that
+//                      does not parse is refused before anything is moved,
+//                      and so is one whose localFiles is not an array of
+//                      strings whenever the file would be written: the value
+//                      is never replaced.
 //                      Prints JSON { moved, skipped, shadows,
 //                      registry: { rewritten, localFilesHits } }.
 //     --shadow 'a,b'   skills the operator keeps at their old path as
@@ -246,9 +251,14 @@
 //                      plugin still gets every file of theirs, from the
 //                      payload, whatever its kind; no old copy is deleted;
 //                      the old locations in the legacy folder's markdown are
-//                      rewritten (rewriteLegacyPaths); and the folder is
-//                      claimed in the registry's localFiles. A skill that
-//                      is not moving is refused before anything is written.
+//                      rewritten (rewriteLegacyPaths) where they name a file
+//                      the plugin holds — a script or an agent of the
+//                      workspace's own did not move, and its reference stays
+//                      — and the folder is claimed in the registry's
+//                      localFiles. A name is valid for a skill with files in
+//                      `moved`, or one already claimed by an earlier run;
+//                      anything else, `ulysses` included, is refused before
+//                      anything is written.
 //   --apply-hook-migration
 //                      act on `hookMigration`: the retired registrations come
 //                      out of .claude/settings.json (an event left with no
@@ -259,30 +269,38 @@
 //                      answers to the changed registrations ride along:
 //     --plugin-hooks 'Event/hook,…'
 //                      the plugin's registration is taken: every
-//                      registration of that hook on that event is retired,
-//                      for a registration the classifier called changed.
+//                      registration of that hook on that event is retired.
 //     --keep-hooks 'a,…'
 //                      the workspace's own is kept: every registration of
-//                      that hook stays, its command's script path replaced
-//                      by the exec form pointing at the plugin's copy
-//                      (timeout, status message and the group's matcher
-//                      kept), and the hook is added to disabledHooks.
+//                      that hook stays as it was written, the path of its
+//                      script alone followed to the plugin's copy — in the
+//                      command, or in the argument naming it in the exec
+//                      form — and the hook is added to disabledHooks.
 //                      Keeping is by hook name, so it covers every event the
 //                      hook is registered on, and it wins where it meets
-//                      --plugin-hooks on one hook. A changed registration
-//                      named in neither is left as it is.
+//                      --plugin-hooks on one hook.
 //     --all-hooks-off  every hook the plugin registers goes into
 //                      disabledHooks — the answer to `askAllOff`. Refused
 //                      while any shipped hook is still registered.
+//                      Three checks refuse the run — exit 1, nothing written
+//                      — before either file is touched: a --keep-hooks name
+//                      that is no shipped hook, a --plugin-hooks pair that is
+//                      no changed registration of this pass, and a changed
+//                      registration that neither option names. The last keeps
+//                      the retirements from going ahead of a decision: made
+//                      to wait, a later run would take the hooks this one
+//                      retired for hooks the workspace switched off.
 //                      The disable list is written before the retirements:
 //                      adding to it repeats nothing, so a crash between the
-//                      two writes is safe to run again. Both files are
-//                      worked out before either is written, so a
-//                      workspace.json that is missing or does not parse is
-//                      refused with settings.json untouched. Prints JSON
-//                      { retired, kept, disabled, changed } — `kept` the
-//                      registrations rewritten, `changed` those left alone,
-//                      `disabled` the list as it stands afterwards.
+//                      two writes is safe to run again — with the same
+//                      answers, which the changed registration still waits
+//                      for. Both files are worked out before either is
+//                      written, so a workspace.json that is missing or does
+//                      not parse is refused with settings.json untouched, and
+//                      each is written in the line endings it already has.
+//                      Prints JSON { retired, kept, disabled } — `kept` the
+//                      registrations rewritten, `disabled` the list as it
+//                      stands afterwards.
 //   --write-baseline  write .claude/.template-baseline.json recording the
 //                     hash of every verbatim payload file — what the template
 //                     now ships. Run at the END of an update, after all
@@ -371,6 +389,7 @@ import {
   globMatches,
   rewriteRegistryKeys,
   rewriteLegacyPaths,
+  rewriteHookPath,
 } from './plugin-move.mjs';
 
 function isMainModule(metaUrl) {
@@ -989,8 +1008,11 @@ function changedEntry(event, name, workspace, base, workspaceMatcher, baseMatche
  * Each registration is named by its event and by its index among that
  * event's entries, counted across its matcher groups.
  *
- * A registration that names a hook the template shipped goes to `retire`:
- * left in place it would fire twice, or fail on a script the move deletes.
+ * A registration names a hook by the script it runs — the path in its
+ * command, or, in the exec form where the command is the program, the
+ * argument that names it — and one that names a hook the template shipped
+ * goes to `retire`: left in place it would fire twice, or fail on a script
+ * the move deletes.
  * With the installed version's settings.json staged as the merge base, a
  * registration is first compared with what shipped for the same event and
  * hook, in both of its parts: the entry, and the matcher of the group it
@@ -1058,7 +1080,7 @@ function hookMigration(absRoot, absPayload, baseline) {
   }
   const baseByKey = new Map();
   for (const { event, entry, matcher } of registrations(baseHooks)) {
-    const name = isPlainObject(entry) ? hookNameFromCommand(entry.command) : null;
+    const name = hookNameFromCommand(entry);
     if (name === null) continue;
     const key = `${event}\u0000${name}`;
     if (!baseByKey.has(key)) baseByKey.set(key, []);
@@ -1070,7 +1092,7 @@ function hookMigration(absRoot, absPayload, baseline) {
   for (const [event, groups] of Object.entries(wsHooks)) {
     eventEntries(groups).forEach(({ group, hook }, index) => {
       if (!isPlainObject(hook)) return;
-      const name = hookNameFromCommand(hook.command);
+      const name = hookNameFromCommand(hook);
       if (name === null || !shipped.has(name)) {
         migration.keep.push({ event, index });
         return;
@@ -1098,7 +1120,7 @@ function hookMigration(absRoot, absPayload, baseline) {
   // What the base registered for an event the workspace dropped the hook from.
   if (baseHooks !== null) {
     for (const { event, entry, matcher } of registrations(baseHooks)) {
-      const name = isPlainObject(entry) ? hookNameFromCommand(entry.command) : null;
+      const name = hookNameFromCommand(entry);
       if (name === null || !shipped.has(name)) continue;
       if (present.some((p) => p.event === event && p.name === name)) continue;
       if (present.some((p) => p.name === name)) {
@@ -1566,30 +1588,52 @@ function readJsonObject(path, what) {
 }
 
 /**
+ * A JSON file's new text, written in the line endings the file already has:
+ * a CRLF file stays one, as a moved file does, and a file that is new, or
+ * LF, takes the text as it is.
+ */
+function writeJsonText(path, text) {
+  const bytes = Buffer.from(text, 'utf8');
+  writeFileSync(path, existsSync(path) ? inTheLineEndingsOf(bytes, readFileSync(path)) : bytes);
+}
+
+// The registry file's document — an object, or an error naming the file —
+// or null when the workspace has none.
+function readRegistry(absRoot) {
+  const path = join(absRoot, TEMPLATE_MODIFICATIONS_PATH);
+  return existsSync(path) ? readJsonObject(path, TEMPLATE_MODIFICATIONS_PATH) : null;
+}
+
+/**
  * Rewrite the registry file's keys to the paths its files moved to, and
  * return { rewritten, localFilesHits }. The file is written only when a key
- * changed, and nothing else in it is touched. localFiles is never rewritten,
- * in the file or in workspace.json's legacy keys, but an entry from either
- * that matched a moved path is reported, because from now on it excludes
- * nothing. A registry that does not parse is refused: its keys would be
- * left pointing at files about to vanish, and guessing at them is no fix.
+ * changed or a claim is new, and nothing else in it is touched. localFiles
+ * is never rewritten, in the file or in workspace.json's legacy keys, but an
+ * entry from either that matched a moved path is reported, because from now
+ * on it excludes nothing.
+ *
+ * A registry whose localFiles is not an array of strings is refused whenever
+ * the file would be written. A list that is not a list cannot be added to or
+ * carried over, only replaced, and the value it holds would be lost; a run
+ * that would not write the file leaves it as it is. `document` is the file as
+ * readRegistry parsed it — a registry that does not parse is refused there,
+ * before anything else is judged.
  */
-function followRegistry(absRoot, movedFrom, claims = []) {
+function followRegistry(absRoot, movedFrom, claims, document) {
   const path = join(absRoot, TEMPLATE_MODIFICATIONS_PATH);
   const hitsOf = (localFiles) => rewriteRegistryKeys(
     { localFiles, modifications: {} },
     { movedFrom },
   ).localFilesHits;
   const fromLegacyKeys = hitsOf(readTemplateModifications(absRoot).localFiles);
-  if (!existsSync(path) && claims.length === 0) return { rewritten: [], localFilesHits: fromLegacyKeys };
+  if (document === null && claims.length === 0) return { rewritten: [], localFilesHits: fromLegacyKeys };
 
-  const document = existsSync(path)
-    ? readJsonObject(path, '.claude/template-modifications.json')
-    : {};
-  const localFiles = Array.isArray(document.localFiles) ? document.localFiles : [];
+  const file = document === null ? {} : document;
+  const listed = file.localFiles;
+  const localFiles = Array.isArray(listed) ? listed : [];
   const { registry, rewritten, localFilesHits } = rewriteRegistryKeys({
     localFiles,
-    modifications: isPlainObject(document.modifications) ? document.modifications : {},
+    modifications: isPlainObject(file.modifications) ? file.modifications : {},
   }, { movedFrom });
   // A skill kept at its old path as a project skill is the workspace's own
   // from now on. Claiming its folder is what keeps a later update from
@@ -1598,11 +1642,14 @@ function followRegistry(absRoot, movedFrom, claims = []) {
   const claimed = new Set(localFiles);
   for (const claim of claims) claimed.add(claim);
   if (rewritten.length > 0 || claimed.size !== localFiles.length) {
+    if (listed !== undefined && !(Array.isArray(listed) && listed.every((entry) => typeof entry === 'string'))) {
+      throw new Error(`${TEMPLATE_MODIFICATIONS_PATH} would be rewritten, but its localFiles is not an array of strings — fix the JSON and run the command again; the value is kept as it is and nothing was written`);
+    }
     // Only the keys the file knows: a registry created for a claim alone is
     // no place to announce an empty modifications map.
-    const hasModifications = isPlainObject(document.modifications);
-    writeFileSync(path, JSON.stringify({
-      ...document,
+    const hasModifications = isPlainObject(file.modifications);
+    writeJsonText(path, JSON.stringify({
+      ...file,
       localFiles: [...claimed],
       ...(hasModifications ? { modifications: registry.modifications } : {}),
     }, null, 2) + '\n');
@@ -1659,9 +1706,18 @@ function inTheLineEndingsOf(bytes, replaced) {
  * every file, from the payload, whatever the entry's kind; no old copy is
  * deleted; the old locations in the legacy folder's markdown are rewritten to
  * where the machinery is now; and the folder is claimed in the registry, so
- * it is the workspace's own from then on. A skill that is not moving is a
- * mistake in the list, refused before anything is written — unless its old
- * folder is there, which is a run repeating one that already happened.
+ * it is the workspace's own from then on. A shadow is a skill this pass is
+ * moving — it has files in `moved` — or one an earlier run already kept, its
+ * folder claimed. Anything else in the list is refused before anything is
+ * written: `ulysses`, which is the plugin the move installs; a skill of the
+ * workspace's own, which sits where a shadow would keep it but was never
+ * moving; or a name that is no skill here.
+ *
+ * Only a reference to a file the plugin holds is rewritten. What the plugin
+ * holds is read from the payload, by where each file sat before the plugin: a
+ * file that differs on both sides is still at its old path when this runs and
+ * lands in the plugin whatever the operator decides, and a script or an agent
+ * of the workspace's own never moves, so the reference to it is still right.
  *
  * The registry is settled before the first file moves, so its refusal
  * leaves the workspace exactly as it was.
@@ -1670,14 +1726,20 @@ function applyMoves({ root, payload, baseline, shadows = [] }) {
   const absRoot = resolve(root);
   const absPayload = resolve(payload ?? join(absRoot, '.workspace-update'));
   const { moved } = classifyUpdate({ root: absRoot, payload: absPayload, baseline });
+  const registryFile = readRegistry(absRoot);
 
+  const moving = new Set(moved.map(movedSkillOf));
+  const claimed = readTemplateModifications(absRoot).localFiles;
   for (const name of shadows) {
-    if (!moved.some((entry) => movedSkillOf(entry) === name) && !existsSync(join(absRoot, '.claude', 'skills', name))) {
-      throw new Error(`--shadow names a skill this update does not move: ${name} — nothing was written`);
+    if (name === 'ulysses') {
+      throw new Error(`--shadow cannot name ulysses: that folder is the plugin the move installs — nothing was written`);
+    }
+    if (!moving.has(name) && !claimed.includes(`skills/${name}/**`)) {
+      throw new Error(`--shadow names no skill this update moves, or an earlier run kept: ${name} — nothing was written`);
     }
   }
   const claims = shadows.map((name) => `skills/${name}/**`);
-  const registry = followRegistry(absRoot, moved.map((entry) => entry.from), claims);
+  const registry = followRegistry(absRoot, moved.map((entry) => entry.from), claims, registryFile);
 
   const kept = [];
   const applied = [];
@@ -1711,14 +1773,17 @@ function applyMoves({ root, payload, baseline, shadows = [] }) {
     pruneEmptyFolders(absRoot, entry.from);
     applied.push(entry);
   }
+  // A markdown file is written only when a reference was followed. What the
+  // plugin holds is the payload's tree, by where each file sat before it.
+  const held = shadows.length === 0 ? null
+    : new Set([...walkFiles(absPayload)].map(legacyPath).filter((legacy) => legacy !== null));
   for (const name of shadows) {
-    // The shadow's text still names the machinery where it sat before the
-    // plugin. Rewriting is idempotent: a path already under the plugin's
-    // root is not an old location, and is left as it is.
     const legacyDir = join(absRoot, '.claude', 'skills', name);
     for (const rel of filesBelow(legacyDir, '.md')) {
       const file = join(legacyDir, rel);
-      writeFileSync(file, rewriteLegacyPaths(readFileSync(file, 'utf8')));
+      const text = readFileSync(file, 'utf8');
+      const rewrittenText = rewriteLegacyPaths(text, held);
+      if (rewrittenText !== text) writeFileSync(file, rewrittenText);
     }
   }
   const shadowed = [...new Set(kept.map((entry) => entry.skill))].map((skill) => ({
@@ -1790,26 +1855,39 @@ function withDisabledHooks(absRoot, disable) {
  * applies it rather than the operator's hand:
  *
  *   --plugin-hooks 'Event/hook,…' — the plugin's registration is taken. Every
- *       registration of that hook on that event is retired like the others,
- *       only when the classifier called that registration changed.
+ *       registration of that hook on that event is retired like the others.
  *   --keep-hooks 'hook,…' — the workspace's own registration is kept. Every
- *       registration of that hook, on whichever event, stays, with the
- *       script's path in its command replaced by the exec form pointing at
- *       the plugin's copy of it — timeout, status message and the group's
- *       matcher kept — and the hook's name is added to
+ *       registration of that hook, on whichever event, stays as it was
+ *       written: the path of its script alone is followed to the plugin's
+ *       copy, and the command around it — what comes before the path, the
+ *       arguments after it — the timeout, the status message and the group's
+ *       matcher are not touched. The hook's name is added to
  *       workspace.disabledHooks, since the plugin's copy must not fire too.
  *
  * Keeping works by hook name, so it covers every event the hook is
  * registered on, and where the two answers meet on one hook, keeping wins.
- * A changed registration named in neither option is left as it is.
  *
  * --all-hooks-off records every hook the plugin registers in
  * workspace.disabledHooks: the answer for a workspace that registers none of
  * them and wants it to stay that way.
  *
+ * The answers are checked before anything is read or written, and a run
+ * that fails a check exits 1 having written nothing:
+ *
+ *   - a name in --keep-hooks that is no shipped hook, or a pair in
+ *     --plugin-hooks that is no changed registration of this pass;
+ *   - a changed registration that neither option names. The retirements must
+ *     not go ahead of that decision: left in place while the others were
+ *     retired, the registration would read as changed in a later run, and
+ *     that run — finding registrations to act on and the other hooks gone —
+ *     would take the ones just retired for hooks the workspace switched off,
+ *     and disable them.
+ *
  * Both files are worked out before either is written, so a refusal of one
  * leaves the other as it was; and the disable list is written before the
- * retirements, an order a crash cannot turn into a wrong state.
+ * retirements, an order a crash cannot turn into a wrong state — provided
+ * the second run carries the same answers, which it must, since the changed
+ * registration is still there for it to answer.
  */
 function applyHookMigration({ root, payload, baseline, pluginHooks = [], keepHooks = [], allHooksOff = false }) {
   const absRoot = resolve(root);
@@ -1820,6 +1898,8 @@ function applyHookMigration({ root, payload, baseline, pluginHooks = [], keepHoo
   // part of the answer.
   const keep = [...new Set(keepHooks)];
   const pluginKeys = new Set(pluginHooks);
+  const pairOf = (entry) => `${entry.event}/${entry.hook}`;
+  const answered = (entry) => pluginKeys.has(pairOf(entry)) || keep.includes(entry.hook);
 
   let allOff = [];
   if (allHooksOff) {
@@ -1828,6 +1908,21 @@ function applyHookMigration({ root, payload, baseline, pluginHooks = [], keepHoo
     }
     const registered = payloadHookNames(absPayload);
     allOff = [...(registered.size > 0 ? registered : shippedHookNames(absRoot, absPayload, baseline))].sort();
+  } else {
+    // The answers, checked against what this pass knows.
+    const shipped = shippedHookNames(absRoot, absPayload, resolveBaseline({ root: absRoot, payload: absPayload, baseline }).baseline);
+    const unknownHook = keep.find((name) => !shipped.has(name));
+    if (unknownHook !== undefined) {
+      throw new Error(`--keep-hooks names no shipped hook: "${unknownHook}" — give the hook names the changed registrations report; nothing was written`);
+    }
+    const unknownPair = [...pluginKeys].find((key) => !hookMigration.changed.some((entry) => pairOf(entry) === key));
+    if (unknownPair !== undefined) {
+      throw new Error(`--plugin-hooks names no changed registration in this pass: "${unknownPair}" — give the Event/hook pairs the changed registrations report; nothing was written`);
+    }
+    const unanswered = hookMigration.changed.filter((entry) => !answered(entry));
+    if (unanswered.length > 0) {
+      throw new Error(`${unanswered.length} changed hook registration${unanswered.length === 1 ? ' has' : 's have'} no answer — nothing was written. Answer each with --plugin-hooks 'Event/hook' or --keep-hooks 'hook': ${unanswered.map(pairOf).join(', ')}`);
+    }
   }
 
   // Which registrations come out. A registration is found by the place the
@@ -1848,7 +1943,7 @@ function applyHookMigration({ root, payload, baseline, pluginHooks = [], keepHoo
       // Only what the classifier called changed is this option's to retire.
       if (keep.includes(hook) || !hookMigration.changed.some((entry) => entry.event === event && entry.hook === hook)) continue;
       eventEntries(hooks[event]).forEach(({ hook: entry }, index) => {
-        if (isPlainObject(entry) && hookNameFromCommand(entry.command) === hook) retiring.push({ event, index, hook });
+        if (isPlainObject(entry) && hookNameFromCommand(entry) === hook) retiring.push({ event, index, hook });
       });
     }
     const seen = new Set();
@@ -1863,36 +1958,31 @@ function applyHookMigration({ root, payload, baseline, pluginHooks = [], keepHoo
     if (retiring.length > 0 && !retireRegistrations(hooks, retiring)) delete settings.hooks;
   }
 
-  // What is kept: every registration left of a hook on the keep list, its
-  // command moved to the plugin's copy of the script.
+  // What is kept: every registration left of a hook on the keep list, the
+  // path of its script followed to the plugin's copy.
   const rewritten = [];
   if (keep.length > 0) {
     if (settings === null) settings = readJsonObject(settingsPath, '.claude/settings.json');
     const hooks = isPlainObject(settings.hooks) ? settings.hooks : {};
     for (const [event, groups] of Object.entries(hooks)) {
       eventEntries(groups).forEach(({ group, hookIndex, hook: entry }, index) => {
-        const name = isPlainObject(entry) ? hookNameFromCommand(entry.command) : null;
+        const name = hookNameFromCommand(entry);
         if (name === null || !keep.includes(name)) return;
-        group.hooks[hookIndex] = {
-          ...entry,
-          command: 'node',
-          args: [`${PLUGIN_ROOT}/hooks/${name}.mjs`],
-        };
+        group.hooks[hookIndex] = rewriteHookPath(entry);
         rewritten.push({ event, index, hook: name });
       });
     }
   }
 
-  const config = [...new Set([...hookMigration.disable, ...keep, ...allOff])].length > 0
-    ? withDisabledHooks(absRoot, [...new Set([...hookMigration.disable, ...keep, ...allOff])])
-    : null;
+  const toDisable = [...new Set([...hookMigration.disable, ...keep, ...allOff])];
+  const config = toDisable.length > 0 ? withDisabledHooks(absRoot, toDisable) : null;
 
   // The disable list goes first. Adding to it repeats nothing — a name
   // already listed is left as it is — so a crash between the two writes is
   // safe to run again: the second run retires what the first did not reach,
   // and adds nothing twice.
-  if (config) writeFileSync(join(absRoot, 'workspace.json'), JSON.stringify(config, null, 2) + '\n');
-  if (settings) writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\n');
+  if (config) writeJsonText(join(absRoot, 'workspace.json'), JSON.stringify(config, null, 2) + '\n');
+  if (settings) writeJsonText(settingsPath, JSON.stringify(settings, null, 2) + '\n');
 
   // The list as it stands now, for the report.
   let disabled = [];
@@ -1903,14 +1993,7 @@ function applyHookMigration({ root, payload, baseline, pluginHooks = [], keepHoo
       if (Array.isArray(current?.workspace?.disabledHooks)) disabled = current.workspace.disabledHooks;
     } catch { /* no workspace.json: nothing is disabled */ }
   }
-  return {
-    retired: retiring,
-    kept: rewritten,
-    disabled,
-    changed: hookMigration.changed.filter(
-      (entry) => !pluginKeys.has(`${entry.event}/${entry.hook}`) && !keep.includes(entry.hook),
-    ),
-  };
+  return { retired: retiring, kept: rewritten, disabled };
 }
 
 /** A comma-separated list given to an option: trimmed, empty items dropped. */
