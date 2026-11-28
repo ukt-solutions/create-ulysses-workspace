@@ -25,7 +25,6 @@ export const PLUGIN_ROOT = '.claude/skills/ulysses';
 
 // The folders the template kept beside skills/, each moved whole into the
 // plugin under its own name.
-const MOVED_ROOTS = ['agents', 'hooks', 'scripts', 'lib', 'recipes'];
 const MOVED_ROOT_PATTERN = /^(agents|hooks|scripts|lib|recipes)\/(.+)$/;
 
 /**
@@ -95,14 +94,14 @@ const registryKey = (path) => path.replace(/^(\.claude\/)+/, '');
  * moved to. Returns { registry, rewritten, localFilesHits }; the registry
  * handed in is not changed.
  *
- * Keys are .claude/-relative, as the registry file holds them. A key under
- * agents/, hooks/, scripts/, lib/ or recipes/ names machinery wherever it is,
- * and the whole folder moved, so it is rewritten here on its own. A key under
- * skills/ is another matter: the plugin holds the template's skills in its
- * own skills/ folder, while a workspace's own skills stay where they are, and
- * the two look alike. So a skill key is rewritten only when `movedFrom` names
- * the file — the legacy paths this update moves, relative to the workspace
- * root. Without them no skill key is touched.
+ * Keys are .claude/-relative, as the registry file holds them. A key is
+ * rewritten only when `movedFrom` names its file — the legacy paths this
+ * update moves, relative to the workspace root. Where the file sits is no
+ * guide: under scripts/ lies a helper of the workspace's own beside the
+ * scripts that moved, a file the template used to ship and has dropped lies
+ * where it always did, and under skills/ a workspace's own skill lies beside
+ * the template's. All of those stay put, and so must the reasons recorded
+ * for them. Without `movedFrom` nothing is rewritten.
  *
  * localFiles is never rewritten: a glob there is the workspace's to write.
  * An entry that matched a moved path is reported in localFilesHits, because
@@ -121,11 +120,9 @@ export function rewriteRegistryKeys(registry, { movedFrom = [] } = {}) {
   const out = {};
   for (const [key, reason] of Object.entries(modifications)) {
     const legacy = `.claude/${key}`;
-    const next = pluginPath(legacy);
-    const nextKey = next === null ? null : registryKey(next);
-    const follows = nextKey !== null && (MOVED_ROOTS.includes(key.split('/')[0]) || moved.has(legacy));
+    const nextKey = moved.has(legacy) ? registryKey(pluginPath(legacy)) : null;
     // Each key keeps its place; only its name changes.
-    if (follows && !taken.has(nextKey)) {
+    if (nextKey !== null && !taken.has(nextKey)) {
       out[nextKey] = reason;
       rewritten.push([key, nextKey]);
     } else {
@@ -156,8 +153,10 @@ export function rewriteLegacyPaths(text) {
   return text.replace(LEGACY_LOCATION, `${PLUGIN_ROOT}/$1/`);
 }
 
-// The hook script an old registration ran, by file name.
-const HOOK_IN_COMMAND = /\.claude\/hooks\/([a-z0-9-]+)\.mjs/;
+// The hook script an old registration ran, by file name. The separators are
+// read as either slash: a workspace on Windows spells the path with
+// backslashes, and git's autocrlf aside, a hand-edited one may mix them.
+const HOOK_IN_COMMAND = /\.claude[\\/]hooks[\\/]([a-z0-9-]+)\.mjs/;
 
 /**
  * The name of the hook an old settings.json entry runs — its script's file

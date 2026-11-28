@@ -75,7 +75,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { classifyUpdate, resolveBaseline } from './classify-update.mjs';
-import { hashBytes } from './template-baseline.mjs';
+import { hashBytes, isCrlfText } from './template-baseline.mjs';
 
 export const TEMPLATE_BASE_DIR = '.template-base';
 export const MERGED_DIR = '.merged';
@@ -130,7 +130,9 @@ function gitMergeFile(local, base, template) {
 
 // ---------- line endings ----------
 //
-// The baseline's hashes fold CRLF to LF, but git merge-file compares bytes:
+// isCrlfText (template-baseline.mjs) decides which files take this path: text
+// that holds CRLF and no NUL byte. The baseline's hashes fold CRLF to LF, but
+// git merge-file compares bytes:
 // a CRLF working copy against LF base and template inputs conflicts on
 // every line of the file. When the local copy is CRLF text, fold all three
 // inputs to LF in temp files for the merge, then restore the local style on
@@ -142,10 +144,6 @@ function gitMergeFile(local, base, template) {
 function foldCrLf(bytes) {
   if (bytes.includes(0)) return bytes;
   return Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1');
-}
-
-function isCrlfText(bytes) {
-  return !bytes.includes(0) && bytes.includes('\r\n');
 }
 
 function writeTempInput(tmpDir, name, bytes) {

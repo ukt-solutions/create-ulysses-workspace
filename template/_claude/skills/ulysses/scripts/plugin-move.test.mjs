@@ -118,12 +118,14 @@ assertEq(PLUGIN_ROOT, '.claude/skills/ulysses', 'the plugin installs at .claude/
 
 // 5. rewriteRegistryKeys: the registry follows the move
 {
-  // A key under one of the five roots names machinery wherever it is, and
-  // the whole root moved, so it is rewritten on the function's own. A skill
-  // key is rewritten only for a file this update moved: a workspace's own
-  // skill stays where it is, and so does its registration. localFiles is
-  // never rewritten; an entry that matched a moved path is reported, because
-  // from now on it excludes nothing.
+  // A key is rewritten only for a file this update moves, named among the
+  // moved paths. Sitting under one of the five roots is not enough: a script
+  // of the workspace's own sits under scripts/ too, a workspace's own skill
+  // under skills/, and so does a file the template used to ship and has
+  // dropped — all of them stay exactly where they are, and so must the
+  // reasons recorded for them. localFiles is never rewritten; an entry that
+  // matched a moved path is reported, because from now on it excludes
+  // nothing.
   const registry = {
     localFiles: ['skills/my-skill/**', 'rules/our-own.md', 'scripts/our-helper.mjs', 'hooks/*-start.mjs'],
     modifications: {
@@ -178,16 +180,35 @@ assertEq(PLUGIN_ROOT, '.claude/skills/ulysses', 'the plugin installs at .claude/
     assertEq(pluginPath(`.claude/${oldKey}`), `.claude/${newKey}`, `${oldKey} was rewritten to its plugin path`);
   }
 
-  // Without the moved paths, the five roots still follow their roots, and no
-  // skill key is touched: the function cannot tell a shipped skill from the
-  // workspace's own.
+  // ownScriptKeyNotRewritten / droppedScriptKeepsReason — keys under a moved
+  // root for files that did not move. The workspace's own script was never
+  // shipped; the dropped one was shipped once and is no longer, so it stays
+  // put and is offered as a removal. Neither key follows anything.
+  const stayed = rewriteRegistryKeys({
+    localFiles: [],
+    modifications: {
+      'scripts/mine.mjs': 'ours, never shipped',
+      'scripts/gone.mjs': 'shipped in 0.29, dropped in 0.30',
+      'scripts/task-pr.mjs': 'moved',
+    },
+  }, { movedFrom: ['.claude/scripts/task-pr.mjs'] });
+  assertEq(stayed.registry.modifications, {
+    'scripts/mine.mjs': 'ours, never shipped',
+    'scripts/gone.mjs': 'shipped in 0.29, dropped in 0.30',
+    'skills/ulysses/scripts/task-pr.mjs': 'moved',
+  }, 'a key under scripts/ is rewritten only when its file is among the moved paths');
+  assertEq(stayed.rewritten, [['scripts/task-pr.mjs', 'skills/ulysses/scripts/task-pr.mjs']],
+    'and only that rewrite is reported');
+
+  // With nothing moved to match against, nothing is rewritten — not a key
+  // under a moved root, and not a skill key.
   const alone = rewriteRegistryKeys({
     localFiles: ['hooks/**'],
     modifications: { 'scripts/x.mjs': 'a', 'skills/start-work/SKILL.md': 'b' },
   });
   assertEq(alone, {
-    registry: { localFiles: ['hooks/**'], modifications: { 'skills/ulysses/scripts/x.mjs': 'a', 'skills/start-work/SKILL.md': 'b' } },
-    rewritten: [['scripts/x.mjs', 'skills/ulysses/scripts/x.mjs']],
+    registry: { localFiles: ['hooks/**'], modifications: { 'scripts/x.mjs': 'a', 'skills/start-work/SKILL.md': 'b' } },
+    rewritten: [],
     localFilesHits: [],
   }, 'with nothing moved to match against');
 
@@ -196,7 +217,7 @@ assertEq(PLUGIN_ROOT, '.claude/skills/ulysses', 'the plugin installs at .claude/
   const taken = rewriteRegistryKeys({
     localFiles: [],
     modifications: { 'scripts/x.mjs': 'the old reason', 'skills/ulysses/scripts/x.mjs': 'the newer reason' },
-  });
+  }, { movedFrom: ['.claude/scripts/x.mjs'] });
   assertEq(taken.registry.modifications, { 'scripts/x.mjs': 'the old reason', 'skills/ulysses/scripts/x.mjs': 'the newer reason' },
     'a key whose new path is already registered is left alone');
   assertEq(taken.rewritten, [], 'and is not reported as rewritten');
@@ -252,6 +273,9 @@ assertEq(PLUGIN_ROOT, '.claude/skills/ulysses', 'the plugin installs at .claude/
   assertEq(hookNameFromCommand(old), 'session-start', 'the old template command, cygpath fork and all');
   assertEq(hookNameFromCommand('node .claude/hooks/bash-output-advisory.mjs'), 'bash-output-advisory', 'a plain command');
   assertEq(hookNameFromCommand('node "/abs/ws/.claude/hooks/workspace-update-check.mjs" --flag'), 'workspace-update-check', 'an absolute path with a flag');
+  // A Windows workspace spells the path with backslashes.
+  assertEq(hookNameFromCommand('node "C:\\ws\\.claude\\hooks\\session-start.mjs"'), 'session-start', 'a backslash-separated path');
+  assertEq(hookNameFromCommand('node .claude\\hooks/subagent-start.mjs'), 'subagent-start', 'mixed separators');
   for (const [cmd, what] of [
     ['node .claude/scripts/x.mjs', 'a script'],
     ['echo hi', 'no path at all'],

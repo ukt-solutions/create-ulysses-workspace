@@ -83,6 +83,15 @@
 //                `{ file, userOwned: true }` — no baseline entry, so the
 //                template never shipped it: the workspace's own, offered a
 //                localFiles entry in the registry, not deletion.
+//                `{ file, movedTo, edited }` — a copy still at a pre-plugin
+//                path while its plugin path is already installed: what a
+//                crash between writing the one and deleting the other leaves
+//                behind. Not a plain removal — its bytes may be a local
+//                edit the move has not carried over yet. `movedTo` is the
+//                plugin path, and `edited` is true when the copy's bytes
+//                exist nowhere else: they differ from what the baseline
+//                records for it and from the installed plugin copy. The
+//                operator compares before anything is deleted.
 //                `{ file, unverifiable: true }` — the registry file doesn't
 //                parse, so its ownership claims cannot be read and no
 //                removal can be proven unowned; the skill stops and asks
@@ -118,22 +127,24 @@
 //                `changed` — [{ event, hook, workspace, base }]: decisions of
 //                the operator's, which no apply mode touches. With the
 //                installed version's settings.json staged as the merge base,
-//                a registration the workspace changed from what shipped — a
-//                timeout, a matcher of its own — with both sides shown; and
-//                one the base held on an event the workspace dropped it from
-//                while keeping the hook on another, with no workspace side
-//                (workspace: null). Without a base there is nothing to
-//                compare with, and no registration is called changed.
+//                a registration the workspace changed from what shipped —
+//                in its entry (a timeout, arguments), or in the matcher of
+//                the group it sits in, which changes every registration in
+//                the group — with both sides shown; and one the base held on
+//                an event the workspace dropped it from while keeping the
+//                hook on another, with no workspace side (workspace: null).
+//                Without a base there is nothing to compare with, and no
+//                registration is called changed.
 //                `disable` — [name]: shipped hooks with no registration
 //                left anywhere. They were switched off on purpose, and the
 //                plugin would run them again, so their names are the ones to
 //                add to workspace.json's workspace.disabledHooks. Only for a
 //                hook that something says the workspace's version shipped —
 //                the baseline, or with none its old script on disk — and only
-//                while the workspace still registers at least one shipped
-//                hook: with none left, they were either all dropped before
-//                the update or retired by an earlier run of the migration,
-//                and the two cannot be told apart.
+//                in a pass that retires at least one registration: with
+//                nothing to retire, they were either all dropped before the
+//                update or retired by an earlier run of the migration, and
+//                the two cannot be told apart.
 //                `keep` — [{ event, index }]: registrations naming no shipped
 //                hook. The workspace's own, left exactly where they are.
 //   staleTests — *.test.mjs files under .claude/ with no payload counterpart.
@@ -210,8 +221,10 @@
 //   --apply-moves      carry out the `moved` entries the batch kinds allow:
 //                      the payload's bytes are written at the plugin path for
 //                      identical and updated, the workspace's own bytes for
-//                      localOnly; then the old copy is deleted and the folder
-//                      it leaves empty removed. differs and deletedLocally
+//                      localOnly — in the line endings of the copy being
+//                      replaced, so a CRLF checkout stays one; then the old
+//                      copy is deleted and the folder it leaves empty
+//                      removed. differs and deletedLocally
 //                      entries are the operator's to decide and are left
 //                      untouched, listed in the output. The registry's keys
 //                      follow their files (plugin-move's
@@ -224,13 +237,13 @@
 //                      registration goes, and so does the hooks key once no
 //                      event is left) and the hooks to disable are added to
 //                      workspace.json's workspace.disabledHooks — after the
-//                      entries already there, none twice, and only while the
-//                      workspace still registers a shipped hook, so a second
-//                      run never switches off what the first retired.
-//                      changed and keep
-//                      are not touched. A hooks list to extend in a
-//                      workspace.json that is missing or does not parse is
-//                      refused before settings.json is written. Prints JSON
+//                      entries already there, none twice. changed and keep
+//                      are not touched. The disable list is written before
+//                      the retirements: adding to it repeats nothing, so a
+//                      crash between the two writes is safe to run again.
+//                      Both files are worked out before either is written,
+//                      so a workspace.json that is missing or does not parse
+//                      is refused with settings.json untouched. Prints JSON
 //                      { retired, disabled, changed }, `disabled` being the
 //                      list as it stands afterwards.
 //   --write-baseline  write .claude/.template-baseline.json recording the
@@ -297,6 +310,7 @@ import {
   BASELINE_PATH,
   RECONSTRUCTED_BASELINE_NAME,
   hashBytes,
+  isCrlfText,
   readBaselineFile,
   writeBaseline,
 } from './template-baseline.mjs';
@@ -315,6 +329,7 @@ import {
 import {
   PLUGIN_ROOT,
   legacyPath,
+  pluginPath,
   hookNameFromCommand,
   globMatches,
   rewriteRegistryKeys,
@@ -742,7 +757,7 @@ export function classifyUpdate({ root, payload, baseline: baselineArg = null }) 
     if (baseline && !templateShipped) {
       result.removed.push({ file: rel, userOwned: true });
     } else {
-      result.removed.push(rel);
+      result.removed.push(leftoverCopy(absRoot, rel, baseline) ?? rel);
     }
   }
   linkRemovedHooks(result, absRoot);
@@ -866,10 +881,11 @@ function eventEntries(groups) {
   return out;
 }
 
-// Every registration of a `hooks` object, each with its event.
+// Every registration of a `hooks` object, each with its event and with the
+// matcher of the group it sits in.
 function registrations(hooks) {
   return Object.entries(isPlainObject(hooks) ? hooks : {})
-    .flatMap(([event, groups]) => eventEntries(groups).map(({ hook }) => ({ event, entry: hook })));
+    .flatMap(([event, groups]) => eventEntries(groups).map(({ group, hook }) => ({ event, entry: hook, matcher: group.matcher })));
 }
 
 // Two registrations are the same when their JSON is: the order of keys in a
@@ -898,9 +914,13 @@ const isRegularFileAt = (path) => {
  * left in place it would fire twice, or fail on a script the move deletes.
  * With the installed version's settings.json staged as the merge base, a
  * registration is first compared with what shipped for the same event and
- * hook: one the workspace changed — a timeout, a matcher of its own — is a
- * decision of its own, so it goes to `changed` with both sides shown rather
- * than being retired unseen. Without a base there is nothing to compare
+ * hook, in both of its parts: the entry, and the matcher of the group it
+ * sits in, which says which tool calls it runs for. A changed entry —
+ * another timeout, other arguments — is a decision of its own, so it goes to
+ * `changed` with both sides shown rather than being retired unseen; and a
+ * changed group matcher makes every shipped registration in that group
+ * `changed` the same way, each beside an entry identical to its own, the
+ * difference being in the group. Without a base there is nothing to compare
  * with, and every registration of a shipped hook is retired. A registration
  * the base holds for an event the workspace has dropped it from is `changed`
  * too, with no workspace side, as long as the hook is registered elsewhere:
@@ -912,11 +932,13 @@ const isRegularFileAt = (path) => {
  * that from overreaching. Something must say the workspace's version shipped
  * the hook — the baseline, or with no baseline its old script on disk — or a
  * hook added later would be switched off for never having been on. And the
- * names are reported only while the workspace still registers at least one
- * shipped hook: a registration set with nothing left is either a workspace
- * that dropped them all before the update or one this migration has already
- * run on, and nothing on disk tells the two apart. Applying the mode twice
- * must not retire a hook once and switch it off the second time.
+ * names are filled only in a pass that retires at least one registration: a
+ * pass with nothing to retire is either a workspace that dropped them all
+ * before the update or one this migration has already run on, and nothing on
+ * disk tells the two apart. Applying the mode twice must not retire a hook
+ * once and switch it off the second time — and a registration the workspace
+ * changed, which the first run leaves in place, must not let the second run
+ * count the retired hooks as switched off.
  *
  * A registration naming anything else is the workspace's own and goes to
  * `keep`. Nothing here is written: --apply-hook-migration acts on the lists.
@@ -945,18 +967,18 @@ function hookMigration(absRoot, absPayload, baseline) {
     baseHooks = null; // offline, or nothing staged: no comparison is possible
   }
   const baseByKey = new Map();
-  for (const { event, entry } of registrations(baseHooks)) {
+  for (const { event, entry, matcher } of registrations(baseHooks)) {
     const name = isPlainObject(entry) ? hookNameFromCommand(entry.command) : null;
     if (name === null) continue;
     const key = `${event}\u0000${name}`;
     if (!baseByKey.has(key)) baseByKey.set(key, []);
-    baseByKey.get(key).push(entry);
+    baseByKey.get(key).push({ entry, matcher });
   }
 
   // The workspace's own registrations.
   const present = [];
   for (const [event, groups] of Object.entries(wsHooks)) {
-    eventEntries(groups).forEach(({ hook }, index) => {
+    eventEntries(groups).forEach(({ group, hook }, index) => {
       if (!isPlainObject(hook)) return;
       const name = hookNameFromCommand(hook.command);
       if (name === null || !shipped.has(name)) {
@@ -965,12 +987,20 @@ function hookMigration(absRoot, absPayload, baseline) {
       }
       present.push({ event, name });
       const baseHere = baseByKey.get(`${event}\u0000${name}`) ?? [];
-      // With no base there is nothing to compare with; with one, a
-      // registration is retired only if it is what shipped for this event.
-      if (baseHooks === null || baseHere.some((entry) => sameRegistration(entry, hook))) {
+      // With no base there is nothing to compare with. With one, a
+      // registration is what shipped only when both of its parts are: the
+      // entry, and the matcher of the group around it. The group is what
+      // says which tool calls its hooks run for, so a matcher the workspace
+      // changed makes every shipped registration in the group a change. The
+      // entry reported beside it is then identical to the workspace's; the
+      // difference is in the group, which the skill reads back.
+      const asShipped = baseHooks === null || baseHere.some(
+        ({ entry, matcher }) => sameRegistration(entry, hook) && sameRegistration(matcher, group.matcher),
+      );
+      if (asShipped) {
         migration.retire.push({ event, index, hook: name });
       } else {
-        migration.changed.push({ event, hook: name, workspace: hook, base: baseHere[0] ?? null });
+        migration.changed.push({ event, hook: name, workspace: hook, base: baseHere[0]?.entry ?? null });
       }
     });
   }
@@ -988,13 +1018,15 @@ function hookMigration(absRoot, absPayload, baseline) {
   }
 
   // A hook with no registration left was switched off on purpose — but only
-  // while the workspace is still on its old registrations. Once none is left
-  // the list says nothing: either the operator dropped every one before the
-  // update, or this migration has already run here and retired them, and the
-  // two look alike. Acting on it then would switch off guards that were only
-  // retired, so the names are reported only while at least one old
-  // registration of a shipped hook is still present.
-  if (present.length === 0) return migration;
+  // in a pass that has registrations to retire. A pass with nothing to retire
+  // is one of two things: this migration has already run here, or the update
+  // has nothing to switch. The first is the one to guard against. After a
+  // run the retired registrations are gone, and nothing on disk tells a hook
+  // retired then from one the operator removed before the update. A
+  // registration the workspace changed survives the first run, and while one
+  // is present the retired hooks look removed — so going by what is present
+  // would switch off, on the second run, every hook the first only retired.
+  if (migration.retire.length === 0) return migration;
   for (const name of [...shipped].sort()) {
     if (present.some((p) => p.name === name)) continue;
     // With no baseline the old script is the only record that the
@@ -1048,6 +1080,31 @@ function linkRemovedHooks(result, absRoot) {
       result.removed[i] = { file: rel, referencedBy };
     }
   }
+}
+
+/**
+ * How to report a file that is still at a pre-plugin path while its plugin
+ * path is already installed — or null when that is not the state of things:
+ * the path has no plugin counterpart, the baseline does not record it, or
+ * the plugin path is not there.
+ *
+ * It is the state a crash leaves between writing a file's plugin path and
+ * deleting its old copy. A plain removal would let a batch-confirmed cleanup
+ * delete it unseen, and the copy may hold a local edit the move has not
+ * carried over yet. So it is reported as { file, movedTo, edited }: the
+ * path it was moving to, and whether its bytes exist nowhere else — true
+ * when they differ both from what the baseline records for the file and
+ * from the installed plugin copy. A copy that equals either one is already
+ * safe to lose.
+ */
+function leftoverCopy(absRoot, rel, baseline) {
+  const movedTo = pluginPath(rel);
+  if (movedTo === null || typeof baseline?.files[rel] !== 'string') return null;
+  const installed = join(absRoot, movedTo);
+  if (!isRegularFileAt(installed)) return null;
+  const hash = hashBytes(readFileSync(join(absRoot, rel)));
+  const keptElsewhere = hash === baseline.files[rel] || hash === hashBytes(readFileSync(installed));
+  return { file: rel, movedTo, edited: !keptElsewhere };
 }
 
 // ---------- CLAUDE.md merge ----------
@@ -1436,10 +1493,23 @@ function followRegistry(absRoot, movedFrom) {
 }
 
 /**
+ * The payload's text in the line endings of the copy it replaces. A Windows
+ * checkout stores CRLF where the payload ships LF; writing the payload's
+ * bytes as they are would turn every moved file into an LF file and show the
+ * whole file as changed to git. So where the old copy is CRLF text, the
+ * text goes out in CRLF. Anything else — an LF checkout, a binary file on
+ * either side — takes the payload's bytes untouched.
+ */
+function inTheLineEndingsOf(bytes, replaced) {
+  if (!isCrlfText(replaced) || bytes.includes(0)) return bytes;
+  return Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n').replace(/\n/g, '\r\n'), 'latin1');
+}
+
+/**
  * Carry out the move. Each moved entry of a batch kind is written at its
- * plugin path — the payload's bytes for identical and updated, the
- * workspace's own for localOnly — and then its old copy is deleted and the
- * folder that leaves empty removed. An empty legacy folder is what an
+ * plugin path — the payload's bytes for identical and updated, in the line
+ * endings of the copy replaced; the workspace's own for localOnly — and then
+ * its old copy is deleted and the folder that leaves empty removed. An empty legacy folder is what an
  * update must not leave behind: the audit counts it, and nothing reads it.
  * A folder that still holds anything stays, so a script or a skill of the
  * workspace's own keeps its place. The kinds that are the operator's to
@@ -1463,11 +1533,15 @@ function applyMoves({ root, payload, baseline }) {
       continue;
     }
     const oldCopy = join(absRoot, entry.from);
-    // A local edit moves in the workspace's bytes, exactly as they are on disk.
-    const source = entry.kind === 'localOnly' ? oldCopy : join(absPayload, entry.file);
+    const oldBytes = readFileSync(oldCopy);
+    // A local edit moves in the workspace's bytes, exactly as they are on
+    // disk. A file taken from the payload keeps the checkout's line endings.
+    const bytes = entry.kind === 'localOnly'
+      ? oldBytes
+      : inTheLineEndingsOf(readFileSync(join(absPayload, entry.file)), oldBytes);
     const target = join(absRoot, entry.file);
     mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, readFileSync(source));
+    writeFileSync(target, bytes);
     rmSync(oldCopy);
     pruneEmptyFolders(absRoot, entry.from);
     applied.push(entry);
@@ -1531,7 +1605,9 @@ function withDisabledHooks(absRoot, disable) {
  * key goes once no registration is left — and the hooks to disable are
  * recorded in workspace.json. The changed registrations are the operator's
  * to decide and are not touched. Both files are worked out before either is
- * written, so a refusal of one leaves the other as it was.
+ * written, so a refusal of one leaves the other as it was; and the disable
+ * list is written before the retirements, an order a crash cannot turn into
+ * a wrong state.
  */
 function applyHookMigration({ root, payload, baseline }) {
   const absRoot = resolve(root);
@@ -1548,8 +1624,12 @@ function applyHookMigration({ root, payload, baseline }) {
   }
   const config = hookMigration.disable.length > 0 ? withDisabledHooks(absRoot, hookMigration.disable) : null;
 
-  if (settings) writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\n');
+  // The disable list goes first. Adding to it repeats nothing — a name
+  // already listed is left as it is — so a crash between the two writes is
+  // safe to run again: the second run retires what the first did not reach,
+  // and adds nothing twice.
   if (config) writeFileSync(join(absRoot, 'workspace.json'), JSON.stringify(config, null, 2) + '\n');
+  if (settings) writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\n');
 
   // The list as it stands now, for the report.
   let disabled = [];

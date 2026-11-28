@@ -110,6 +110,15 @@ export function hashBytes(bytes) {
   return createHash('sha256').update(body).digest('hex');
 }
 
+/**
+ * Whether a file's bytes are text stored with CRLF — a Windows checkout of
+ * a file the template ships with LF. A NUL-bearing (binary) file is not
+ * text, whatever line endings it happens to hold.
+ */
+export function isCrlfText(bytes) {
+  return !bytes.includes(0) && bytes.includes('\r\n');
+}
+
 function* walkFiles(dir, prefix = '') {
   let entries;
   try {
