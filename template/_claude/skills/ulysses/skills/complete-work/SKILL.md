@@ -16,11 +16,11 @@ Finalize the active work — a task recorded on this chat. Handles all project r
 Run task detection. A task's chat runs at the workspace root (the launcher) rather than inside a worktree, so the current directory alone cannot say which task is active:
 
 ```bash
-node '{launcher-root}/.claude/scripts/task-worktree.mjs' --root '{launcher-root}' --detect --chat '{chat}'
+node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --root '{launcher-root}' --detect --chat '{chat}'
 ```
 
 - `{launcher-root}` is the absolute path on the `Workspace root:` line the SessionStart hook injects. If that line is absent, derive it from git: run `git rev-parse --git-common-dir` (when it prints a relative path, resolve it against the cwd) and take its parent directory. That derivation lands on the source clone `…/repos/{repo}` when run from inside a **project** task worktree — there the launcher is two levels up; from inside a `.` worktree (`.claude/worktrees/{slug}`) the parent already is the launcher.
-- `{chat}` is the name from the `Chat record:` line the SessionStart hook injects. If that line is absent, run `node .claude/scripts/chat-record.mjs --whoami --root '{launcher-root}'` first — compaction can drop the hook line, and this recovers the name by matching the chat's session id against the records. When that too prints nothing (exit 1), omit `--chat` — detection then relies on cwd alone.
+- `{chat}` is the name from the `Chat record:` line the SessionStart hook injects. If that line is absent, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --whoami --root '{launcher-root}'` first — compaction can drop the hook line, and this recovers the name by matching the chat's session id against the records. When that too prints nothing (exit 1), omit `--chat` — detection then relies on cwd alone.
 - `model: task` → go to **Task completion**. The result's `tasks` come from the chat record; if several are open, ask the user which one to complete — group by branch: a multi-repo task is several entries sharing a branch, and one issue may be open on several branches (gh:206), each its own group.
 - `model: none` → "No active task. Nothing to complete." Then say which case this is. If the current directory lies inside a sessions directory — under `work-sessions/`, or whatever `workspace.workSessionsDir` names in the workspace's `workspace.json` — the chat was opened in a worktree the old session lifecycle left behind. No skill resumes or completes a session now, so point at `/migrate-sessions`, run from the workspace root: from inside such a worktree that root is the parent of `git rev-parse --git-common-dir`. Otherwise, when changes sit uncommitted on a default branch, they are not a task yet: `/start-work` formalizes them as one, and completion takes it from there.
 
@@ -59,14 +59,14 @@ Notes meant for another chat are not drawer notes. The drawer is per-chat and ma
 2. **Route durable thinking.** List the chat drawer `{launcher-root}/workspace-scratchpad/chats/{chat}/` and ask which items should graduate into `workspace-context/`. The offer is filtered by task: an item whose frontmatter carries a `workItem:` is listed only when it names this task's `{workItem}`, an item with no `workItem:` is always listed, and an item tagged for another open task is not this completion's to promote — it belongs to that task's completion. Leftovers of an earlier completion attempt are never offered: the `pr-{slug}-*.md` bodies and the `prs-{slug}.json` state file are step 3–4 machinery, not thinking. Drafting skills (`/braindump`, `/handoff`, designs and plans) tag their drawer writes with `workItem:` while a task is active so this filter has something to filter on. If nothing is chosen, skip this step — no `.` worktree is needed yet. Do NOT invoke `/promote` for them: it does not know about drawer items — its sources are auto-memory, `local-only-*` files under `workspace-context/`, and `local-only-*` rules — and each of its promotions is a worktree and a PR of its own, apart from this task's. For the chosen items, first create the workspace worktree on the task's branch and record it alongside the project entries:
 
    ```bash
-   node '{launcher-root}/.claude/scripts/task-worktree.mjs' --root '{launcher-root}' --create --repo "." --branch '{branch}'
-   node '{launcher-root}/.claude/scripts/chat-record.mjs' --root '{launcher-root}' --add-task --chat '{chat}' --work-item '{workItem}' --branch '{branch}' --repo "."
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --root '{launcher-root}' --create --repo "." --branch '{branch}'
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --root '{launcher-root}' --add-task --chat '{chat}' --work-item '{workItem}' --branch '{branch}' --repo "."
    ```
 
    Omit `--work-item` from the record line when the task has none — without a work item the entry is keyed by repo + branch. Then copy each chosen item to `{workspace-worktree}/workspace-context/shared/{item}` or `{workspace-worktree}/workspace-context/team-member/{user}/{item}` — ask which level; `shared/locked/` only if explicitly requested — keeping the filename and making sure the file carries a `description:` frontmatter (add one if the drawer item has none). Never write under `{launcher-root}/workspace-context/` at the launcher. Rebuild the indexes and commit once, and only when something is staged:
 
    ```bash
-   node '{launcher-root}/.claude/scripts/build-workspace-context.mjs' --write --root '{workspace-worktree}'
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/build-workspace-context.mjs" --write --root '{workspace-worktree}'
    git -C '{workspace-worktree}' add workspace-context/
    git -C '{workspace-worktree}' diff --cached --quiet || git -C '{workspace-worktree}' commit -m 'context: promote durable thinking for {branch}'
    ```
@@ -76,7 +76,7 @@ Notes meant for another chat are not drawer notes. The drawer is per-chat and ma
 3. **Write one PR body per forge repo into the drawer, then create every PR with `task-pr.mjs --create`** — never `gh pr` directly. For each **forge**-mode repo of the task, `{workspace-worktree}` included when it exists, write `{launcher-root}/workspace-scratchpad/chats/{chat}/pr-{slug}-{repo}.md` (with `{repo}` rendered as `workspace` for `.`). Each body carries a short summary of what changed and why, then a `## Verification` section stating how the change was checked — the commands run and their results. The drawer is machine-local and gitignored, so these files never touch a branch; `--create` requires one for every forge repo whose branch has commits, and a local repo needs none (one given for it is accepted and ignored). Then one command does the rest:
 
    ```bash
-   node '{launcher-root}/.claude/scripts/task-pr.mjs' --create --root '{launcher-root}' --branch '{branch}' \
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/task-pr.mjs" --create --root '{launcher-root}' --branch '{branch}' \
      --work-item '{workItem}' --chat '{chat}' \
      --body-file '{repo}={launcher-root}/workspace-scratchpad/chats/{chat}/pr-{slug}-{repo}.md' \
      --out '{launcher-root}/workspace-scratchpad/chats/{chat}/prs-{slug}.json'
@@ -87,7 +87,7 @@ Notes meant for another chat are not drawer notes. The drawer is per-chat and ma
 4. **Read the checks, then merge under the task's approval policy — `task-pr.mjs --merge` also closes the linked issue.** When step 3 reported `prs: []` — every repo was empty — there is nothing to merge: skip this step, say so, and leave the linked issue open for the user to decide (close it by hand, or keep the task going); `--merge` itself refuses an empty PRs file for exactly that reason. Otherwise read every entry's CI state — the same read `--merge` gates on:
 
    ```bash
-   node '{launcher-root}/.claude/scripts/task-pr.mjs' --checks --root '{launcher-root}' \
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/task-pr.mjs" --checks --root '{launcher-root}' \
      --prs '{launcher-root}/workspace-scratchpad/chats/{chat}/prs-{slug}.json'
    ```
 
@@ -119,7 +119,7 @@ Notes meant for another chat are not drawer notes. The drawer is per-chat and ma
    The merge command — on "y" under ask, or the operator's go (add `--approved`):
 
    ```bash
-   node '{launcher-root}/.claude/scripts/task-pr.mjs' --merge --root '{launcher-root}' \
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/task-pr.mjs" --merge --root '{launcher-root}' \
      --prs '{launcher-root}/workspace-scratchpad/chats/{chat}/prs-{slug}.json' --work-item '{workItem}'
    ```
 
@@ -128,8 +128,8 @@ Notes meant for another chat are not drawer notes. The drawer is per-chat and ma
 5. **Tear down only what finished — worktree first, then the record entry**, and only for a repo whose PR merged or whose local merge succeeded in step 4, or whose branch was empty and never pushed in step 3; the workspace repo included (`--repo "."`). If a repo's push, PR, or merge failed, or the user declined the merge, leave that repo's worktree, branch, and record entry exactly in place and say so: `--delete-branch` would otherwise `branch -D` commits that exist nowhere but the local worktree. For `.` the script never deletes the branch checked out at the launcher root.
 
    ```bash
-   node '{launcher-root}/.claude/scripts/task-worktree.mjs' --root '{launcher-root}' --remove --repo '{repo}' --branch '{branch}' --delete-branch
-   node '{launcher-root}/.claude/scripts/chat-record.mjs' --root '{launcher-root}' --remove-task --chat '{chat}' --work-item '{workItem}' --branch '{branch}' --repo '{repo}'
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --root '{launcher-root}' --remove --repo '{repo}' --branch '{branch}' --delete-branch
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --root '{launcher-root}' --remove-task --chat '{chat}' --work-item '{workItem}' --branch '{branch}' --repo '{repo}'
    ```
 
    `--branch` is always passed: one issue may be open on several branches (gh:206), and without it the removal would take every branch of the item/repo — a sibling still in flight included. When the task has no `{workItem}`, drop `--work-item` — the entry is then keyed by repo + branch, which `--branch` selects on its own. Worktree first because a refusal (dirty worktree, slug collision) then leaves both the worktree and its record entry in place — nothing orphaned, safe to retry. `--delete-branch` also removes the local branch: the forge's `deleteBranch` removed only the remote one, so post-merge teardown passes it to clean the local clone; this is the only step that ever passes it. Never pass `--force` without asking the user.

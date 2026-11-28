@@ -20,7 +20,7 @@ import {
   cpSync, mkdtempSync, mkdirSync, symlinkSync, rmSync, writeFileSync, realpathSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname, resolve } from 'node:path';
+import { join, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isTaskWorktreeWrite, leftoverSessionLauncher } from './repo-write-detection.mjs';
 
@@ -176,6 +176,24 @@ try {
 
   const wsMixed = runHook(hook, { tool_name: 'Bash', tool_input: { command: `rm -rf "${wsWt}/src" && rm -rf "${fx}/.claude/rules/x.md"` } }, fx);
   check(String(wsMixed.stdout).includes(WARN), true, 'workspace worktree + .claude path in one command warns', 'judged on the .claude token');
+
+  // === Spawn-level: helper scripts are not template writes ===
+  // The scripts the skills run live under .claude/, so without this
+  // carve-out every call from the workspace root would read as a template
+  // write. The Ulysses plugin's scripts count, at their installed path and
+  // as an update stages them inside the payload; so does a script from a
+  // scripts directory the workspace keeps of its own. Anything else under
+  // .claude/ still warns.
+  for (const script of [
+    join(fx, '.claude', 'skills', 'ulysses', 'scripts', 'build-workspace-context.mjs'),
+    join(fx, '.workspace-update', '.claude', 'skills', 'ulysses', 'scripts', 'classify-update.mjs'),
+    join(fx, '.claude', 'scripts', 'own-helper.mjs'),
+  ]) {
+    const r = runHook(hook, { tool_name: 'Bash', tool_input: { command: `node "${script}" --root .` } }, fx);
+    check(String(r.stdout).includes(WARN), false, `a helper script at ${relative(fx, script)} does not warn`, 'judged on the .claude token');
+  }
+  const notAScript = runHook(hook, { tool_name: 'Bash', tool_input: { command: `node "${join(fx, '.claude', 'skills', 'some-skill', 'run.mjs')}"` } }, fx);
+  check(String(notAScript.stdout).includes(WARN), true, 'a node command reaching any other file under .claude/ still warns', 'not a scripts directory');
 
   // === Spawn-level: switched off from workspace.json ===
   // workspace.disabledHooks counts for the registration the Ulysses plugin

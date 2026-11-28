@@ -1,6 +1,6 @@
 ---
 name: setup-tracker
-description: Configure an issue tracker for this workspace — writes workspace.json → tracker block and initializes labels. GitHub Issues and GitLab Issues are the shipped backends; others can be added by dropping an adapter at .claude/scripts/trackers/{type}.mjs. Runnable during /workspace-init or standalone.
+description: Configure an issue tracker for this workspace — writes workspace.json → tracker block and initializes labels. GitHub Issues and GitLab Issues are the shipped backends; others can be added by dropping an adapter at .claude/skills/ulysses/scripts/trackers/{type}.mjs. Runnable during /workspace-init or standalone.
 ---
 
 # Setup Tracker
@@ -10,7 +10,7 @@ Wire this workspace up to an external issue tracker. The tracker becomes the sou
 ## Prerequisites
 
 - `.claude/rules/work-item-tracking.md` should be active. If missing, warn but continue.
-- The adapter for the chosen backend must exist at `.claude/scripts/trackers/{type}.mjs`. The template ships `github-issues.mjs` and `gitlab-issues.mjs`.
+- The adapter for the chosen backend must exist at `.claude/skills/ulysses/scripts/trackers/{type}.mjs`. The template ships `github-issues.mjs` and `gitlab-issues.mjs`.
 
 ## Flow
 
@@ -27,7 +27,7 @@ Offer the backend that matches the workspace's own remote first — run `git -C 
 4. Jira — not yet supported
 5. None — skip
 
-For (3) and (4): tell the user the adapter isn't shipped and exit. To add one, write a module at `.claude/scripts/trackers/{type}.mjs` that implements the contract in `.claude/scripts/trackers/interface.mjs`.
+For (3) and (4): tell the user the adapter isn't shipped and exit. To add one, write a module at `.claude/skills/ulysses/scripts/trackers/{type}.mjs` that implements the contract in `.claude/skills/ulysses/scripts/trackers/interface.mjs`.
 
 For (5): exit — no changes.
 
@@ -69,7 +69,7 @@ For (5): exit — no changes.
 5. **Initialize labels** by calling the adapter's `ensureLabels()` from a shell one-liner:
    ```bash
    node --input-type=module -e "
-     import { createTracker } from './.claude/scripts/trackers/interface.mjs';
+     import { createTracker } from './.claude/skills/ulysses/scripts/trackers/interface.mjs';
      import { readFileSync } from 'node:fs';
      const ws = JSON.parse(readFileSync('workspace.json', 'utf-8'));
      const t = createTracker(ws.workspace.tracker);
@@ -82,7 +82,7 @@ For (5): exit — no changes.
 6. **Optional: create milestones.** Ask if the user wants a starter milestone list (e.g., `Backlog`, `v0.1 — Alpha`, `v1.0 — Launch`). If yes, call the adapter for each — idempotent, so re-running setup won't duplicate:
    ```bash
    node --input-type=module -e "
-     import { createTracker } from './.claude/scripts/trackers/interface.mjs';
+     import { createTracker } from './.claude/skills/ulysses/scripts/trackers/interface.mjs';
      import { readFileSync } from 'node:fs';
      const ws = JSON.parse(readFileSync('workspace.json', 'utf-8'));
      const t = createTracker(ws.workspace.tracker);
@@ -143,7 +143,7 @@ Ask: "Group work into epics? [label/skip]" — plus `native` as a third choice w
 
 ```bash
 node --input-type=module -e "
-  import { createTracker } from './.claude/scripts/trackers/interface.mjs';
+  import { createTracker } from './.claude/skills/ulysses/scripts/trackers/interface.mjs';
   import { readFileSync } from 'node:fs';
   const ws = JSON.parse(readFileSync('workspace.json', 'utf-8'));
   const t = createTracker(ws.workspace.tracker);
@@ -173,4 +173,4 @@ Next: run /start-work to pick or create an issue and begin.
 - Issues track everything across all project repos in the workspace. Cross-repo work items live in one place.
 - One-way integration: the tracker is the source of truth. Skills read and write via the adapter; nothing else reflects tracker state locally.
 - If CLI auth later expires, skill flows will surface `gh`/`glab` errors — re-run `gh auth login` (or `glab auth login --hostname '{host}'`) and try again.
-- Adding a new backend: write an adapter module at `.claude/scripts/trackers/{type}.mjs` implementing the interface in `interface.mjs`, then add a case in the `createTracker` switch statement.
+- Adding a new backend: write an adapter module at `.claude/skills/ulysses/scripts/trackers/{type}.mjs` implementing the interface in `interface.mjs`, then add a case in the `createTracker` switch statement.

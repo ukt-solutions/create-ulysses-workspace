@@ -40,7 +40,7 @@ The workspace repo also carries a `repo-{name}` remote for each project clone. `
   ```bash
   node {scripts}/task-worktree.mjs --root . --create --repo . --branch 'chore/template-update-{version}'
   ```
-  `{scripts}` is `.claude/scripts` when the workspace has the script, `{payload}/.claude/scripts` when it doesn't — pre-0.18 workspaces predate the task scripts entirely, and the payload always carries them (the same rule Step 2 already uses for the classifier). The payload is untracked, so it does not appear inside the worktree — keep referencing it at the launcher's absolute path (`{launcher}/.workspace-update`). Everything the update needs travels with the payload, including any `.template-baseline.reconstructed.json` the CLI staged for a pre-baseline workspace. Step 7 commits, pushes, and opens the PR/MR from the worktree.
+  `{scripts}` is `.claude/skills/ulysses/scripts` when the workspace has the script, `{payload}/.claude/skills/ulysses/scripts` when it doesn't — pre-0.18 workspaces predate the task scripts entirely, and the payload always carries them (the same rule Step 2 already uses for the classifier). The payload is untracked, so it does not appear inside the worktree — keep referencing it at the launcher's absolute path (`{launcher}/.workspace-update`). Everything the update needs travels with the payload, including any `.template-baseline.reconstructed.json` the CLI staged for a pre-baseline workspace. Step 7 commits, pushes, and opens the PR/MR from the worktree.
 - **No `origin`** — apply in place. The Step 7 commit lands on the launcher's default branch: the one sanctioned launcher commit, because a repo with no remote of its own has nowhere else for a template update to go. The payload path is `.workspace-update/`.
 
 In the commands below, `{payload}` is `.workspace-update` in the no-origin flow and `{launcher}/.workspace-update` in the worktree flow.
@@ -50,10 +50,10 @@ In the commands below, `{payload}` is `.workspace-update` in the no-origin flow 
 Run the classifier — it compares every verbatim-installed payload file (`.claude/**`, `.mcp.json`, `.claudeignore`, minus the two JSON configs that get their own list below) against the workspace and the template baseline (`.claude/.template-baseline.json`, the hashes of what the template last shipped here), and detects files the template no longer ships:
 
 ```bash
-node {payload}/.claude/scripts/classify-update.mjs --root . --payload {payload} --baseline {baseline}
+node {payload}/.claude/skills/ulysses/scripts/classify-update.mjs --root . --payload {payload} --baseline {baseline}
 ```
 
-It runs from the payload precisely so workspaces that don't have it installed yet can use it; once installed, `node .claude/scripts/classify-update.mjs --root .` is equivalent. `{baseline}` is whichever baseline the classification root has — `.claude/.template-baseline.json` when it exists there, else `{payload}/.template-baseline.reconstructed.json`, the file `--upgrade` stages for a pre-baseline workspace. Pass the flag explicitly in the worktree flow: the worktree cannot see launcher-only files, and without a baseline it classifies two-way and asks about every changed file. An explicit path is authoritative, so never point it at a file that may not exist. In the no-origin flow the flag can be omitted — the default resolves the same order itself (root baseline first, then the payload's reconstructed one, a corrupt root file counting as absent). Output is JSON:
+It runs from the payload precisely so workspaces that don't have it installed yet can use it; once installed, `node .claude/skills/ulysses/scripts/classify-update.mjs --root .` is equivalent. `{baseline}` is whichever baseline the classification root has — `.claude/.template-baseline.json` when it exists there, else `{payload}/.template-baseline.reconstructed.json`, the file `--upgrade` stages for a pre-baseline workspace. Pass the flag explicitly in the worktree flow: the worktree cannot see launcher-only files, and without a baseline it classifies two-way and asks about every changed file. An explicit path is authoritative, so never point it at a file that may not exist. In the no-origin flow the flag can be omitted — the default resolves the same order itself (root baseline first, then the payload's reconstructed one, a corrupt root file counting as absent). Output is JSON:
 
 - `new` — no installed counterpart and no baseline entry; safe to batch-apply (Step 3) behind one confirmation
 - `identical` — installed file already equals the payload; skip silently
@@ -109,7 +109,7 @@ Batch the safe cases, ask on the rest:
 - **New and template-updated files (`new` + `updated`):** present both lists once — "Apply these {N} new and {U} template-updated files? [Y/n]" — and install them all on confirmation. No per-file prompting: `updated` means the file still holds exactly what the template last shipped here, so applying the new version loses nothing.
 - **Locally modified (`differs`):** three-way merge with per-file operator approval — never a silent resolution. When the payload carries a merge base (`.template-base/`, staged by `--upgrade` from the installed version's npm tarball whenever it could be fetched), run the merge helper first:
   ```bash
-  node {payload}/.claude/scripts/template-merge.mjs --root . --payload {payload} --baseline {baseline}
+  node {payload}/.claude/skills/ulysses/scripts/template-merge.mjs --root . --payload {payload} --baseline {baseline}
   ```
   (`{baseline}` resolves as in Step 2; `--files a,b` re-runs a subset, `--out <dir>` redirects the output.) It merges each `differs` file with `git merge-file` — the workspace copy as "local", the staged base as the common ancestor, the payload's copy as "template" — and prints `{ merged: [{path, conflicts: 0, out}], conflicted: [{path, conflicts: N, out}], noBase: [path], errors: [...] }`, writing the merged text under `{payload}/.merged/` mirroring each path. Entries in `merged`/`conflicted` carry `reason` when the file is registered in `.claude/template-modifications.json`, and a registered `noBase` path prints as `{ path, reason }` — show that reason at the decision it belongs to. It never writes a workspace file; applying is this skill's job, on approval:
   - **Clean merges (`merged`):** show the diff workspace→merged for each file (`git diff --no-index` the workspace file against its `out`), with its registered reason when it has one, then ONE batched confirmation — "Apply these {N} clean merges? [Y/n]" — listing the files. On yes, copy each `out` file to the same path in the workspace (the update worktree in the remote flow).
@@ -126,10 +126,10 @@ Batch the safe cases, ask on the rest:
   **A confirmed deletion takes its emptied folders with it.** Deleting the file is not the whole of a removal: a removed file is often a component's only file — a skill is `skills/{name}/SKILL.md` — and the folder it leaves behind is not nothing. Step 5's audit counts every folder under `skills/` as an installed skill, so an emptied `skills/{name}/` comes back as an issue, "installed but not listed in CLAUDE.md", in every workspace that takes the removal. So after each deletion, run the classifier's prune mode on the path you deleted:
 
   ```bash
-  node {payload}/.claude/scripts/classify-update.mjs --root . --prune-empty '{file}'
+  node {payload}/.claude/skills/ulysses/scripts/classify-update.mjs --root . --prune-empty '{file}'
   ```
 
-  It starts at the deleted file's folder and removes that folder if the deletion has just left it empty, then the folder above it the same way, and stops at the first folder that is not empty — so the component folders that still hold files (`.claude/skills/`, `.claude/rules/`, `.claude/scripts/`) are untouched. It never removes `.claude/` itself, nor any folder that still holds so much as a `.DS_Store`. It prints `{ "removed": [ … ] }`, naming the folders it took; `{ "removed": [] }` means there was nothing to take. Run it from the payload for the same reason as Step 2's classifier: the workspace's own copy of the script may predate this update. Give it `{file}` as the classification does — relative to the workspace or worktree you are applying in, and under `.claude/`, which is what a `removed` entry nearly always is. Any other path it refuses outright and removes nothing, so leave out a root file such as `.claudeignore`, should the template ever drop one: it has no folder of its own to take. A `staleTests` file you remove in the bullet below gets the same cleanup.
+  It starts at the deleted file's folder and removes that folder if the deletion has just left it empty, then the folder above it the same way, and stops at the first folder that is not empty — so the component folders that still hold files (`.claude/skills/`, `.claude/rules/`) are untouched. It never removes `.claude/` itself, nor any folder that still holds so much as a `.DS_Store`. It prints `{ "removed": [ … ] }`, naming the folders it took; `{ "removed": [] }` means there was nothing to take. Run it from the payload for the same reason as Step 2's classifier: the workspace's own copy of the script may predate this update. Give it `{file}` as the classification does — relative to the workspace or worktree you are applying in, and under `.claude/`, which is what a `removed` entry nearly always is. Any other path it refuses outright and removes nothing, so leave out a root file such as `.claudeignore`, should the template ever drop one: it has no folder of its own to take. A `staleTests` file you remove in the bullet below gets the same cleanup.
 - **Activated rules (`activated`):** keep the active file, install nothing — report: "Rule {name} is active here and optional in the template; your activation is preserved."
 - **Stale tests (`staleTests`):** "These {N} test files under .claude/ came from a dev checkout — the package never ships them, so updates can't refresh them (tests live in the template repo). Remove them? [Y/n]" — one confirmation for the whole list.
 - **Template-modification registry (`legacyKeys` + `staleModifications`):** when `legacyKeys` is non-empty, offer once — "Move your localFiles/templateModifications out of workspace.json into `.claude/template-modifications.json`? [Y/n]". On yes, write the registry in the workspace being updated (the update worktree in the remote flow): merge the legacy values into its `localFiles` array and `modifications` map (paths `.claude/`-relative; create the file if absent) and remove the legacy keys from `workspace.json` there — both edits ride the update's commit, so the rest of the team gets the migration with the update. When `staleModifications` is non-empty, offer once — "These {N} modification entries match the template again ({files}, each with its reason shown) — drop them? [Y/n]"; on yes remove those paths from the registry's `modifications` map. `ignoredKeys` entries cover nothing — mention them in the report so the operator can drop or fix them. Never edit the registry without the operator's yes.
@@ -140,7 +140,7 @@ Also handle these non-component files from the payload:
 - **workspace.json keys:** First apply any `implicitDefaults` from Step 2 — write the reported key and value into the workspace.json being updated and tell the operator: "kept your previous canonical trimming (40 KB) explicitly; remove the key to turn it off." Then compare the `workspace` object of the payload's `workspace.json.tmpl` with the installed `workspace.json`, key by key. For each key the template ships that the workspace lacks, show its template default and ask before adding. Never remove an existing key just because the template no longer ships it — the one exception is the legacy `localFiles`/`templateModifications` keys, which the registry migration above removes with the operator's yes. `canonicalBudgetBytes` is opt-in since v0.19 — leave an existing value alone and mention it can be removed to turn the budget off.
 - **CLAUDE.md:** If `{payload}/CLAUDE.md.tmpl` exists, merge — never regenerate from scratch:
   ```bash
-  node {payload}/.claude/scripts/classify-update.mjs --root . --payload {payload} --merge-claude-md
+  node {payload}/.claude/skills/ulysses/scripts/classify-update.mjs --root . --payload {payload} --merge-claude-md
   ```
   The command prints JSON `{ claudeMd, droppedIncludes, droppedLines, missingIncludes }`. `claudeMd` is the merged CLAUDE.md: template-owned lines take the template's new versions (skill-list entries match by their `/name`), while lines the template doesn't have — the workspace's own skill entries, custom bullets, whole sections — are kept in place. That includes a template bullet the payload no longer ships but that is still true: it becomes the workspace's line to keep. Two lists name what the template has retired — retired meaning no longer true, not merely no longer shipped — and the workspace still carries: `droppedIncludes` for `@{file}` includes, today `@workspace.json`, whose config summary the SessionStart hook now injects instead (gh:196), and `droppedLines` for prose. Prose is retired word for word — today the Quick Reference bullet that placed all work in session worktrees — or by the shape that makes the line the template's: today the session lifecycle's own lines — the two skill-list entries it shipped, the bullet describing a session's folder, and the compaction line that named its tracker — wherever the workspace still carries them. The classifier holds the lists, and its output names every line it dropped. A reworded description does not rescue those, and a line of the workspace's own is never taken. Both kinds are already dropped from the merged result, so name each drop when you show the diff and let the operator's yes (or refusal) on the merged file decide it. `missingIncludes` lists the `@{file}` include lines the merged file carries whose targets don't exist here (machine-local `local-only-*` targets are exempt — expected absent, never reported). Two more things to expect in the diff: an edit made directly to a template-owned skill line is replaced by the template's new wording, and a copy of a word-for-word retirement that the workspace reworded survives alongside the new template line (it may appear twice) — a reworded line is no longer the template's to retire that way. The merge keeps the current file's line endings. Show the user the diff against the current CLAUDE.md before writing the merged result, and act on each `missingIncludes` entry — ask "The merged CLAUDE.md includes `{file}`, which doesn't exist here. Create the stub, or leave the include out?" — never write a dangling include silently. (The two JSON configs are the `config` list's, not this block's.)
 - **.gitignore:** Merge new entries from the payload's `_gitignore` into the existing `.gitignore` — do not remove user-added lines. An ignore pattern does not untrack already-committed files: if the workspace still tracks the per-machine catalogs the template now ignores (`git ls-files -- 'workspace-context/team-member/*/index.md'`), untrack them (`git rm -r --cached 'workspace-context/team-member/*/index.md'`), or every machine's regenerations keep dirtying pulls.
@@ -152,7 +152,7 @@ Read `templateVersion` from `.workspace-update/.manifest.json` and update `templ
 Then write the template baseline so the NEXT update classifies three ways instead of asking per file:
 
 ```bash
-node {payload}/.claude/scripts/classify-update.mjs --root . --payload {payload} --write-baseline
+node {payload}/.claude/skills/ulysses/scripts/classify-update.mjs --root . --payload {payload} --write-baseline
 ```
 
 Run it after every Step 3 decision has been made (it runs from the payload because the workspace's own copy may predate this update). In the worktree flow this writes the baseline inside the worktree (`--root .`), so it is committed through the PR and reaches every clone — and it reads the same baseline the classification used (the worktree has none of its own yet, so the payload's reconstructed file supplies the old entries a declined update keeps). It records the hash of every verbatim payload file — what the template now ships — with one deliberate exception: a file whose update was declined (the workspace still holds the old baseline content while the payload ships something new) keeps the OLD entry, so the change is offered again as `updated` next time instead of being filed away. Everything else records the payload hash: a file the user kept in their own version reads as `localOnly` (informational) until the template changes it again, and a file nobody touched never reads as a local edit. The command refuses to write an empty baseline — if it errors, the payload path is wrong; do not force it.
@@ -162,7 +162,7 @@ Run it after every Step 3 decision has been made (it runs from the payload becau
 Two migrators run on **every** update — both idempotent, safe on already-migrated workspaces. Run each and surface its action in the upgrade summary.
 
 ```bash
-node {payload}/.claude/scripts/migrate-claude-md-freshness-include.mjs --root .
+node {payload}/.claude/skills/ulysses/scripts/migrate-claude-md-freshness-include.mjs --root .
 ```
 
 Output is JSON: `{"action":"appended"|"unchanged"|"skipped"}`.
@@ -172,7 +172,7 @@ Output is JSON: `{"action":"appended"|"unchanged"|"skipped"}`.
 - `skipped` — no `CLAUDE.md` exists at the workspace root (rare; surface to the user).
 
 ```bash
-node {payload}/.claude/scripts/migrate-canonical-priority.mjs --root .
+node {payload}/.claude/skills/ulysses/scripts/migrate-canonical-priority.mjs --root .
 ```
 
 Output is JSON: `{"status":"applied"|"noop","files":[...]}`. Back-fills `priority: critical` on every `workspace-context/shared/locked/*.md` that lacks the field, preserving today's full-load behavior until the user explicitly demotes a file. Skips `local-only-*` files — they are machine-local, never canonical.
@@ -191,8 +191,8 @@ Always run migrators with `--root .`. They resolve the workspace root from `--ro
 First regenerate the context catalogs — an update that adds or renames files under `.claude/` or `workspace-context/` leaves `index.md`/`canonical.md` stale until they are rebuilt:
 
 ```bash
-node .claude/scripts/build-workspace-context.mjs --write --root .
-node .claude/scripts/build-workspace-context.mjs --check --root .
+node .claude/skills/ulysses/scripts/build-workspace-context.mjs --write --root .
+node .claude/skills/ulysses/scripts/build-workspace-context.mjs --check --root .
 ```
 
 `--check` must exit clean. If it reports drift, re-run `--write` and check again before continuing.
@@ -200,7 +200,7 @@ node .claude/scripts/build-workspace-context.mjs --check --root .
 Then run the scripted audit — once, covering everything (gh:180). Build the changed list — every file this update added or changed: the applied `new`, `updated`, and `differs` files, any restored `deletedLocally` files, plus the merged ones (`CLAUDE.md`, `workspace.json`, `.gitignore`, `.claude/settings.json`, `.mcp.json` as touched) — one path per line into a temp file such as `workspace-scratchpad/update-changed.txt`, then:
 
 ```bash
-node {payload}/.claude/scripts/maintenance-audit.mjs --root . --changed workspace-scratchpad/update-changed.txt
+node {payload}/.claude/skills/ulysses/scripts/maintenance-audit.mjs --root . --changed workspace-scratchpad/update-changed.txt
 ```
 
 Run it from the payload for the same reason as the classifier in Step 2: the workspace's own copy may predate this update. It reuses the sections of `/maintenance` audit that a script can decide (cross-references, frontmatter, structure, git state, catalog integrity, budgets, freshness) and marks findings on changed files `(from this update)`.
@@ -235,11 +235,11 @@ Where the commit lands was decided in Step 1 — the launcher's default branch i
   2. `git -C {launcher} pull --ff-only`
   3. Rebuild the catalogs — the pull can delete the gitignored per-user `workspace-context/team-member/{user}/index.md` (tracked before this update, untracked by it) that `CLAUDE.local.md` imports:
      ```bash
-     node {launcher}/.claude/scripts/build-workspace-context.mjs --write --root {launcher}
+     node {launcher}/.claude/skills/ulysses/scripts/build-workspace-context.mjs --write --root {launcher}
      ```
   4. Remove the update worktree and its local branch:
      ```bash
-     node {launcher}/.claude/scripts/task-worktree.mjs --root {launcher} --remove --repo . --branch 'chore/template-update-{version}' --delete-branch
+     node {launcher}/.claude/skills/ulysses/scripts/task-worktree.mjs --root {launcher} --remove --repo . --branch 'chore/template-update-{version}' --delete-branch
      ```
   5. Delete the payload (Step 6).
 

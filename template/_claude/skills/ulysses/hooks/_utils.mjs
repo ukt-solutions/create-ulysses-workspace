@@ -9,9 +9,9 @@ const names = (value) => typeof value === 'string' && value.trim() !== '';
  * CLAUDE_PROJECT_DIR, else the current working directory.
  *
  * A hook's own location says nothing about where the workspace is — the hooks
- * ship inside the Ulysses plugin at .claude/skills/ulysses/hooks/, and older
- * workspaces also register them straight from .claude/hooks/ — so the root is
- * never derived from it. A chat at the workspace root names the workspace; a
+ * ship inside the Ulysses plugin at .claude/skills/ulysses/hooks/, and a
+ * pre-plugin workspace registers them from a hooks folder of its own under
+ * .claude/ — so the root is never derived from it. A chat at the workspace root names the workspace; a
  * chat opened in a task worktree names the worktree.
  */
 export function getWorkspaceRoot() {

@@ -19,7 +19,7 @@ Read-only integrity checks. Reports problems but never modifies files.
 The mechanical checks are scripted (gh:180) — run the audit and present its report:
 
 ```bash
-node .claude/scripts/maintenance-audit.mjs --root .
+node "${CLAUDE_PLUGIN_ROOT}/scripts/maintenance-audit.mjs" --root .
 ```
 
 The report prints one block per section — ✓ ok lines, ✗ issues, ⚠ warnings, ℹ infos — then a result summary. Severity drives the exit code: any issue-severity finding → exit `1`, otherwise `0` (a non-zero exit is the report above it, not a crash). `--offline` skips the two network reads, section 7's registry check and section 8's forge login lookup; `--json` emits `{issues, summary}` instead of the human report when another step needs the machine-readable numbers.
@@ -62,13 +62,13 @@ The remaining worktree-level checks are not carried by the script; perform them 
 - Worktrees whose branch has already been merged? (cleanup candidates)
 - Orphan worktree records in project repos — run `git -C repos/{repo} worktree list` for each repo and flag any `prunable` markers. These are usually left behind when a worktree folder is removed by hand instead of with `git worktree remove`. Suggest `git worktree prune` on the affected repo.
 - Task-model state (gh:146), three checks (command values go in single quotes, and a `'` inside a value is written `'\''`):
-  - **Unrecorded task worktrees** — list `repos/*/.claude/worktrees/*` and `.claude/worktrees/*`, read each candidate's branch (`git -C '{path}' rev-parse --abbrev-ref HEAD`), and keep only those on a task-prefixed branch (`feature/`, `bugfix/`, `chore/`) — Claude Code's own worktrees carry other branch names, so the prefix filter skips them without guessing a name convention. Cross-reference the chat records (`node .claude/scripts/chat-record.mjs --root . --list`): a task-prefixed worktree no record entry claims is *unrecorded* — it may be a legitimate no-tracker task (those are never recorded), so present it and ask before suggesting `node .claude/scripts/task-worktree.mjs --root . --remove --repo '{repo}' --branch '{branch}'`.
-  - **Stale record entries** — a record task entry whose worktree is gone (neither `repos/{repo}/.claude/worktrees/{slug}/` nor, for `repo: "."`, `.claude/worktrees/{slug}/` exists). Suggest `node .claude/scripts/chat-record.mjs --root . --remove-task --chat '{chat}' --work-item '{workItem}' --branch '{branch}' --repo '{repo}'` (omit `--repo` when the entry has none). Always pass `--branch`: without it the removal takes every branch of the item/repo (gh:206), a sibling branch with a live worktree included.
+  - **Unrecorded task worktrees** — list `repos/*/.claude/worktrees/*` and `.claude/worktrees/*`, read each candidate's branch (`git -C '{path}' rev-parse --abbrev-ref HEAD`), and keep only those on a task-prefixed branch (`feature/`, `bugfix/`, `chore/`) — Claude Code's own worktrees carry other branch names, so the prefix filter skips them without guessing a name convention. Cross-reference the chat records (`node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --root . --list`): a task-prefixed worktree no record entry claims is *unrecorded* — it may be a legitimate no-tracker task (those are never recorded), so present it and ask before suggesting `node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --root . --remove --repo '{repo}' --branch '{branch}'`.
+  - **Stale record entries** — a record task entry whose worktree is gone (neither `repos/{repo}/.claude/worktrees/{slug}/` nor, for `repo: "."`, `.claude/worktrees/{slug}/` exists). Suggest `node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --root . --remove-task --chat '{chat}' --work-item '{workItem}' --branch '{branch}' --repo '{repo}'` (omit `--repo` when the entry has none). Always pass `--branch`: without it the removal takes every branch of the item/repo (gh:206), a sibling branch with a live worktree included.
   - **Merged but never completed** — a recorded task branch that already merged. Judge merged-ness by the forge's merged PRs for that repo, matching on head branch — never `git branch --merged`, which a squash merge (never an ancestor) silently misses. `/complete-work` never ran. Suggest running `/complete-work` for that branch (detection from the chat record finds it).
 
 ### 5. Workspace-context auto-file integrity
 The script regenerates `workspace-context/index.md`, `canonical.md`, and each `workspace-context/team-member/{user}/index.md` in memory and compares fingerprints — the same semantics as `build-workspace-context.mjs --check`:
-- Missing or stale artifact → issue; regenerate with `node .claude/scripts/build-workspace-context.mjs --write --root .`
+- Missing or stale artifact → issue; regenerate with `node "${CLAUDE_PLUGIN_ROOT}/scripts/build-workspace-context.mjs" --write --root .`
 - A missing gitignored per-user index → info (regenerated per machine, the normal fresh-checkout state)
 - Canonical body over budget after trim and stub → warning, deferred to cleanup triage
 - Trimmed or stubbed but within budget → info
@@ -110,9 +110,8 @@ Active recommendations. Flags problems and suggests fixes, but asks before actin
 
 Scan the following file sets for a YAML frontmatter `updated:` field:
 - `.claude/rules/*.md` (active rules only — `.md.skip` files are included too, since the rule content can still drift)
-- `.claude/skills/*/SKILL.md`
-- `.claude/agents/*.md`
-- `.claude/hooks/*.mjs`
+- `.claude/skills/*/SKILL.md` (the workspace's own skills)
+- `.claude/skills/ulysses/skills/*/SKILL.md`, `.claude/skills/ulysses/agents/*.md` and `.claude/skills/ulysses/hooks/*.mjs` (the Ulysses plugin's)
 
 For each file that has an `updated:` field, compute the age in days from today. If the age exceeds 180 days, flag the file as a stale component candidate. Print the file name, the `updated:` date, and the age in days so the contributor knows how far the file has drifted.
 
@@ -193,13 +192,13 @@ Read `workspace.json`. If `workspace.tracker?.type === 'github-issues'` and `wor
   to workspace.json to make the choice explicit. See .claude/rules/forge-operations.md.
 ```
 
-This is migration guidance for workspaces created before the `forge` field landed — the field is back-compat with a sensible default, so the unset case is not a bug, just an opportunity to make the implicit explicit. If `workspace.forge.type` is set to a value with no adapter at `.claude/scripts/forges/{type}.mjs`, that IS an error and goes in the Issues section.
+This is migration guidance for workspaces created before the `forge` field landed — the field is back-compat with a sensible default, so the unset case is not a bug, just an opportunity to make the implicit explicit. If `workspace.forge.type` is set to a value with no adapter at `.claude/skills/ulysses/scripts/forges/{type}.mjs`, that IS an error and goes in the Issues section.
 
 ### 14. Team roster
 
 Act on section 8's findings, one at a time, asking first.
 
-- **Alias folder.** Run `node .claude/scripts/team-roster.mjs --merge-alias '{alias}' --root .` (a dry run) and show the plan. It lists the files to move into the owner's folder, the generated `index.md` to drop, and any `references` to the old folder elsewhere in the tree. A `conflicts` entry blocks the merge, and `--apply` refuses while any remain. Usually the same path exists in both folders, or two names differ only in case (one file on macOS and Windows): ask which copy to keep. An entry with no `to` is a tracked file deleted from disk: restore it or `git rm` it. Once none remain, and on yes, re-run with `--apply`. Tracked files move with `git mv` so their history follows them, local-only drafts are renamed, symlinks move as links, and `author: {alias}` frontmatter becomes the owner. If it stops part-way, it says how many files moved; fix the cause and run `--apply` again, which picks up where it stopped. Update the listed `references` by hand, then commit the move on a `chore/` branch and open a PR, like any other change. The owner's teammates get the move when they pull. A teammate whose machine is still set to the alias sees a session-start warning with the `--set-user` command that repoints it.
+- **Alias folder.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/team-roster.mjs" --merge-alias '{alias}' --root .` (a dry run) and show the plan. It lists the files to move into the owner's folder, the generated `index.md` to drop, and any `references` to the old folder elsewhere in the tree. A `conflicts` entry blocks the merge, and `--apply` refuses while any remain. Usually the same path exists in both folders, or two names differ only in case (one file on macOS and Windows): ask which copy to keep. An entry with no `to` is a tracked file deleted from disk: restore it or `git rm` it. Once none remain, and on yes, re-run with `--apply`. Tracked files move with `git mv` so their history follows them, local-only drafts are renamed, symlinks move as links, and `author: {alias}` frontmatter becomes the owner. If it stops part-way, it says how many files moved; fix the cause and run `--apply` again, which picks up where it stopped. Update the listed `references` by hand, then commit the move on a `chore/` branch and open a PR, like any other change. The owner's teammates get the move when they pull. A teammate whose machine is still set to the alias sees a session-start warning with the `--set-user` command that repoints it.
 - **Orphan folder.** Ask whose it is. Either add it as a member (`team-roster.mjs --add {folder} --root .`), or add it to the owner's `aliases` and treat it as an alias folder.
 - **This machine.** For a `workspace.user` that is an alias, offer `team-roster.mjs --set-user {owner} --root .`. It writes `.claude/settings.local.json`, repoints `CLAUDE.local.md` and regenerates the indexes; restart Claude Code afterwards so the new context loads. For an unknown git email, ask which it is: a mistake (offer `git config user.email '{recorded}'` in the repos it affects, and check the unpushed commits for the wrong author) or a new address (offer the `--add` command). For an email or login to record, offer the `--add` command from the finding. That edits `workspace.json`, so it goes in a commit.
 - **No roster yet.** On a workspace with more than one `team-member/` folder, suggest starting one: `team-roster.mjs --add {name} --name "{display name}" --detect --root .` for yourself, and an entry per teammate (`--forge` and `--email` where known, `--alias` for any folder that is really theirs). Never guess who owns a folder from git history. Whoever created a folder's files is not necessarily its owner: a teammate may have extracted someone else's context. Ask.
@@ -245,10 +244,10 @@ OK (6):
 
 ## Flow
 
-1. Run `node .claude/scripts/maintenance-audit.mjs --root .` and present its report — it carries audit sections 1–8. Add `--offline` when there is no network (it skips section 7 and section 8's forge login lookup), or `--json` when step 15's health metrics or cleanup step 10's agent-worktree pass want the machine-readable `summary.canonical` / `summary.alwaysLoaded` / `summary.agentWorktrees` numbers.
+1. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/maintenance-audit.mjs" --root .` and present its report — it carries audit sections 1–8. Add `--offline` when there is no network (it skips section 7 and section 8's forge login lookup), or `--json` when step 15's health metrics or cleanup step 10's agent-worktree pass want the machine-readable `summary.canonical` / `summary.alwaysLoaded` / `summary.agentWorktrees` numbers.
 2. Perform the residual checks the script does not carry — the worktree-level git checks from audit section 4 (orphaned worktrees, unpushed branches, merged worktrees, prunable worktree records, the task-model checks against `chat-record.mjs --list`).
 3. Read session-log.jsonl if it exists (feeds step 15's session log stats)
-4. If cleanup mode: run `node .claude/scripts/build-workspace-context.mjs --check --root .` — exit `0` = clean (and within budget when one is set), `1` = artifact missing or stale → regenerate with `--write`, `2` = artifacts current but canonical body over budget (only possible with a budget set). The `canonical` block in the JSON drives the triage decision; `"budget": null` means the canonical budget is off. Then compare context files pairwise for overlap and scan for stale cross-references; if the post-regen `--check` reports `over-budget`, enter the canonical-budget triage flow described in cleanup step 12.
+4. If cleanup mode: run `node "${CLAUDE_PLUGIN_ROOT}/scripts/build-workspace-context.mjs" --check --root .` — exit `0` = clean (and within budget when one is set), `1` = artifact missing or stale → regenerate with `--write`, `2` = artifacts current but canonical body over budget (only possible with a budget set). The `canonical` block in the JSON drives the triage decision; `"budget": null` means the canonical budget is off. Then compare context files pairwise for overlap and scan for stale cross-references; if the post-regen `--check` reports `over-budget`, enter the canonical-budget triage flow described in cleanup step 12.
 5. Compile and present findings grouped by severity (Output Format above): the script's findings plus the residual checks, with cleanup suggestions from steps 3–4 folded in.
 
 ## Notes

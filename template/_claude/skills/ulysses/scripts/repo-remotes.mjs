@@ -25,8 +25,8 @@
 // refspec and a managed remote has none.
 //
 // Usage:
-//   node .claude/scripts/repo-remotes.mjs --root <dir> [--json]
-//   node .claude/scripts/repo-remotes.mjs --root <dir> --remove-all [--json]
+//   node .claude/skills/ulysses/scripts/repo-remotes.mjs --root <dir> [--json]
+//   node .claude/skills/ulysses/scripts/repo-remotes.mjs --root <dir> --remove-all [--json]
 //
 // A run keeps the remotes in step with the clones. For every clone under
 // <root>/repos/ it:

@@ -167,12 +167,12 @@ Phase frontmatter sets the model per agent via the `model:` field, which maps to
 ```yaml
 team:
   agents:
-    - subagent_type: researcher
+    - subagent_type: ulysses:researcher
       model: sonnet           # default for parallel-research; rarely overridden
       brief: |
         ...
   synthesizer:
-    subagent_type: researcher
+    subagent_type: ulysses:researcher
     model: sonnet
     brief: |
       ...
@@ -181,7 +181,7 @@ team:
 For artifact-only or tagging work where Haiku is enough, declare it explicitly:
 
 ```yaml
-- subagent_type: researcher
+- subagent_type: ulysses:researcher
   model: haiku
   brief: |
     Scan {paths} for files matching {pattern} and return a tagged list.
@@ -308,7 +308,7 @@ phases:
       strategy: direct                   # artifact-only phase; commits straight to the task branch
     team:
       agents:
-        - subagent_type: researcher
+        - subagent_type: ulysses:researcher
           model: sonnet
           brief: |
             Research the token-bucket rate-limiting algorithm. Cover the
@@ -318,7 +318,7 @@ phases:
 
             Output: a markdown report under 1,200 words. Return the content
             in your response.
-        - subagent_type: researcher
+        - subagent_type: ulysses:researcher
           model: sonnet
           brief: |
             Research the sliding-window rate-limiting algorithm. Cover both
@@ -328,7 +328,7 @@ phases:
 
             Output: a markdown report under 1,200 words. Return the content
             in your response.
-        - subagent_type: researcher
+        - subagent_type: ulysses:researcher
           model: sonnet
           brief: |
             Research the leaky-bucket rate-limiting algorithm. Cover the
@@ -339,7 +339,7 @@ phases:
             Output: a markdown report under 1,200 words. Return the content
             in your response.
       synthesizer:
-        subagent_type: researcher
+        subagent_type: ulysses:researcher
         model: sonnet
         brief: |
           Synthesize the three algorithm reports into a single
@@ -373,7 +373,7 @@ phases:
     integration:
       strategy: direct
     agent:
-      subagent_type: researcher
+      subagent_type: ulysses:researcher
       model: sonnet
     brief: |
       Compare the rate-limiting strategy recommendation against the

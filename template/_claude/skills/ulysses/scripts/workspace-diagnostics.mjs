@@ -320,14 +320,8 @@ export function aggregateTranscripts({ projectsDir, sinceDate = null }) {
 
 // ---------- available skills (for zero-invocation call-out) ----------
 
-/**
- * List skill directory names under <root>/.claude/skills. Each subdirectory
- * is one skill (holding a SKILL.md). Reading this directory is safe to
- * report on — it's the framework's own skill catalog, not user content.
- */
-export function listAvailableSkills(root) {
-  const dir = join(root, '.claude', 'skills');
-  if (!existsSync(dir)) return [];
+// The subdirectories of `dir`, sorted; none when it is absent or unreadable.
+function subdirectories(dir) {
   let entries;
   try {
     entries = readdirSync(dir);
@@ -343,6 +337,30 @@ export function listAvailableSkills(root) {
       }
     })
     .sort();
+}
+
+/**
+ * List the skill names a workspace can call, sorted and named once each.
+ *
+ * They come from two places under <root>/.claude/skills. A workspace's own
+ * skill is a subdirectory there. And a subdirectory holding
+ * .claude-plugin/plugin.json is a skills-dir plugin — the Ulysses machinery
+ * arrives as one — which is no skill itself and keeps the skills it ships in
+ * its own skills/. Reading these directories is safe to report on: they are
+ * the framework's skill catalog, not user content.
+ */
+export function listAvailableSkills(root) {
+  const dir = join(root, '.claude', 'skills');
+  const names = new Set();
+  for (const name of subdirectories(dir)) {
+    const full = join(dir, name);
+    if (existsSync(join(full, '.claude-plugin', 'plugin.json'))) {
+      for (const skill of subdirectories(join(full, 'skills'))) names.add(skill);
+    } else {
+      names.add(name);
+    }
+  }
+  return [...names].sort();
 }
 
 // ---------- session log ----------

@@ -423,6 +423,38 @@ console.log('# readTemplateVersion / listAvailableSkills');
   cleanup(root);
 }
 
+{
+  // The skills a workspace can call come from two places: its own skills
+  // directory, and the Ulysses plugin — a folder under the same directory
+  // that holds .claude-plugin/plugin.json and keeps its skills in its own
+  // skills/. The plugin folder is not a skill and is never listed; its
+  // skills are, with the workspace's, sorted and named once each.
+  const root = tmpRoot('wd-skills-plugin-');
+  mkdirSync(join(root, '.claude', 'skills', 'ulysses', '.claude-plugin'), { recursive: true });
+  writeFileSync(join(root, '.claude', 'skills', 'ulysses', '.claude-plugin', 'plugin.json'), '{"name":"ulysses"}');
+  for (const name of ['start-work', 'handoff', 'release']) {
+    mkdirSync(join(root, '.claude', 'skills', 'ulysses', 'skills', name), { recursive: true });
+  }
+  mkdirSync(join(root, '.claude', 'skills', 'ulysses', 'agents'), { recursive: true });
+  assertEq(listAvailableSkills(root), ['handoff', 'release', 'start-work'], "the plugin's skills are listed, and the plugin folder itself is not");
+  cleanup(root);
+}
+
+{
+  // A workspace's own skill beside the plugin, one of them sharing a name
+  // with a plugin skill: both sources count, and a name is listed once.
+  const root = tmpRoot('wd-skills-both-');
+  mkdirSync(join(root, '.claude', 'skills', 'ulysses', '.claude-plugin'), { recursive: true });
+  writeFileSync(join(root, '.claude', 'skills', 'ulysses', '.claude-plugin', 'plugin.json'), '{"name":"ulysses"}');
+  mkdirSync(join(root, '.claude', 'skills', 'ulysses', 'skills', 'workspace-update'), { recursive: true });
+  mkdirSync(join(root, '.claude', 'skills', 'ulysses', 'skills', 'promote'), { recursive: true });
+  for (const name of ['workspace-update', 'deploy-scripts']) {
+    mkdirSync(join(root, '.claude', 'skills', name), { recursive: true });
+  }
+  assertEq(listAvailableSkills(root), ['deploy-scripts', 'promote', 'workspace-update'], "the plugin's skills and the workspace's own, each name once, sorted");
+  cleanup(root);
+}
+
 // ============================================================
 console.log('# loadFootprint gracefully reports unavailable when the module is missing');
 

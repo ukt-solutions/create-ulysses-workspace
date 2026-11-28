@@ -38,12 +38,12 @@ A braindump is tracked only when it is written into a worktree of the workspace 
 
 One worktree counts as **the worktree**: the task's workspace-repo worktree — `{launcher-root}/.claude/worktrees/{slug}/`, where `{slug}` is the task's branch with `/` replaced by `-`. It is this chat's when the chat's record holds that task with `repo: "."`.
 
-`{launcher-root}` is the workspace root: the absolute path on the `Workspace root:` line the SessionStart hook injects when the chat runs there. A chat running inside that worktree is already in it; there the same line names the worktree. A chat at the workspace root has a worktree only through its own task: `node .claude/scripts/task-worktree.mjs --root . --detect --chat '{chat}'` lists the chat's tasks with their `branch` and `repo`, and an entry with `repo: "."` names one — ask which when several do. `{chat}` is the name on the `Chat record:` line the hook injects. With no worktree, the capture stays local-only.
+`{launcher-root}` is the workspace root: the absolute path on the `Workspace root:` line the SessionStart hook injects when the chat runs there. A chat running inside that worktree is already in it; there the same line names the worktree. A chat at the workspace root has a worktree only through its own task: `node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --root . --detect --chat '{chat}'` lists the chat's tasks with their `branch` and `repo`, and an entry with `repo: "."` names one — ask which when several do. `{chat}` is the name on the `Chat record:` line the hook injects. With no worktree, the capture stays local-only.
 
 Use the centralized `capture-context.mjs` helper — it computes the path, applies the `braindump_` prefix, and writes the frontmatter so this skill doesn't have to. `--root` decides where the capture goes, so there are two forms. Without a worktree the capture is local-only at the root — the root form:
 
 ```bash
-node .claude/scripts/capture-context.mjs \
+node "${CLAUDE_PLUGIN_ROOT}/scripts/capture-context.mjs" \
   --root . \
   --type braindump \
   --topic '{kebab-case-name}' \
@@ -58,7 +58,7 @@ BODY
 With a worktree it is tracked, written into the worktree — the tracked form:
 
 ```bash
-node .claude/scripts/capture-context.mjs \
+node "${CLAUDE_PLUGIN_ROOT}/scripts/capture-context.mjs" \
   --root '{worktree}' \
   --type braindump \
   --topic '{kebab-case-name}' \

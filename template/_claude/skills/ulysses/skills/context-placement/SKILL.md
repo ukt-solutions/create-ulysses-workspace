@@ -69,8 +69,8 @@ does not need to be in context while you are editing documentation.
 ```yaml
 ---
 paths:
-  - ".claude/scripts/**/*.mjs"
-  - "repos/*/template/_claude/scripts/**/*.mjs"
+  - ".claude/skills/ulysses/scripts/migrate-*.mjs"
+  - "repos/*/template/_claude/skills/ulysses/scripts/**/*.mjs"
 ---
 ```
 
@@ -89,8 +89,8 @@ This step is not optional. Making the cost visible at the decision point is the 
 reason this skill exists.
 
 ```bash
-node .claude/scripts/context-footprint.mjs --root .
-node .claude/scripts/context-footprint.mjs --root . --add <bytes> --as <destination>
+node "${CLAUDE_PLUGIN_ROOT}/scripts/context-footprint.mjs" --root .
+node "${CLAUDE_PLUGIN_ROOT}/scripts/context-footprint.mjs" --root . --add <bytes> --as <destination>
 ```
 
 Valid `--as` values: `rule`, `rule-scoped`, `locked`, `shared`, `team-member`, `memory`,
@@ -181,8 +181,8 @@ One generator produces all three artifacts in a single pass:
   user's gitignored `CLAUDE.local.md`.
 
 ```bash
-node .claude/scripts/build-workspace-context.mjs --check --root .   # exits 1 if stale
-node .claude/scripts/build-workspace-context.mjs --write --root .   # regenerate
+node "${CLAUDE_PLUGIN_ROOT}/scripts/build-workspace-context.mjs" --check --root .   # exits 1 if stale
+node "${CLAUDE_PLUGIN_ROOT}/scripts/build-workspace-context.mjs" --write --root .   # regenerate
 ```
 
 Gitignored files (anything matching `local-only-*`) are excluded automatically, and

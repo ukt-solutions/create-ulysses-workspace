@@ -96,7 +96,7 @@
 //   --root <dir>   workspace root; defaults to the current working directory.
 //                  Never derived from this script's location — the upgrade
 //                  payload runs this file from
-//                  <workspace>/.workspace-update/.claude/scripts/.
+//                  <workspace>/.workspace-update/.claude/skills/ulysses/scripts/.
 //   --json         emit { issues: [{section,severity,file,message,
 //                  fromUpdate?}], summary } instead of the human report
 //   --offline      skip section 7 and section 8's forge login lookup (no
@@ -195,6 +195,47 @@ function shippedHookNames() {
     .filter((e) => e.isFile() && e.name.endsWith('.mjs') && !e.name.endsWith('.test.mjs') && !e.name.startsWith('_'))
     .map((e) => e.name.slice(0, -'.mjs'.length));
   return names.length === 0 ? null : new Set(names);
+}
+
+/**
+ * The skills a workspace can call, sorted by name and named once each:
+ * [{ name, dir }], with `dir` the skill's directory relative to the root.
+ *
+ * They sit in two places under .claude/skills/. A workspace's own skill is a
+ * subdirectory there. A subdirectory holding .claude-plugin/plugin.json is a
+ * skills-dir plugin — the Ulysses machinery arrives as one — which is no
+ * skill itself and keeps the skills it ships under its own skills/.
+ */
+function installedSkills(absRoot) {
+  const skillsDir = join(absRoot, '.claude', 'skills');
+  let entries;
+  try {
+    entries = readdirSync(skillsDir);
+  } catch {
+    return []; // no skills directory: nothing is installed
+  }
+  const isDir = (path) => {
+    try { return statSync(path).isDirectory(); } catch { return false; }
+  };
+  const found = new Map();
+  const record = (name, dir) => {
+    if (!found.has(name)) found.set(name, dir);
+  };
+  for (const name of entries.sort()) {
+    const full = join(skillsDir, name);
+    if (!isDir(full)) continue;
+    if (existsSync(join(full, '.claude-plugin', 'plugin.json'))) {
+      const shipped = join(full, 'skills');
+      let names = [];
+      try { names = readdirSync(shipped); } catch { /* a plugin that ships no skills */ }
+      for (const skill of names.sort()) {
+        if (isDir(join(shipped, skill))) record(skill, `.claude/skills/${name}/skills/${skill}`);
+      }
+    } else {
+      record(name, `.claude/skills/${name}`);
+    }
+  }
+  return [...found].map(([name, dir]) => ({ name, dir }));
 }
 
 /** Extract one `## heading` section, or null when the heading is absent. */
@@ -337,7 +378,11 @@ export async function runAudit({
   if (!existsSync(join(absRoot, wcDir))) {
     add('structure', 'warning', wcDir, `${wcDir}/ does not exist — team knowledge lives there`);
   }
-  for (const dir of ['rules', 'skills', 'scripts']) {
+  // The two directories every workspace has under .claude/. The scripts,
+  // hooks and agents are not among them: they ship inside the Ulysses
+  // plugin, under skills/, and a workspace with none of its own has no
+  // scripts directory to miss.
+  for (const dir of ['rules', 'skills']) {
     if (!existsSync(join(absRoot, '.claude', dir))) {
       add('structure', 'warning', `.claude/${dir}`, `.claude/${dir}/ does not exist — the workspace structure expects it`);
     }
@@ -484,12 +529,8 @@ export async function runAudit({
   const claudeMdPath = join(absRoot, 'CLAUDE.md');
   if (existsSync(claudeMdPath)) {
     const text = readFileSync(claudeMdPath, 'utf8');
-    const skillsDir = join(absRoot, '.claude', 'skills');
-    const installed = existsSync(skillsDir)
-      ? readdirSync(skillsDir).filter((n) => {
-        try { return statSync(join(skillsDir, n)).isDirectory(); } catch { return false; }
-      }).sort()
-      : [];
+    const skills = installedSkills(absRoot);
+    const installed = skills.map((skill) => skill.name);
 
     const skillsSection = extractHeadingSection(text, 'Skills');
     // Claude Code built-in commands can be mentioned alongside skills
@@ -514,13 +555,14 @@ export async function runAudit({
     for (const name of installed) {
       const isListed = skillsSection !== null ? listed.has(name) : text.includes(`/${name}`);
       if (!isListed) {
-        add('cross-reference', 'issue', `.claude/skills/${name}/SKILL.md`,
+        add('cross-reference', 'issue', `${skills.find((skill) => skill.name === name).dir}/SKILL.md`,
           `skill /${name} is installed but not listed in CLAUDE.md — sessions cannot discover it`);
       }
     }
     for (const name of listed) {
       if (!installed.includes(name)) {
-        add('cross-reference', 'issue', 'CLAUDE.md', `CLAUDE.md lists /${name} but .claude/skills/${name}/ does not exist`);
+        add('cross-reference', 'issue', 'CLAUDE.md',
+          `CLAUDE.md lists /${name} but no skill of that name is installed under .claude/skills/ or the Ulysses plugin's skills/`);
       }
     }
 
@@ -673,21 +715,30 @@ export async function runAudit({
       // payload is applied, and the merged PR delivers the same content back:
       // a modification that equals the staged payload's copy is the expected
       // bootstrap, not drift — info, and out of the dirty warning (gh:190).
+      // The skill is replaced where the workspace has it: inside the Ulysses
+      // plugin, or — on a workspace that has no plugin yet — as a project
+      // skill beside where the plugin will go. The payload's copy always sits
+      // inside its plugin tree, whichever place it was copied to.
       const porcelainPath = (line) => line.slice(line.indexOf(' ') + 1).split(' -> ')[0];
+      const IN_PLUGIN = '.claude/skills/ulysses/skills/workspace-update/';
+      const bootstrapLocations = [IN_PLUGIN, '.claude/skills/workspace-update/'];
+      const bootstrapLocationOf = (path) => bootstrapLocations.find((loc) => path.startsWith(loc));
       const launcherDirty = gitInfo.launcherPorcelain.filter((l) => !l.startsWith('??'));
       const bootstrap = launcherDirty.filter((l) => {
         const p = porcelainPath(l);
-        if (!p.startsWith('.claude/skills/workspace-update/')) return false;
+        const location = bootstrapLocationOf(p);
+        if (!location) return false;
         try {
           return hashBytes(readFileSync(join(gitInfo.launcherRoot, p)))
-            === hashBytes(readFileSync(join(gitInfo.launcherRoot, '.workspace-update', p)));
+            === hashBytes(readFileSync(join(gitInfo.launcherRoot, '.workspace-update', IN_PLUGIN + p.slice(location.length))));
         } catch {
           return false; // no staged payload copy to compare against
         }
       });
       if (bootstrap.length > 0) {
+        const replaced = [...new Set(bootstrap.map((l) => bootstrapLocationOf(porcelainPath(l)).replace(/\/$/, '')))];
         add('git', 'info', '.',
-          "launcher's .claude/skills/workspace-update/ replaced by --upgrade (matches the staged payload) — expected until the update merges");
+          `launcher's ${replaced.join(' and ')} replaced by --upgrade (matches the staged payload) — expected until the update merges`);
       }
       const drift = launcherDirty.filter((l) => !bootstrap.includes(l));
       if (drift.length > 0) {
@@ -1003,13 +1054,13 @@ export async function runAudit({
           add('auto-files', 'info', rel, `${a.label} is absent — gitignored, regenerated on demand`);
         } else {
           add('auto-files', 'issue', rel,
-            `${a.label} is missing — run node .claude/scripts/build-workspace-context.mjs --write`);
+            `${a.label} is missing — run node .claude/skills/ulysses/scripts/build-workspace-context.mjs --write`);
         }
         continue;
       }
       if (fingerprint(readFileSync(a.path, 'utf8')) !== fingerprint(a.content)) {
         add('auto-files', 'issue', rel,
-          `${a.label} is stale — run node .claude/scripts/build-workspace-context.mjs --write`);
+          `${a.label} is stale — run node .claude/skills/ulysses/scripts/build-workspace-context.mjs --write`);
       }
       if (a.label === 'canonical.md') canonicalSel = a.selection;
     }

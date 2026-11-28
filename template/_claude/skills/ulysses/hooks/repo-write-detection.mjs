@@ -184,8 +184,11 @@ async function main() {
       respond();
       process.exit(0);
     }
-    // Allow helper script invocations from the workspace root
-    if (/node\s+.*\.claude\/scripts\//.test(cmd)) {
+    // Allow helper script invocations from the workspace root: the Ulysses
+    // plugin's scripts — under .claude/skills/ulysses/scripts/, or the copy
+    // an update stages inside .workspace-update/ — and the scripts directory
+    // of a workspace that keeps its own.
+    if (/node\s+.*\.claude\/(?:skills\/ulysses\/)?scripts\//.test(cmd)) {
       respond();
       process.exit(0);
     }

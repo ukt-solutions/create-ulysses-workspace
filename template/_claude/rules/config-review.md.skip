@@ -4,7 +4,7 @@ Opt-in reminder to review `.claude` component files on a regular schedule. Activ
 
 ## When to review
 
-Review the files in `.claude/rules/`, `.claude/skills/*/SKILL.md`, `.claude/agents/*.md`, and `.claude/hooks/*.mjs` after each major model release and at least every 180 days. Claude Code evolves quickly — conventions that matched platform behavior six months ago may no longer be accurate, optimal, or even meaningful.
+Review the files in `.claude/rules/`, `.claude/skills/*/SKILL.md`, and the Ulysses plugin's `.claude/skills/ulysses/skills/*/SKILL.md`, `.claude/skills/ulysses/agents/*.md` and `.claude/skills/ulysses/hooks/*.mjs` after each major model release and at least every 180 days. Claude Code evolves quickly — conventions that matched platform behavior six months ago may no longer be accurate, optimal, or even meaningful.
 
 The 180-day threshold is not arbitrary: it corresponds to roughly two major Claude model generations. Conventions written for an older model generation can silently mis-steer the newer one without anyone noticing, because the file still runs without error.
 

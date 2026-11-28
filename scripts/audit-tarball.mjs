@@ -5,7 +5,8 @@
 // forbidden ones, exceeds a sane size, drifts from the README's claimed
 // counts, carries a non-minimal permissions allowlist, ships code that builds
 // a shell command line, or breaks the plugin the template installs as — its
-// manifest, the hooks it registers, and the settings shipped beside it.
+// manifest, the hooks it registers, the settings shipped beside it, and the
+// paths its skills and agents name.
 //
 // On any violation: prints `Audit failed:` to stderr followed by one line per
 // violation, then exits 1. On success: one line `Audit OK — N files, X.X kB.`
@@ -16,7 +17,7 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, extname, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanShellExecFiles } from './shell-exec-scan.mjs';
-import { checkPluginManifest, checkHooksExecForm, checkSettingsHasNoHooks } from './plugin-audit.mjs';
+import { checkPluginManifest, checkHooksExecForm, checkSettingsHasNoHooks, checkNoLegacyPaths } from './plugin-audit.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -491,6 +492,7 @@ function main() {
     ...checkSettingsSanity(),
     ...checkPluginManifest(),
     ...checkHooksExecForm(),
+    ...checkNoLegacyPaths(),
     ...checkSizeBound(result.size),
     ...checkReadmeCounts(),
     ...checkCLAUDEMdTmpl(),

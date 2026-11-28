@@ -9,10 +9,10 @@
 // the checks against the code this repo actually ships. The fixtures live only
 // in this test — scripts/ is not part of the published package.
 
-import { checkPluginManifest, checkHooksExecForm, checkSettingsHasNoHooks } from './plugin-audit.mjs';
+import { checkPluginManifest, checkHooksExecForm, checkSettingsHasNoHooks, checkNoLegacyPaths } from './plugin-audit.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -361,6 +361,188 @@ console.log('# checkSettingsHasNoHooks');
   }
 }
 
+console.log('# checkNoLegacyPaths');
+
+// The plugin's own markdown: one skill, a supporting file beside its SKILL.md,
+// one agent, and /workspace-update. Each clean file carries one anchor line,
+// which a case replaces with the sentence under test; the line the check
+// names is then read back off the result, so a case cannot pass by pointing
+// at the wrong line.
+const SKILL = join(PLUGIN, 'skills', 'aside', 'SKILL.md');
+const SKILL_SUPPORT = join(PLUGIN, 'skills', 'aside', 'reference.md');
+const AGENT = join(PLUGIN, 'agents', 'researcher.md');
+const UPDATE_SKILL = join(PLUGIN, 'skills', 'workspace-update', 'SKILL.md');
+const UPDATE_SUPPORT = join(PLUGIN, 'skills', 'workspace-update', 'reference.md');
+const ANCHOR = 'ANCHOR: the next section goes here';
+const PLUGIN_ROOT = '${CLAUDE_PLUGIN_ROOT}';
+
+const clean = {
+  [SKILL]: [
+    '---',
+    'name: aside',
+    '---',
+    '# Aside',
+    '',
+    '```bash',
+    `node "${PLUGIN_ROOT}/scripts/capture-context.mjs" --print-only`,
+    '```',
+    '',
+    '- `subagent_type`: use the `ulysses:aside-researcher` agent',
+    '- The adapter lives at `.claude/skills/ulysses/scripts/trackers/interface.mjs`',
+    '- Its hooks are registered by `.claude/skills/ulysses/hooks/hooks.json`',
+    '',
+    ANCHOR,
+    '',
+  ].join('\n'),
+  [SKILL_SUPPORT]: `The plugin root is \`.claude/skills/ulysses/\`; its scripts are under \`scripts/\`.\n\n${ANCHOR}\n`,
+  [AGENT]: `---\nname: researcher\n---\n\nFollow the conventions in .claude/rules/.\n\n${ANCHOR}\n`,
+  [UPDATE_SKILL]: [
+    '---',
+    'name: workspace-update',
+    '---',
+    '',
+    '```bash',
+    'node {payload}/.claude/skills/ulysses/scripts/classify-update.mjs --root .',
+    '```',
+    '',
+    ANCHOR,
+    '',
+  ].join('\n'),
+};
+
+// A root holding the clean markdown, with `over` applied on top of it.
+function makeMarkdownRoot(over = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'legacy-paths-')));
+  const files = { ...clean, ...over };
+  for (const [rel, content] of Object.entries(files)) {
+    if (content !== undefined) write(root, rel, content);
+  }
+  return root;
+}
+
+const inPlaceOf = (anchorFile, sentence) => clean[anchorFile].replace(ANCHOR, sentence);
+// The 1-based line a sentence sits on in a file's content.
+const lineOf = (content, sentence) => content.slice(0, content.indexOf(sentence)).split('\n').length;
+const shown = (rel) => rel.split(sep).join('/').replace(`${PLUGIN}/`, '');
+// One violation, of this kind, filed against this file at the sentence's line,
+// and matching what the case says it says.
+const at = (violations, kind, file, content, sentence, pattern = /./) => {
+  const v = violations[0];
+  return violations.length === 1 && v.kind === kind && v.details.includes(`${shown(file)}:${lineOf(content, sentence)}`) && pattern.test(v.details);
+};
+
+{
+  const root = makeMarkdownRoot();
+  check('markdown that names only plugin paths reports nothing', JSON.stringify(checkNoLegacyPaths(root)) === '[]',
+    JSON.stringify(checkNoLegacyPaths(root), null, 1));
+  rmSync(root, { recursive: true, force: true });
+}
+
+{
+  // Each place the machinery used to sit, wherever a skill says it: in
+  // prose, in SKILL.md or in a file beside it, in an agent.
+  for (const [file, label] of [[SKILL, 'a skill'], [SKILL_SUPPORT, 'a supporting file under a skill'], [AGENT, 'an agent']]) {
+    for (const legacy of ['.claude/scripts/task-pr.mjs', '.claude/hooks/session-start.mjs', '.claude/lib/freshness.mjs', '.claude/agents/reviewer.md']) {
+      const content = inPlaceOf(file, `Read ${legacy} before going on.`);
+      const root = makeMarkdownRoot({ [file]: content });
+      const violations = checkNoLegacyPaths(root);
+      check(`${label} naming ${legacy} is flagged, at its line`,
+        at(violations, 'legacy-path', file, content, legacy), JSON.stringify(violations, null, 1));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+}
+
+{
+  // A command is a command wherever it sits: the same legacy path inside a
+  // fenced block of /workspace-update is flagged like anywhere else.
+  const content = clean[UPDATE_SKILL].replace('{payload}/.claude/skills/ulysses/scripts/classify-update.mjs', '{payload}/.claude/scripts/classify-update.mjs');
+  const root = makeMarkdownRoot({ [UPDATE_SKILL]: content });
+  const violations = checkNoLegacyPaths(root);
+  check('a legacy path in a fenced command of /workspace-update is flagged',
+    at(violations, 'legacy-path', UPDATE_SKILL, content, '{payload}/.claude/scripts/classify-update.mjs'), JSON.stringify(violations, null, 1));
+  rmSync(root, { recursive: true, force: true });
+}
+
+{
+  // /workspace-update is the one skill whose prose may name the layout an
+  // update replaces — it is the procedure that retires those files.
+  const sentence = 'Detect old `.sh` hooks in `.claude/hooks/` and offer to replace them.';
+  const content = inPlaceOf(UPDATE_SKILL, sentence);
+  const allowed = makeMarkdownRoot({ [UPDATE_SKILL]: content });
+  check('prose in /workspace-update may describe the old layout', JSON.stringify(checkNoLegacyPaths(allowed)) === '[]',
+    JSON.stringify(checkNoLegacyPaths(allowed), null, 1));
+  rmSync(allowed, { recursive: true, force: true });
+
+  const elsewhereContent = inPlaceOf(SKILL, sentence);
+  const elsewhere = makeMarkdownRoot({ [SKILL]: elsewhereContent });
+  check('the same sentence in another skill is flagged', at(checkNoLegacyPaths(elsewhere), 'legacy-path', SKILL, elsewhereContent, sentence),
+    JSON.stringify(checkNoLegacyPaths(elsewhere), null, 1));
+  rmSync(elsewhere, { recursive: true, force: true });
+}
+
+{
+  // An agent that ships in the plugin is addressed through its namespace: a
+  // bare subagent_type names an agent that is no longer found there.
+  for (const line of [
+    'subagent_type: researcher',
+    '  subagent_type: reviewer',
+    '- subagent_type: implementer',
+    'subagent_type=aside-researcher',
+    '`subagent_type`: use the `aside-researcher` agent',
+    '"subagent_type": "reviewer"',
+  ]) {
+    const content = inPlaceOf(SKILL, line);
+    const root = makeMarkdownRoot({ [SKILL]: content });
+    const violations = checkNoLegacyPaths(root);
+    check(`a bare subagent_type ("${line}") is flagged, naming the namespaced form`,
+      at(violations, 'bare-subagent-type', SKILL, content, line, /ulysses:[a-z-]+/), JSON.stringify(violations, null, 1));
+    rmSync(root, { recursive: true, force: true });
+  }
+  for (const line of [
+    'subagent_type: ulysses:researcher',
+    'subagent_type: general-purpose',
+    'subagent_type: Explore',
+    '- subagent_type: <type>',
+  ]) {
+    const root = makeMarkdownRoot({ [SKILL]: inPlaceOf(SKILL, line) });
+    check(`a subagent_type of "${line}" is not a shipped agent named bare, and is left alone`,
+      JSON.stringify(checkNoLegacyPaths(root)) === '[]', JSON.stringify(checkNoLegacyPaths(root), null, 1));
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+{
+  // /workspace-update runs from the payload on a workspace that has no
+  // plugin yet, where nothing substitutes the plugin root: it names its
+  // scripts by path instead.
+  const sentence = 'Set root="${CLAUDE_PLUGIN_ROOT}" first.';
+  for (const file of [UPDATE_SKILL, UPDATE_SUPPORT]) {
+    const content = inPlaceOf(UPDATE_SKILL, sentence);
+    const root = makeMarkdownRoot({ [file]: content });
+    const violations = checkNoLegacyPaths(root);
+    check(`${PLUGIN_ROOT} in ${shown(file)} is flagged`, at(violations, 'plugin-root-substitution', file, content, sentence),
+      JSON.stringify(violations, null, 1));
+    rmSync(root, { recursive: true, force: true });
+  }
+  const other = makeMarkdownRoot({ [SKILL]: inPlaceOf(SKILL, sentence) });
+  check(`${PLUGIN_ROOT} in another skill is how plugin skills reach their scripts, and is left alone`,
+    JSON.stringify(checkNoLegacyPaths(other)) === '[]', JSON.stringify(checkNoLegacyPaths(other), null, 1));
+  rmSync(other, { recursive: true, force: true });
+}
+
+{
+  // Files outside skills/ and agents/ — the recipes, the hook registration,
+  // the rules beside the plugin — are not what this check reads.
+  const root = makeMarkdownRoot({
+    [join(PLUGIN, 'recipes', 'migrate-from-notion.md')]: 'Run node .claude/scripts/x.mjs\n',
+    [HOOKS]: '{ "SessionStart": "node .claude/hooks/x.mjs" }\n',
+  });
+  check('recipes and hooks.json are outside the check', JSON.stringify(checkNoLegacyPaths(root)) === '[]',
+    JSON.stringify(checkNoLegacyPaths(root), null, 1));
+  rmSync(root, { recursive: true, force: true });
+}
+
 console.log('# the plugin this repo ships');
 
 {
@@ -399,7 +581,7 @@ console.log('# the plugin this repo ships');
     JSON.stringify([...new Set(registered)].sort()) === JSON.stringify(shipped.sort()), `shipped ${shipped}; registered ${registered}`);
 
   // The three checks pass against the real tree.
-  for (const [name, fn] of [['checkPluginManifest', checkPluginManifest], ['checkHooksExecForm', checkHooksExecForm], ['checkSettingsHasNoHooks', checkSettingsHasNoHooks]]) {
+  for (const [name, fn] of [['checkPluginManifest', checkPluginManifest], ['checkHooksExecForm', checkHooksExecForm], ['checkSettingsHasNoHooks', checkSettingsHasNoHooks], ['checkNoLegacyPaths', checkNoLegacyPaths]]) {
     const violations = fn(REPO_ROOT);
     check(`${name} passes on this repository`, violations.length === 0, JSON.stringify(violations, null, 1));
   }

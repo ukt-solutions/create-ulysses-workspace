@@ -2,7 +2,7 @@
 
 When a workspace has a tracker configured, **all work items — bugs, features, chores — live
 in that tracker.** There is no local file mirroring its state. Skills reach it through
-`createTracker()` from `.claude/scripts/trackers/interface.mjs`; that module is the source of
+`createTracker()` from `.claude/skills/ulysses/scripts/trackers/interface.mjs`; that module is the source of
 truth for the available methods, and the callers that use it — the `start-work` and
 `setup-tracker` skills, and `task-pr.mjs` when `complete-work` closes the issue — each carry
 the exact calls they make.
@@ -16,7 +16,7 @@ humans and Claude read the same list in the same place.
 ## Configuration
 
 `workspace.json` → `workspace.tracker`: `{ "type": "github-issues", "repo": "owner/name" }`.
-`type` names the adapter at `.claude/scripts/trackers/{type}.mjs`; the template ships
+`type` names the adapter at `.claude/skills/ulysses/scripts/trackers/{type}.mjs`; the template ships
 `github-issues` and `gitlab-issues`. `repo` is adapter-specific — for GitHub, the slug where
 issues live, or `"auto"` to resolve from the git remote. Epics are configured with `epics`
 (label mode by default, `"native"` for GitLab Premium group epics) and `epicLabelPrefix`

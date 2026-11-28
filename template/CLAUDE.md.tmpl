@@ -5,6 +5,7 @@ This is a claude-workspace. All conventions are defined in .claude/rules/.
 ## Quick Reference
 - This root is the launcher — all work happens in task worktrees at `repos/{repo}/.claude/worktrees/{slug}/` (`.claude/worktrees/{slug}/` for the workspace repo)
 - `/start-work` to start a task
+- Ulysses commands come from the plugin at `.claude/skills/ulysses/`. If `/start-work` is unknown, see `claude plugin list`: folder trust, Claude Code ≥ 2.1.331, org policy. Not on ACP hosts (Zed).
 - From root: only `local-only-*` and `workspace-scratchpad/` are writable
 - Team knowledge lives in `workspace-context/`
 - Run `/rename` to label this chat before `/clear` — keeps the chat findable in your CLI history after the context is wiped

@@ -10,7 +10,7 @@
 
 ## Worktrees
 
-Work happens in worktrees, never in the source clones. A task is one issue, one branch and one worktree per repo it touches, created and removed with `.claude/scripts/task-worktree.mjs`; the chat stays at the workspace root.
+Work happens in worktrees, never in the source clones. A task is one issue, one branch and one worktree per repo it touches, created and removed with `.claude/skills/ulysses/scripts/task-worktree.mjs`; the chat stays at the workspace root.
 
 - Project repos: `repos/{repo}/.claude/worktrees/{slug}/`, where `{slug}` is the branch with `/` replaced by `-`
 - The workspace repo itself, addressed as `.`: `.claude/worktrees/{slug}/` — Claude Code's native worktree location

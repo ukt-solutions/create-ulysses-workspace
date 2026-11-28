@@ -36,14 +36,14 @@ A handoff is tracked only when it is written into a worktree of the workspace re
 
 One worktree counts as **the worktree**: the task's workspace-repo worktree — `{launcher-root}/.claude/worktrees/{slug}/`, where `{slug}` is the task's branch with `/` replaced by `-`. It is this chat's when the chat's record holds that task with `repo: "."`.
 
-`{launcher-root}` is the workspace root: the absolute path on the `Workspace root:` line the SessionStart hook injects when the chat runs there. A chat running inside that worktree is already in it; there the same line names the worktree. A chat at the workspace root has a worktree only through its own task: `node .claude/scripts/task-worktree.mjs --root . --detect --chat '{chat}'` lists the chat's tasks with their `branch` and `repo`, and an entry with `repo: "."` names one — ask which when several do. `{chat}` is the name on the `Chat record:` line the hook injects. With no worktree, the capture stays local-only.
+`{launcher-root}` is the workspace root: the absolute path on the `Workspace root:` line the SessionStart hook injects when the chat runs there. A chat running inside that worktree is already in it; there the same line names the worktree. A chat at the workspace root has a worktree only through its own task: `node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --root . --detect --chat '{chat}'` lists the chat's tasks with their `branch` and `repo`, and an entry with `repo: "."` names one — ask which when several do. `{chat}` is the name on the `Chat record:` line the hook injects. With no worktree, the capture stays local-only.
 
 1. Read workspace user identity from `.claude/settings.local.json` (`workspace.user`).
 2. Scope. Per-user is the default: `--scope team-member --user '{workspace.user}'`. In a worktree, `--scope shared` (dropping `--user`) makes the capture team-visible, and the root form with `--root '{worktree}'` in place of `--root .` keeps it gitignored. At the workspace root no scope is team-visible, because the file is gitignored wherever it lands: keep the default there, and leave team visibility to `/promote`.
 3. Use the centralized helper to compute the path, apply the `handoff_` prefix, and write the file with full frontmatter. `--root` decides where the capture goes, so there are two forms. Without a worktree the capture is local-only at the root — the root form:
 
 ```bash
-node .claude/scripts/capture-context.mjs \
+node "${CLAUDE_PLUGIN_ROOT}/scripts/capture-context.mjs" \
   --root . \
   --type handoff \
   --topic '{kebab-case-name}' \
@@ -58,7 +58,7 @@ BODY
 With a worktree it is tracked, written into the worktree — the tracked form:
 
 ```bash
-node .claude/scripts/capture-context.mjs \
+node "${CLAUDE_PLUGIN_ROOT}/scripts/capture-context.mjs" \
   --root '{worktree}' \
   --type handoff \
   --topic '{kebab-case-name}' \

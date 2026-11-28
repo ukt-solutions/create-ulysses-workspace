@@ -61,12 +61,12 @@ For the **promote** actions, all of them together: the workspace root is the lau
 
 1. **Create the worktree.** `{name}` is the promoted file's topic, or one kebab-case name when several files are promoted together. The `path` in the output is `{worktree}`:
    ```bash
-   node '{launcher-root}/.claude/scripts/task-worktree.mjs' --root '{launcher-root}' --create --repo . --branch 'chore/promote-{name}'
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --root '{launcher-root}' --create --repo . --branch 'chore/promote-{name}'
    ```
 2. **Ask the level** of each file: team-visible (`workspace-context/shared/`), user-scoped (default, `workspace-context/team-member/{user}/`), or locked (`workspace-context/shared/locked/`).
 3. **Write each destination inside the worktree.** Read each source where it is: a gitignored `local-only-*` file exists only at the launcher, never inside the worktree, and auto-memory is outside the workspace.
    ```bash
-   cat '{source-file}' | node '{launcher-root}/.claude/scripts/capture-context.mjs' \
+   cat '{source-file}' | node "${CLAUDE_PLUGIN_ROOT}/scripts/capture-context.mjs" \
      --root '{worktree}' \
      --type {braindump|handoff|research} \
      --topic '{kebab-name}' \
@@ -78,20 +78,20 @@ For the **promote** actions, all of them together: the workspace root is the lau
 4. **Mark each destination `type: promoted`.** The helper writes the standard frontmatter; edit `type` afterward, in the worktree.
 5. **Regenerate the catalogs, then commit inside the worktree.** The commit runs against the worktree with `-C`: from the workspace root, `git add` cannot reach a path under `.claude/worktrees/`, which the launcher's `.gitignore` covers.
    ```bash
-   node '{launcher-root}/.claude/scripts/build-workspace-context.mjs' --write --root '{worktree}'
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/build-workspace-context.mjs" --write --root '{worktree}'
    git -C '{worktree}' add workspace-context/
    git -C '{worktree}' commit -m 'promote: {name}'
    ```
 6. **Open the PR.** Write its body first to `{launcher-root}/workspace-scratchpad/promote-pr-{name}.md`: one line per promoted file, naming its source and where it landed, with why it was promoted. The scratchpad is gitignored, so the body never touches a branch.
    ```bash
-   node '{launcher-root}/.claude/scripts/task-pr.mjs' --create --root '{launcher-root}' --branch 'chore/promote-{name}' \
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/task-pr.mjs" --create --root '{launcher-root}' --branch 'chore/promote-{name}' \
      --repo . --body-file '.={launcher-root}/workspace-scratchpad/promote-pr-{name}.md' \
      --out '{launcher-root}/workspace-scratchpad/promote-prs-{name}.json'
    ```
    The PR's title is the commit's subject. A workspace repo with no origin, or with `merge: "local"` in `workspace.json`, gets no PR: nothing is pushed, and the entry is only recorded for the merge in step 7. If the output lists `.` under `empty`, nothing was committed and there is nothing to promote: go to step 9. If `--create` refuses, nothing was pushed, and the worktree, the branch and its commit stay in place. Say so plainly, with the script's message, and say how to finish: push the branch and open the PR by hand, then continue with step 8 once it is merged and the workspace root is pulled; or set `workspace.merge` to `"local"` in `workspace.json` and re-run this command, which then records a local entry. It refuses when forge operations are disabled (`workspace.forge: false`), or when the origin is neither forge-hosted nor opted out as local, and re-running alone changes neither. After any other failure, fix the cause and re-run the same command: it reuses what already landed and never duplicates a PR.
 7. **Read the checks, then ask before merging, as the workspace's `mergeApproval` says.** The `--create` output carries it on the entry: `workspace.mergeApproval` in `workspace.json`, `ask` when unset.
    ```bash
-   node '{launcher-root}/.claude/scripts/task-pr.mjs' --checks --root '{launcher-root}' --prs '{launcher-root}/workspace-scratchpad/promote-prs-{name}.json'
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/task-pr.mjs" --checks --root '{launcher-root}' --prs '{launcher-root}/workspace-scratchpad/promote-prs-{name}.json'
    ```
    Show the PR's link and check state; a local entry reports `none`.
    - `ask` (the default): ask once: "Merge `promote: {name}` into the workspace's default branch? [Y/n]", or "Merge it locally?" when the entry is local. Only an explicit yes merges.
@@ -99,13 +99,13 @@ For the **promote** actions, all of them together: the workspace root is the lau
 
    On yes, or on the operator's later go (add `--approved`), merge:
    ```bash
-   node '{launcher-root}/.claude/scripts/task-pr.mjs' --merge --root '{launcher-root}' --prs '{launcher-root}/workspace-scratchpad/promote-prs-{name}.json'
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/task-pr.mjs" --merge --root '{launcher-root}' --prs '{launcher-root}/workspace-scratchpad/promote-prs-{name}.json'
    ```
    `--merge` reads every check before the first merge and stops if one is failing or still pending; pass `--wait` to poll. It merges the PR and pulls the workspace root `--ff-only`, so the promoted files arrive there. A local entry is fast-forwarded into the root instead, which must sit clean on its default branch for that. If the output reports `pullFailed`, or a `pullSkipped` other than `workspace merged locally`, the root does not have the files yet: pull it by hand before step 8.
 8. **After the merge, offer to delete each `local-only-*` source**: "Remove the local-only originals now that they are tracked? [Y/n]". Delete them only on a yes.
 9. **Tear down the worktree and its branch**, once the merge has succeeded:
    ```bash
-   node '{launcher-root}/.claude/scripts/task-worktree.mjs' --remove --root '{launcher-root}' --repo . --branch 'chore/promote-{name}' --delete-branch
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --remove --root '{launcher-root}' --repo . --branch 'chore/promote-{name}' --delete-branch
    ```
    Then delete the two scratch files. If the merge did not happen (the user said no, a check failed, or `operator` holds the PR), leave the worktree, the branch, the PR and every source exactly as they are, and say so. Step 7's merge command and this one finish the job later. `--delete-branch` is passed only here, after a merge. Never pass `--force` without asking.
 

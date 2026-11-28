@@ -39,14 +39,14 @@ Two checks before anything is pushed. First the tag: if `v{version}` already exi
 git -C repos/{repo} ls-remote --exit-code origin 'refs/tags/v{version}'
 ```
 
-Second the release path. Build the repo's forge with `forgeConfigForRepo(root, '{repo}', ws)` from `.claude/scripts/merge-mode.mjs` — it picks the adapter from the repo's own origin, so a GitLab repo gets the gitlab adapter whatever `workspace.forge` says — and decide now who creates the release (Step 6): the repo's CI, or this skill. If the flow needs something the forge cannot do, stop here — past this point the tag is pushed, and a publish that cannot run is much harder to unwind.
+Second the release path. Build the repo's forge with `forgeConfigForRepo(root, '{repo}', ws)` from `.claude/skills/ulysses/scripts/merge-mode.mjs` — it picks the adapter from the repo's own origin, so a GitLab repo gets the gitlab adapter whatever `workspace.forge` says — and decide now who creates the release (Step 6): the repo's CI, or this skill. If the flow needs something the forge cannot do, stop here — past this point the tag is pushed, and a publish that cannot run is much harder to unwind.
 
 **Step 3: Bump on a branch**
 
 Create a task worktree for the release branch:
 
 ```bash
-node .claude/scripts/task-worktree.mjs --root . --create --repo '{repo}' --branch 'release/v{version}'
+node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --root . --create --repo '{repo}' --branch 'release/v{version}'
 ```
 
 If the repo has a `package.json` with a `version`, set it to `{version}` (edit the JSON; keep formatting) and update `package-lock.json`'s top-level version fields if that file is present. Commit `chore: release v{version}`. If the repo has no version file, skip the commit — step 6 tags the current default-branch head instead.
@@ -66,7 +66,7 @@ git -C repos/{repo} pull --ff-only
 *5a — Pattern audit (optional).*
 
 ```bash
-node .claude/scripts/release-leak-audit.mjs --root . --repo '{repo}'
+node "${CLAUDE_PLUGIN_ROOT}/scripts/release-leak-audit.mjs" --root . --repo '{repo}'
 ```
 
 Patterns live in `workspace.json` — `repos.{repo}.release.leakPatterns` for one repo, `workspace.release.leakPatterns` for every repo (the workspace repo `.` reads the workspace block) — as arrays of strings: `/…/flags` is that regex, anything else a case-insensitive literal. Mind the seam between the forms: a path-like literal whose tail parses as a flags run (`/keys/i`) reads as a regex — write such literals without the leading slash or escape them as a regex. A workspace can start from patterns like these, which are examples to adapt and not defaults — what counts as internal is specific to each workspace:
@@ -93,14 +93,14 @@ Patterns catch what a workspace can name in advance. They cannot catch prose tha
 1. List the consumer-facing prose — the README, CHANGELOG, CONTRIBUTING, SECURITY, UPGRADING and MIGRATION files, every `package.json`, and every `consumerFacing` path on the release surface:
 
    ```bash
-   node .claude/scripts/release-leak-audit.mjs --root . --repo '{repo}' --list-consumer-facing
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/release-leak-audit.mjs" --root . --repo '{repo}' --list-consumer-facing
    ```
 
    The result is `{ mode, range, files: [{ path, changed }], skipped }`, and it needs no patterns configured. `changed` means changed since the last tag, except that a `package.json` counts only when something other than its `version` differs — the version bump made in Step 3 is not a prose change, so a release that touched nothing else is skipped below. Show a non-empty `skipped` — a package that could not be enumerated has not been reviewed.
 
 2. If no file has `changed: true`, report "No consumer-facing prose changed since v{previous} — review skipped" and go on to Step 6.
 
-3. Otherwise dispatch **one** `researcher` subagent (read-only). Give it the paths of the changed files, absolute under `repos/{repo}/` (the workspace root for `.`), and these five classes, then this instruction: "Report only passages a consumer of this published package would read and could not act on, or that expose internal detail. Return a list of `{ file, line, class, quote (≤ 120 chars), why }`. Return an empty list if nothing qualifies. Do not flag passages outside these classes."
+3. Otherwise dispatch **one** `ulysses:researcher` subagent (read-only). Give it the paths of the changed files, absolute under `repos/{repo}/` (the workspace root for `.`), and these five classes, then this instruction: "Report only passages a consumer of this published package would read and could not act on, or that expose internal detail. Return a list of `{ file, line, class, quote (≤ 120 chars), why }`. Return an empty list if nothing qualifies. Do not flag passages outside these classes."
 
    - **Operator procedure** — steps only the maintainers can perform, written as if the reader could. Flag: "Open the vendor console, go to Settings → Tokens, and mint a publish token before running the release." Not: "Create an API key under Settings → API keys, then pass it to the client."
    - **Internal infrastructure** — CI variable names, secret-store paths, private hosts, runbook or dashboard URLs. Flag: "The token lives in the `release-prod` vault at vault.corp.example/release." Not: "Set `API_KEY` in the environment; the client reads it at startup."
@@ -152,7 +152,7 @@ If a `publish.yml` (or a publish job) without release creation exists, still fin
 Remove the release worktree:
 
 ```bash
-node .claude/scripts/task-worktree.mjs --root . --remove --repo '{repo}' --branch 'release/v{version}' --delete-branch
+node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --root . --remove --repo '{repo}' --branch 'release/v{version}' --delete-branch
 ```
 
 Report the PR, the tag, the release URL, the publish status, and the consumer-facing review: skipped, or N findings (fixed / accepted / dismissed).

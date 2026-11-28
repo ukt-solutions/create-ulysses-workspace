@@ -24,7 +24,7 @@ No subagent. Execute these steps directly:
 4. Use the centralized helper to compute the path, apply the `braindump_` prefix, write the frontmatter (with `variant: aside`), and stay gitignored:
 
 ```bash
-node .claude/scripts/capture-context.mjs \
+node "${CLAUDE_PLUGIN_ROOT}/scripts/capture-context.mjs" \
   --type braindump \
   --topic '{kebab-slug}' \
   --scope team-member \
@@ -54,13 +54,13 @@ related areas to check. Quick inference, not deep research.}
 
 ## Research Mode (default)
 
-Dispatch the `aside-researcher` agent in the background. The full mode uses `--type research` so the file is named `local-only-research_{slug}.md`, distinguishing it from quick asides.
+Dispatch the `ulysses:aside-researcher` agent in the background. The full mode uses `--type research` so the file is named `local-only-research_{slug}.md`, distinguishing it from quick asides.
 
 1. Parse the user's thought from the arguments (everything after `/aside`).
 2. Generate a kebab-case slug from the content.
 3. Compute the target path with `--print-only` so you can hand it to the subagent:
    ```bash
-   node .claude/scripts/capture-context.mjs \
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/capture-context.mjs" \
      --type research \
      --topic '{kebab-slug}' \
      --scope team-member \
@@ -69,8 +69,8 @@ Dispatch the `aside-researcher` agent in the background. The full mode uses `--t
      --local-only \
      --print-only
    ```
-4. Dispatch the `aside-researcher` agent using the Agent tool:
-   - `subagent_type`: use the `aside-researcher` agent definition
+4. Dispatch the `ulysses:aside-researcher` agent using the Agent tool:
+   - `subagent_type`: use the `ulysses:aside-researcher` agent definition
    - `run_in_background: true`
    - Prompt must include:
      - The user's verbatim thought

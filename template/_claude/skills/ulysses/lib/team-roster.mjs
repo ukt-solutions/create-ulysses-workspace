@@ -204,7 +204,7 @@ export function attributionHandle(roster, { user = null, forgeLogin = null } = {
   return forgeLogin || user || null;
 }
 
-const SCRIPT = 'node .claude/scripts/team-roster.mjs';
+const SCRIPT = 'node .claude/skills/ulysses/scripts/team-roster.mjs';
 
 // The fixes a finding offers as alternatives, one per line: copying a line
 // then copies one command. The lines are indented past the three spaces a

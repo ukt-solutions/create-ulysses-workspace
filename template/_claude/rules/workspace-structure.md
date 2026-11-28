@@ -13,7 +13,8 @@ All paths are relative to the workspace root. Work has one lifecycle: **task** �
 | `workspace-context/index.md`, `canonical.md` | Auto-generated catalogs (`canonical.md` = verbatim `shared/locked/`; `.indexignore` excludes paths) — regenerate with `build-workspace-context.mjs`, never hand-edit | Yes |
 | `workspace-context/team-member/{user}/index.md` | The per-user slice of that catalog — gitignored: generated per machine, so a tracked copy would conflict across users; the personal files beside it stay tracked | No |
 | `workspace-scratchpad/` | Machine-local, regenerable: session log, hook debug output, chat records `chats/{chat}.json`, chat drawers `chats/{chat}/` (designs, plans, braindumps, research in progress) | No |
-| `CLAUDE.md`, `CLAUDE.local.md`, `.claude/` | Launcher prompt (imports `canonical.md` + `index.md`); per-user prompt; rules, agents, skills, hooks, scripts | All but `CLAUDE.local.md`, `settings.local.json`, and `.claude/worktrees/` |
+| `CLAUDE.md`, `CLAUDE.local.md`, `.claude/` | Launcher prompt (imports `canonical.md` + `index.md`); per-user prompt; `rules/`, `settings.json`, and the workspace's own skills under `skills/` | All but `CLAUDE.local.md`, `settings.local.json`, and `.claude/worktrees/` |
+| `.claude/skills/ulysses/` | The Ulysses plugin (`.claude-plugin/plugin.json`) — the template's machinery: `skills/`, `agents/`, `hooks/` with their `hooks.json` registration, `scripts/`, `lib/` and `recipes/`. Skills resolve by bare name (`/start-work`); the Skill tool and dispatches use the namespaced form (`ulysses:researcher`) | Yes |
 
 ## Workspace-Context Levels
 
@@ -65,7 +66,7 @@ Per-repo test, lint, and build commands belong in `repos/{repo}/CLAUDE.md` under
 
 ## Explore before editing
 
-Before editing an unfamiliar codebase, map the affected surface first — typically a `researcher.md` subagent dispatch (`disallowedTools: [Edit, Write, Bash]`) returning affected files, callers, and dependencies. Edit only after the map is established.
+Before editing an unfamiliar codebase, map the affected surface first — typically a `ulysses:researcher` subagent dispatch (read-only: `disallowedTools: [Edit, Write, Bash]`) returning affected files, callers, and dependencies. Edit only after the map is established.
 
 ## Launching Claude inside a worktree
 

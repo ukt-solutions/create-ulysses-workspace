@@ -10,7 +10,7 @@
 //
 // --root     workspace root; defaults to the current working directory (never
 //            derived from this script's location — the upgrade payload runs
-//            this file from <workspace>/.workspace-update/.claude/scripts/)
+//            this file from <workspace>/.workspace-update/.claude/skills/ulysses/scripts/)
 // --payload  the staged payload; defaults to <root>/.workspace-update
 // --baseline the baseline to classify against; defaults to
 //            <root>/.claude/.template-baseline.json, falling back to

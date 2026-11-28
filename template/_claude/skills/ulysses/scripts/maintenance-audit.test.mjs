@@ -127,6 +127,9 @@ function bySection(result, section) {
   return result.issues.filter((f) => f.section === section);
 }
 
+// A path the way findings spell one: forward slashes, relative to the root.
+const toPosix = (...parts) => parts.join('/');
+
 console.log('# maintenance-audit');
 
 // 1. clean workspace — no issues, no warnings, exit 0
@@ -222,7 +225,77 @@ console.log('# maintenance-audit');
   cleanup(root);
 }
 
+// 3b. section 1 with the Ulysses plugin installed: its skills live under
+//     .claude/skills/ulysses/skills/ and count as installed skills, found by
+//     CLAUDE.md's list like the workspace's own. The plugin folder itself is
+//     no skill, and is never reported as an unlisted one.
+{
+  const installPluginSkill = (r, name) => {
+    mkdirSync(join(r, '.claude', 'skills', 'ulysses', '.claude-plugin'), { recursive: true });
+    writeFileSync(join(r, '.claude', 'skills', 'ulysses', '.claude-plugin', 'plugin.json'), '{"name":"ulysses"}\n');
+    mkdirSync(join(r, '.claude', 'skills', 'ulysses', 'skills', name), { recursive: true });
+    writeFileSync(join(r, '.claude', 'skills', 'ulysses', 'skills', name, 'SKILL.md'), '---\nname: ' + name + '\n---\n');
+  };
+  const skillsList = (r, entries) => {
+    writeFileSync(join(r, 'CLAUDE.md'), `## Workspace: fixture\n\n## Skills\n${entries.map((e) => `- \`${e}\` — x`).join('\n')}\n`);
+    writeCatalogs(r);
+  };
+
+  // Listed: nothing to report.
+  const listed = makeWorkspace({}, (r) => {
+    installPluginSkill(r, 'start-work');
+    skillsList(r, ['/demo', '/start-work']);
+  });
+  assertEq(bySection(await audit(listed), 'cross-reference'), [], 'a plugin skill listed in CLAUDE.md reports nothing, and the plugin folder is not an unlisted skill');
+  cleanup(listed);
+
+  // Not listed: an issue, filed against the skill where the plugin keeps it.
+  const unlisted = makeWorkspace({}, (r) => installPluginSkill(r, 'start-work'));
+  assertEq(bySection(await audit(unlisted), 'cross-reference').map((f) => [f.severity, f.file, f.message]), [
+    ['issue', '.claude/skills/ulysses/skills/start-work/SKILL.md',
+      'skill /start-work is installed but not listed in CLAUDE.md — sessions cannot discover it'],
+  ], 'a plugin skill missing from the list is an issue on its file under the plugin');
+  cleanup(unlisted);
+
+  // A listed name no location has: an issue on CLAUDE.md, naming both places
+  // it looked.
+  const ghost = makeWorkspace({}, (r) => {
+    installPluginSkill(r, 'start-work');
+    skillsList(r, ['/demo', '/start-work', '/ghost']);
+  });
+  assertEq(bySection(await audit(ghost), 'cross-reference').map((f) => [f.severity, f.message]), [
+    ['issue', "CLAUDE.md lists /ghost but no skill of that name is installed under .claude/skills/ or the Ulysses plugin's skills/"],
+  ], 'a listed skill that neither the workspace nor the plugin has is an issue');
+  cleanup(ghost);
+
+  // A workspace skill and a plugin skill under one name: one skill, found
+  // once, listed once.
+  const shared = makeWorkspace({}, (r) => {
+    installPluginSkill(r, 'deploy');
+    mkdirSync(join(r, '.claude', 'skills', 'deploy'), { recursive: true });
+    writeFileSync(join(r, '.claude', 'skills', 'deploy', 'SKILL.md'), '---\n---\n');
+  });
+  const sharedResult = await audit(shared);
+  assertEq(bySection(sharedResult, 'cross-reference').map((f) => f.file), ['.claude/skills/deploy/SKILL.md'],
+    'a name both the workspace and the plugin have is reported once, on the workspace\u0027s own skill');
+  cleanup(shared);
+}
+
 // 4. section 3 — workspace.json and manifest structure
+{
+  // The directories every workspace has under .claude/ are rules and skills.
+  // A workspace with no scripts directory of its own gets no warning: the
+  // scripts, hooks and agents ship inside the Ulysses plugin, under skills/.
+  const pluginOnly = makeWorkspace({}, (r) => rmSync(join(r, '.claude', 'scripts'), { recursive: true, force: true }));
+  const result = await audit(pluginOnly);
+  assertEq(bySection(result, 'structure'), [], 'a workspace with no .claude/scripts/ of its own has no structure finding');
+  assertEq(result.summary.warnings, 0, 'and no warning');
+  cleanup(pluginOnly);
+
+  const noRules = makeWorkspace({}, (r) => rmSync(join(r, '.claude', 'rules'), { recursive: true, force: true }));
+  assertTrue(bySection(await audit(noRules), 'structure').some((f) => f.file === '.claude/rules'), 'a missing rules directory still warns');
+  cleanup(noRules);
+}
 {
   const root = makeWorkspace({}, (r) => {
     writeFileSync(join(r, 'workspace.json'), '{ not json\n');
@@ -1015,8 +1088,10 @@ console.log('# maintenance-audit');
   writeFileSync(join(wt, '.claude', 'rules', 'keep.md'), 'Be tidy. (updating)\n');
   writeFileSync(join(wt, 'untracked.txt'), 'x\n');
   // mid-update launcher: --upgrade staged the payload and replaced its copy
-  // of the skill with the payload's
-  const payloadSkill = join(root, '.workspace-update', '.claude', 'skills', 'workspace-update', 'SKILL.md');
+  // of the skill with the payload's. The workspace has no plugin yet, so its
+  // copy is the project skill beside where the plugin will go; the payload's
+  // copy sits inside the plugin tree it carries.
+  const payloadSkill = join(root, '.workspace-update', '.claude', 'skills', 'ulysses', 'skills', 'workspace-update', 'SKILL.md');
   mkdirSync(dirname(payloadSkill), { recursive: true });
   writeFileSync(payloadSkill, '# v0.23 skill\n');
   writeFileSync(join(root, '.claude', 'skills', 'workspace-update', 'SKILL.md'), '# v0.23 skill\n');
@@ -1054,6 +1129,13 @@ console.log('# maintenance-audit');
   );
   // back to the bootstrap state for the launcher checks below
   writeFileSync(join(root, '.claude', 'skills', 'workspace-update', 'SKILL.md'), '# v0.23 skill\n');
+  assertTrue(
+    bySection(await audit(wt), 'git').some(
+      (f) => f.severity === 'info'
+        && f.message === "launcher's .claude/skills/workspace-update replaced by --upgrade (matches the staged payload) — expected until the update merges",
+    ),
+    'the info line names the project-skill location that was replaced',
+  );
 
   // an unhealthy launcher still warns from inside the worktree
   git(root, ['checkout', '-b', 'feature/oops']);
@@ -1084,6 +1166,70 @@ console.log('# maintenance-audit');
     bySection(result3, 'structure').some((f) => f.message.includes('ghost')),
     'a repo missing at the launcher warns from a worktree',
   );
+  cleanup(root);
+}
+
+// 18b. The same mid-update state on a workspace that has the Ulysses plugin:
+//      --upgrade replaces the skill inside it, where the payload's copy has
+//      the same path. It is the same expected bootstrap, and the info line
+//      names that location — both locations, when the workspace also carries
+//      the project-skill copy an earlier upgrade left and both match. A copy
+//      that diverges from the payload is drift again, wherever it sits.
+{
+  const PLUGIN_SKILL = join('.claude', 'skills', 'ulysses', 'skills', 'workspace-update');
+  const PROJECT_SKILL = join('.claude', 'skills', 'workspace-update');
+  const root = makeWorkspace({}, (r) => {
+    mkdirSync(join(r, '.claude', 'skills', 'ulysses', '.claude-plugin'), { recursive: true });
+    writeFileSync(join(r, '.claude', 'skills', 'ulysses', '.claude-plugin', 'plugin.json'), '{"name":"ulysses"}\n');
+    for (const [dir, text] of [[PLUGIN_SKILL, '# v0.28 skill\n'], [PROJECT_SKILL, '# v0.23 skill\n']]) {
+      mkdirSync(join(r, dir), { recursive: true });
+      writeFileSync(join(r, dir, 'SKILL.md'), text);
+    }
+    writeFileSync(
+      join(r, 'CLAUDE.md'),
+      '## Workspace: fixture\n\n## Skills\n- `/demo` — demonstrate\n- `/workspace-update` — apply updates\n',
+    );
+    writeCatalogs(r);
+  });
+  const wt = join(root, 'wt-update-plugin');
+  const added = git(root, ['worktree', 'add', '-b', 'chore/template-update-0.29.0', wt]);
+  assertEq(added.status, 0, `worktree created (stderr: ${added.stderr.trim().slice(0, 200)})`);
+  const inPayload = join(root, '.workspace-update', PLUGIN_SKILL, 'SKILL.md');
+  mkdirSync(dirname(inPayload), { recursive: true });
+  writeFileSync(inPayload, '# v0.29 skill\n');
+  const bootstrapLines = (result) => bySection(result, 'git').filter((f) => f.message.includes('replaced by --upgrade'));
+  const INFO = "replaced by --upgrade (matches the staged payload) — expected until the update merges";
+
+  // Only the plugin's copy replaced: one info, and the project-skill copy is
+  // still the committed content, so the launcher is otherwise clean.
+  writeFileSync(join(root, PLUGIN_SKILL, 'SKILL.md'), '# v0.29 skill\n');
+  const pluginOnly = await audit(wt);
+  assertEq(bootstrapLines(pluginOnly).map((f) => [f.severity, f.message]),
+    [['info', `launcher's ${toPosix(PLUGIN_SKILL)} ${INFO}`]], 'the replaced skill inside the plugin is the expected bootstrap, and the info names that location');
+  assertEq(pluginOnly.summary.warnings, 0, 'a healthy launcher audited through a worktree has no warnings');
+
+  // Both copies replaced: one info naming both.
+  writeFileSync(join(root, PROJECT_SKILL, 'SKILL.md'), '# v0.29 skill\n');
+  const both = await audit(wt);
+  assertEq(bootstrapLines(both).map((f) => f.message),
+    [`launcher's ${toPosix(PLUGIN_SKILL)} and ${toPosix(PROJECT_SKILL)} ${INFO}`], 'with both locations replaced, one info line names both');
+  assertEq(both.summary.warnings, 0, 'and nothing is a warning');
+
+  // A copy that diverges from the payload is drift again, in either location.
+  writeFileSync(join(root, PROJECT_SKILL, 'SKILL.md'), '# v0.29 skill\n');
+  writeFileSync(join(root, PLUGIN_SKILL, 'SKILL.md'), '# locally edited\n');
+  const pluginDrift = await audit(wt);
+  assertTrue(bySection(pluginDrift, 'git').some(
+    (f) => f.severity === 'warning' && f.message.includes(`${toPosix(PLUGIN_SKILL)}/SKILL.md`),
+  ), 'a plugin copy that differs from the payload stays a dirty warning');
+  assertEq(bootstrapLines(pluginDrift).map((f) => f.message),
+    [`launcher's ${toPosix(PROJECT_SKILL)} ${INFO}`], 'and the info line now covers only the project-skill copy, which still matches');
+  writeFileSync(join(root, PLUGIN_SKILL, 'SKILL.md'), '# v0.29 skill\n');
+  writeFileSync(join(root, PROJECT_SKILL, 'SKILL.md'), '# locally edited\n');
+  const projectDrift = await audit(wt);
+  assertTrue(bySection(projectDrift, 'git').some(
+    (f) => f.severity === 'warning' && f.message.includes(`${toPosix(PROJECT_SKILL)}/SKILL.md`),
+  ), 'a project-skill copy that differs from the payload stays a dirty warning too');
   cleanup(root);
 }
 
@@ -1840,7 +1986,7 @@ function teamWorkspace(team = TEAM) {
     "   ⚠ .claude/settings.local.json: git commits here as laptop@example.com, which isn't one of sam's emails "
       + '(fixture@example.com).\n'
       + "    If that's a mistake: git config user.email fixture@example.com\n"
-      + "    If it's a new address of yours: node .claude/scripts/team-roster.mjs --add sam --email laptop@example.com --root .",
+      + "    If it's a new address of yours: node .claude/skills/ulysses/scripts/team-roster.mjs --add sam --email laptop@example.com --root .",
   ), 'the unknown-email finding renders its two fixes on their own lines');
   cleanup(root);
 }

@@ -174,8 +174,8 @@ const roster = normalizeRoster(TEAM);
   assertEq(codes(f), ['user-unknown'], 'unknown user warned');
   assertEq(f[0].message.split('\n'), [
     'workspace.user "zed" is not in the team roster (workspace.team).',
-    "    If you already have an entry, switch to it: node .claude/scripts/team-roster.mjs --set-user <name> --root .",
-    "    If you are new, add yourself in your next change: node .claude/scripts/team-roster.mjs --add zed --detect --root .",
+    "    If you already have an entry, switch to it: node .claude/skills/ulysses/scripts/team-roster.mjs --set-user <name> --root .",
+    "    If you are new, add yourself in your next change: node .claude/skills/ulysses/scripts/team-roster.mjs --add zed --detect --root .",
   ], 'unknown-user warning names both fixes, each on its own line');
   assert(identityFindings(roster, { user: 'zed q' })[0].message.includes("--add 'zed q' --detect"),
     'an unknown user with a space in it is quoted');
@@ -214,7 +214,7 @@ const roster = normalizeRoster(TEAM);
   assert(head.includes('(sam@example.com, SAM@work.example.com)'), 'the warning lists the recorded emails');
   assertEq(fixes, [
     "    If that's a mistake: git config user.email sam@example.com",
-    "    If it's a new address of yours: node .claude/scripts/team-roster.mjs --add sam --email laptop@example.com --root .",
+    "    If it's a new address of yours: node .claude/skills/ulysses/scripts/team-roster.mjs --add sam --email laptop@example.com --root .",
   ], 'each fix sits on its own indented line, the config fix first');
 }
 
@@ -271,7 +271,7 @@ const roster = normalizeRoster(TEAM);
   assertEq(unknown.length, 1, 'an email outside the member’s recorded ones is printed at session start, as one finding');
   assertEq(unknown[0].split('\n').slice(1), [
     "    If that's a mistake: git config user.email sam@example.com",
-    "    If it's a new address of yours: node .claude/scripts/team-roster.mjs --add sam --email laptop@example.com --root .",
+    "    If it's a new address of yours: node .claude/skills/ulysses/scripts/team-roster.mjs --add sam --email laptop@example.com --root .",
   ], 'its fixes follow on their own lines, the config fix first');
   assertEq(sessionStartLines(normalizeRoster(undefined), { user: 'alexw' }), [], 'no roster → silent');
 }

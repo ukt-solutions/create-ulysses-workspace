@@ -28,7 +28,7 @@ If `workspace.tracker` is absent (the hook's `Workspace config` line reads `trac
 1. **Identify or create the tracker issue and claim it.** If the invocation's arguments already name an issue — `gh:N`, `#N`, or an issue URL — normalize it to the adapter's id (`#42` and a `.../issues/42` URL both mean `gh:42`) and fetch it with `tracker.getIssue(id)`. Then check whether the issue already has a task before claiming anything — another chat may have started it (gh:188):
 
    ```bash
-   node .claude/scripts/chat-record.mjs --root . --owner '{workItem}'
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --root . --owner '{workItem}'
    ```
 
    Exit 1 means no chat owns a task for the issue: claim it when it is not yet assigned to you (with the same `ALREADY_ASSIGNED` handling as the fallback pick below) and skip the candidate list entirely. Exit 0 prints `{ chat, branches }` — a task exists, one `{ branch, repos }` per branch the issue is open on (gh:206: one issue may carry several branches, each its own worktree and PR). First make sure the worktrees are there: run step 4's `--create` once per branch, for each repo in that branch's `repos`; over an existing branch or worktree `--create` REUSES what it finds (`created: false`) — it never fails or duplicates. Then ask the operator which way to take it:
@@ -42,7 +42,7 @@ If `workspace.tracker` is absent (the hook's `Workspace config` line reads `trac
 
    1. **Fetch the candidate list through the adapter** — the issues assigned to the current user first, falling back to all unassigned issues when that list is empty:
       ```javascript
-      import { createTracker } from './.claude/scripts/trackers/interface.mjs';
+      import { createTracker } from './.claude/skills/ulysses/scripts/trackers/interface.mjs';
       import { readFileSync } from 'node:fs';
       const ws = JSON.parse(readFileSync('workspace.json', 'utf-8'));
       const tracker = createTracker(ws.workspace.tracker);
@@ -115,15 +115,15 @@ If `workspace.tracker` is absent (the hook's `Workspace config` line reads `trac
 
 4. **Create one worktree per repo the work touches:**
    ```bash
-   node .claude/scripts/task-worktree.mjs --root . --create --repo '{repo}' --branch '{branch}'
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --root . --create --repo '{repo}' --branch '{branch}'
    ```
    The script fetches origin best-effort (offline is fine) before choosing the base. A project repo's worktree lands at `repos/{repo}/.claude/worktrees/{slug}/` — Claude Code's native worktree location — based on `origin/{defaultBranch}` when that ref exists and the local `{defaultBranch}` otherwise — a local-mode repo (`merge: "local"`) bases on the local `{defaultBranch}` itself, since its merges land there and its origin ref never advances — and never tracking it. For `.` the worktree lands at `.claude/worktrees/{slug}/` — the same native location, one level up — based on the workspace origin's HEAD (falling back to `main`); the workspace's own `.gitignore` already covers the path. A repo without a forge remote — no origin at all, or `merge: "local"` in `workspace.json` — runs the task in local mode: nothing is pushed for it, and `/complete-work` merges it into its source clone instead.
 
 5. **Record the task on this chat's record:**
    ```bash
-   node .claude/scripts/chat-record.mjs --root . --add-task --chat '{chat}' --work-item '{workItem}' --branch '{branch}' --repo '{repo}'
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --root . --add-task --chat '{chat}' --work-item '{workItem}' --branch '{branch}' --repo '{repo}'
    ```
-   Omit `--work-item` when the task has none — the entry is recorded with a null work item, keyed by repo + branch. `{chat}` is the name from the `Chat record:` line the SessionStart hook injected into this conversation. If there is no such line, run `node .claude/scripts/chat-record.mjs --whoami --root .` first — compaction can drop the hook line, and this recovers the name by matching the chat's session id. When that too prints nothing, say so and skip recording rather than guessing a name.
+   Omit `--work-item` when the task has none — the entry is recorded with a null work item, keyed by repo + branch. `{chat}` is the name from the `Chat record:` line the SessionStart hook injected into this conversation. If there is no such line, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --whoami --root .` first — compaction can drop the hook line, and this recovers the name by matching the chat's session id. When that too prints nothing, say so and skip recording rather than guessing a name.
 
 6. **Tell the user where the work happens:** the worktree path(s) above — edits belong there, not in the source clones at `repos/{repo}/`. Work continues from this chat by path. A chat started inside a **project** worktree would not load the workspace's conventions or hooks (a worktree is a context boundary), so staying here is the default. A `.` worktree does load a copy of the workspace's `CLAUDE.md`/`.claude/` — but with the worktree as root, so its chat records land in the worktree's own scratchpad rather than the launcher's; the task still belongs to this chat.
 
