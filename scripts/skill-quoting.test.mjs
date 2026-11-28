@@ -16,8 +16,9 @@
 // names are listed in TRUSTED_PLACEHOLDERS below; any other placeholder on a
 // shell line must be quoted, so a new placeholder fails closed.
 //
-// This test reads every markdown file under template/_claude/skills/ and
-// checks the code in it: shell fences (bash/sh/shell/zsh) and the inline
+// This test reads every markdown file under the plugin's skills/ —
+// template/_claude/skills/ulysses/skills/, which installs as
+// .claude/skills/ulysses/skills/ — and checks the code in it: shell fences (bash/sh/shell/zsh) and the inline
 // code spans that are shell commands. JSON, JavaScript (including the
 // JavaScript inside `node -e '…'`), templates and prose are not shell and
 // are skipped. scripts/ is not part of the published package.
@@ -27,7 +28,7 @@ import { join, dirname, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const SKILLS = join(REPO_ROOT, 'template/_claude/skills');
+const SKILLS = join(REPO_ROOT, 'template/_claude/skills/ulysses/skills');
 
 let failed = 0;
 let passed = 0;

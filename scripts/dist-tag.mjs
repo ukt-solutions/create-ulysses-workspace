@@ -13,7 +13,7 @@
 // allowed), and the leading `v` is optional. A pre-release publishes under
 // its own identifier because an installed package reads its channel back off
 // its version and compares against the dist-tag of that name
-// (template/_claude/lib/registry-check.mjs).
+// (template/_claude/skills/ulysses/lib/registry-check.mjs).
 //
 // An unknown or malformed tag fails the publish instead of falling through
 // to `latest`. A fall-through is wrong in the one direction that cannot be

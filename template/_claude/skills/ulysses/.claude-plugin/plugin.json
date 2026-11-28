@@ -1,0 +1,9 @@
+{
+  "name": "ulysses",
+  "description": "Ulysses workspace machinery: tasks from issue to pull request, handoffs and shared context.",
+  "author": {
+    "name": "UKT Solutions"
+  },
+  "homepage": "https://github.com/ukt-solutions/create-ulysses-workspace",
+  "license": "MIT"
+}

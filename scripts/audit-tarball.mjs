@@ -3,8 +3,9 @@
 // package.json `prepublishOnly` so `npm publish` cannot ship a tarball that
 // leaks personal references, omits required structural files, includes
 // forbidden ones, exceeds a sane size, drifts from the README's claimed
-// counts, carries a non-minimal permissions allowlist, or ships code that
-// builds a shell command line.
+// counts, carries a non-minimal permissions allowlist, ships code that builds
+// a shell command line, or breaks the plugin the template installs as — its
+// manifest, the hooks it registers, and the settings shipped beside it.
 //
 // On any violation: prints `Audit failed:` to stderr followed by one line per
 // violation, then exits 1. On success: one line `Audit OK — N files, X.X kB.`
@@ -15,8 +16,13 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, extname, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanShellExecFiles } from './shell-exec-scan.mjs';
+import { checkPluginManifest, checkHooksExecForm, checkSettingsHasNoHooks } from './plugin-audit.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+// The machinery — skills, agents, hooks, scripts and lib — ships as the
+// skills-dir plugin `ulysses`; it installs as .claude/skills/ulysses/.
+const PLUGIN_DIR = join(REPO_ROOT, 'template/_claude/skills/ulysses');
 
 // File extensions we treat as text and scan for content denylist matches.
 // Anything not in this set is treated as binary/opaque and skipped.
@@ -216,40 +222,40 @@ function checkRequiredFiles(files) {
     'template/_gitignore',
     'template/.claudeignore',
     'template/_claude/settings.json',
-    'template/_claude/scripts/forges/interface.mjs',
-    'template/_claude/scripts/forges/github.mjs',
-    'template/_claude/scripts/forges/gitlab.mjs',
-    'template/_claude/scripts/trackers/gitlab-issues.mjs',
+    'template/_claude/skills/ulysses/scripts/forges/interface.mjs',
+    'template/_claude/skills/ulysses/scripts/forges/github.mjs',
+    'template/_claude/skills/ulysses/scripts/forges/gitlab.mjs',
+    'template/_claude/skills/ulysses/scripts/trackers/gitlab-issues.mjs',
     // The context-placement skill and the memory-guidance rule both instruct
     // Claude to price a placement before writing it. If this script does not
     // ship, that instruction silently becomes advice nobody can follow.
-    'template/_claude/scripts/context-footprint.mjs',
+    'template/_claude/skills/ulysses/scripts/context-footprint.mjs',
     // The chat record is the durable per-chat state (gh:132). Without it a
     // task has nowhere to be recorded: scope, concerns and open tasks all
     // live there.
-    'template/_claude/scripts/chat-record.mjs',
+    'template/_claude/skills/ulysses/scripts/chat-record.mjs',
     // Task worktrees are the task lifecycle's on-disk half (gh:132 stage 2).
     // Without this script /start-work cannot create them and /complete-work
     // cannot find the task from a chat at the launcher.
-    'template/_claude/scripts/task-worktree.mjs',
+    'template/_claude/skills/ulysses/scripts/task-worktree.mjs',
     // The task lifecycle's PR half (gh:163): push + one PR per repo, then
     // ordered merge, launcher pull, and issue close. Without it task
     // completion falls back to hand-written adapter blocks.
-    'template/_claude/scripts/task-pr.mjs',
-    'template/_claude/scripts/classify-update.mjs',
+    'template/_claude/skills/ulysses/scripts/task-pr.mjs',
+    'template/_claude/skills/ulysses/scripts/classify-update.mjs',
     // The template baseline behind three-way update classification (gh:183):
     // classify-update.mjs imports it, and lib/init.mjs + lib/scaffold.mjs
     // write the baseline through it. Without it every update treats template
     // changes as local edits and asks per file.
-    'template/_claude/scripts/template-baseline.mjs',
+    'template/_claude/skills/ulysses/scripts/template-baseline.mjs',
     // The scripted audit behind /maintenance audit and the post-update
     // verification in /workspace-update (gh:180). Without it both skills fall
     // back to hand-walking seven sections of prose checks per run.
-    'template/_claude/scripts/maintenance-audit.mjs',
+    'template/_claude/skills/ulysses/scripts/maintenance-audit.mjs',
     // The per-workspace session→task migration (gh:147). Without it
     // /migrate-sessions cannot inventory, back up, or drain the sessions
     // that earlier template versions left behind.
-    'template/_claude/scripts/migrate-sessions.mjs',
+    'template/_claude/skills/ulysses/scripts/migrate-sessions.mjs',
     'LICENSE',
   ];
   const present = new Set(files.map((f) => f.path));
@@ -304,6 +310,10 @@ function checkSettingsSanity() {
     violations.push({ kind: 'missing-deny', details: `${settingsPath}: permissions.deny is missing or not an array` });
   }
 
+  // The hooks the template ships are registered by the plugin (hooks.json
+  // under the plugin root); settings.json registers none of its own.
+  violations.push(...checkSettingsHasNoHooks(REPO_ROOT));
+
   const leakPatterns = [
     { name: 'macOS home path', re: /\/Users\// },
     { name: 'linux home path', re: /\/home\// },
@@ -353,9 +363,9 @@ function checkReadmeCounts() {
     hooks: readme.match(/(\d+)\s+hooks/i),
   };
 
-  const skillsDir = join(REPO_ROOT, 'template/_claude/skills');
+  const skillsDir = join(PLUGIN_DIR, 'skills');
   const rulesDir = join(REPO_ROOT, 'template/_claude/rules');
-  const hooksDir = join(REPO_ROOT, 'template/_claude/hooks');
+  const hooksDir = join(PLUGIN_DIR, 'hooks');
 
   const actual = {
     skills: countDirEntries(skillsDir, (_name, full) => {
@@ -425,13 +435,14 @@ function checkCLAUDEMdTmpl() {
   return violations;
 }
 
-// Every skill directory under template/_claude/skills/ must be listed in
-// CLAUDE.md.tmpl as `/{name}` — the skill list is how sessions discover what
-// exists, and an unlisted skill is invisible to every workspace. Workspaces
-// may exclude skills locally; the template ships none excluded.
+// Every skill directory under the plugin's skills/ — template/_claude/skills/
+// ulysses/skills/, which installs as .claude/skills/ulysses/skills/ — must be
+// listed in CLAUDE.md.tmpl as `/{name}`: the skill list is how sessions
+// discover what exists, and an unlisted skill is invisible to every workspace.
+// Workspaces may exclude skills locally; the template ships none excluded.
 function checkSkillListings() {
   const tmpl = readFileSync(join(REPO_ROOT, 'template/CLAUDE.md.tmpl'), 'utf8');
-  const skillsDir = join(REPO_ROOT, 'template/_claude/skills');
+  const skillsDir = join(PLUGIN_DIR, 'skills');
   const violations = [];
   let names = [];
   try {
@@ -478,6 +489,8 @@ function main() {
     ...checkShellExec(files),
     ...checkRequiredFiles(files),
     ...checkSettingsSanity(),
+    ...checkPluginManifest(),
+    ...checkHooksExecForm(),
     ...checkSizeBound(result.size),
     ...checkReadmeCounts(),
     ...checkCLAUDEMdTmpl(),
