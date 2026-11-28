@@ -85,6 +85,54 @@
 //                parse, so its ownership claims cannot be read and no
 //                removal can be proven unowned; the skill stops and asks
 //                for the JSON to be fixed first (gh:194).
+//   moved      — a file the plugin keeps that the workspace already holds at
+//                the path it had before the plugin: from 0.29 to 0.30 the
+//                skills moved out of .claude/skills/<name>/ into the plugin's
+//                own skills/, and agents, hooks, scripts, lib and recipes out
+//                of their folders at the top of .claude/ into it. A move is
+//                not a deletion beside an addition. The file is classified
+//                exactly as it would be in place — by the workspace's bytes
+//                at the old path, the baseline entry for the old path, and
+//                the payload's bytes at the new one — and reported as
+//                { file, from, kind, reason? }: `file` the plugin path,
+//                `from` the old one, `kind` one of identical, updated,
+//                localOnly, differs or deletedLocally with the meanings they
+//                carry above, and `reason` the modification registered for
+//                the old path, when one is. An entry exists only when the
+//                plugin path is not installed yet and the baseline records
+//                the old path — the template's record that it shipped the
+//                file there. A file with no such record is the workspace's
+//                own: it is not moved, and it is reported as the workspace's
+//                (see userOwned). A path the move takes is in no other list,
+//                `removed` included.
+//   hookMigration — what becomes of the workspace's hook registrations now
+//                that the plugin registers the hooks itself:
+//                { retire, disable, changed, keep }. A registration is named
+//                by its event and by its index among that event's entries,
+//                counted across its matcher groups.
+//                `retire` — [{ event, index, hook }]: registrations naming a
+//                hook the template shipped. Left in place they would fire
+//                twice, or fail on a script the move deletes.
+//                `changed` — [{ event, hook, workspace, base }]: decisions of
+//                the operator's, which no apply mode touches. With the
+//                installed version's settings.json staged as the merge base,
+//                a registration the workspace changed from what shipped — a
+//                timeout, a matcher of its own — with both sides shown; and
+//                one the base held on an event the workspace dropped it from
+//                while keeping the hook on another, with no workspace side
+//                (workspace: null). Without a base there is nothing to
+//                compare with, and no registration is called changed.
+//                `disable` — [name]: shipped hooks with no registration
+//                left anywhere. They were switched off on purpose, and the
+//                plugin would run them again, so their names are the ones to
+//                add to workspace.json's workspace.disabledHooks. Only for a
+//                hook that something says the workspace's version shipped —
+//                the baseline, or with none its old script on disk — and
+//                only until it has moved: once the plugin's copy is installed
+//                and the old one gone, how a hook stands is the workspace's
+//                own list's business.
+//                `keep` — [{ event, index }]: registrations naming no shipped
+//                hook. The workspace's own, left exactly where they are.
 //   staleTests — *.test.mjs files under .claude/ with no payload counterpart.
 //                The npm tarball ships no tests, so these came from a dev
 //                checkout and are never updated by /workspace-update; the
@@ -226,6 +274,10 @@ import {
   readTemplateModifications,
   TEMPLATE_MODIFICATIONS_PATH,
 } from './template-modifications.mjs';
+// Where each file of the machinery sat before the plugin, and what follows a
+// file from there to .claude/skills/ulysses/: the registry's keys, a text's
+// own references, and the hook an old registration names.
+import { PLUGIN_ROOT, legacyPath, hookNameFromCommand, globMatches } from './plugin-move.mjs';
 
 function isMainModule(metaUrl) {
   if (!process.argv[1]) return false;
@@ -435,22 +487,6 @@ function isRegularFile(path) {
   }
 }
 
-/**
- * Match `rel` (a .claude/-relative posix path) against a localFiles entry —
- * an exact path or a glob where `**` spans separators and `*` does not.
- * No glob library: the shapes localFiles needs are these two stars.
- */
-function globMatches(pattern, rel) {
-  if (pattern === rel) return true;
-  if (!pattern.includes('*')) return false;
-  const re = new RegExp(
-    `^${pattern.split('**').map(
-      (part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*'),
-    ).join('.*')}$`,
-  );
-  return re.test(rel);
-}
-
 function isOwnedByWorkspace(rel, localFiles) {
   // The template's own .gitignore declares these machine-local; the baseline
   // is per-workspace state the template never ships.
@@ -551,6 +587,7 @@ export function classifyUpdate({ root, payload, baseline: baselineArg = null }) 
     config: [],
     localOnly: [],
     deletedLocally: [],
+    moved: [],
     activated: [],
     removed: [],
     staleTests: [],
@@ -581,6 +618,17 @@ export function classifyUpdate({ root, payload, baseline: baselineArg = null }) 
     }
     const installed = join(absRoot, rel);
     if (!existsSync(installed)) {
+      // A file the plugin keeps may be one the workspace has held all along,
+      // at the path it had before the plugin. Then this is no addition: the
+      // same file is classified against its old copy, exactly as it would be
+      // in place, and reported in `moved` under the path it moves to. Only a
+      // baseline entry for the old path proves the template shipped it there;
+      // without one the file stays where it is and is the workspace's.
+      const from = legacyPath(rel);
+      if (from !== null && typeof baseline?.files[from] === 'string') {
+        result.moved.push(movedEntry(absRoot, absPayload, rel, from, baseline, mods.modifications));
+        continue;
+      }
       // A file the baseline records and the payload still ships, yet missing
       // from the workspace: deleted locally (or declined at install time) —
       // not new, the template has carried it all along.
@@ -618,8 +666,11 @@ export function classifyUpdate({ root, payload, baseline: baselineArg = null }) 
   const localFiles = mods.localFiles;
   const installedFiles = [...walkInstalledFiles(absRoot)];
   const gitignored = gitIgnoredPaths(absRoot, installedFiles);
+  // A file the move takes is accounted for by its `moved` entry: it is not
+  // also a removal the operator is asked about.
+  const movedFrom = new Set(result.moved.map((entry) => entry.from));
   for (const rel of installedFiles) {
-    if (skipSet.has(rel)) continue;
+    if (skipSet.has(rel) || movedFrom.has(rel)) continue;
     // A config file the payload dropped stays with the workspace: it holds
     // user content the template never deletes.
     if (CONFIG_PATHS.has(rel)) continue;
@@ -691,7 +742,215 @@ export function classifyUpdate({ root, payload, baseline: baselineArg = null }) 
     .map(([key, reason]) => ({ file: `.claude/${key}`, reason }));
 
   result.implicitDefaults = implicitDefaults(absRoot, absPayload);
+  result.hookMigration = hookMigration(absRoot, absPayload, baseline);
   return result;
+}
+
+/**
+ * One file the plugin keeps, classified against the copy the workspace
+ * holds at the path it had before the plugin. The three hashes are the same
+ * three an installed file is judged by — the workspace's bytes, the baseline
+ * entry, the payload's bytes — only the workspace's copy is read at the old
+ * path. The kinds mean what they mean in place, and a workspace without the
+ * old copy has deleted it locally. A reason registered for the old path, or
+ * for the new one, follows the file.
+ */
+function movedEntry(absRoot, absPayload, file, from, baseline, modifications) {
+  const payloadHash = hashBytes(readFileSync(join(absPayload, file)));
+  const entry = { file, from };
+  const installed = join(absRoot, from);
+  if (!existsSync(installed)) {
+    entry.kind = 'deletedLocally';
+  } else {
+    const wsHash = hashBytes(readFileSync(installed));
+    if (wsHash === payloadHash) entry.kind = 'identical';
+    else if (wsHash === baseline.files[from]) entry.kind = 'updated';
+    else if (payloadHash === baseline.files[from]) entry.kind = 'localOnly';
+    else entry.kind = 'differs';
+  }
+  const reason = registeredReason(modifications, from) ?? registeredReason(modifications, file);
+  if (reason !== undefined) entry.reason = reason;
+  return entry;
+}
+
+/**
+ * The hook scripts the template shipped at the top of .claude/, by name. The
+ * baseline is the record of that; a workspace that predates baselines has
+ * none, and the payload's own hooks.json says which hooks are the template's.
+ * A helper (`_utils.mjs`) and a test are not hooks anything registers.
+ */
+function shippedHookNames(absRoot, absPayload, baseline) {
+  if (baseline) {
+    return new Set(Object.keys(baseline.files)
+      .filter((path) => path.startsWith('.claude/hooks/') && path.endsWith('.mjs'))
+      .map((path) => path.slice('.claude/hooks/'.length, -'.mjs'.length))
+      .filter((name) => !name.startsWith('_') && !name.endsWith('.test')));
+  }
+  try {
+    const document = JSON.parse(readFileSync(join(absPayload, PLUGIN_ROOT, 'hooks', 'hooks.json'), 'utf8'));
+    const names = new Set();
+    for (const groups of Object.values(isPlainObject(document?.hooks) ? document.hooks : {})) {
+      for (const group of Array.isArray(groups) ? groups : []) {
+        for (const hook of isPlainObject(group) && Array.isArray(group.hooks) ? group.hooks : []) {
+          const script = hook?.args?.[0];
+          if (typeof script === 'string' && script.endsWith('.mjs')) {
+            names.add(script.split('/').pop().slice(0, -'.mjs'.length));
+          }
+        }
+      }
+    }
+    return names;
+  } catch {
+    return new Set(); // no readable registration: nothing is known to ship
+  }
+}
+
+/**
+ * An event's registrations, spread flat across its matcher groups: for each,
+ * the group it sits in, its place in that group's `hooks` array, and the
+ * entry itself. The place in this list is the index the hook migration names
+ * a registration by, and the only thing --apply-hook-migration removes by.
+ * A group without a `hooks` array contributes none.
+ */
+function eventEntries(groups) {
+  const out = [];
+  for (const group of Array.isArray(groups) ? groups : []) {
+    const entries = isPlainObject(group) && Array.isArray(group.hooks) ? group.hooks : [];
+    entries.forEach((hook, hookIndex) => out.push({ group, hookIndex, hook }));
+  }
+  return out;
+}
+
+// Every registration of a `hooks` object, each with its event.
+function registrations(hooks) {
+  return Object.entries(isPlainObject(hooks) ? hooks : {})
+    .flatMap(([event, groups]) => eventEntries(groups).map(({ hook }) => ({ event, entry: hook })));
+}
+
+// Two registrations are the same when their JSON is: the order of keys in a
+// file is no difference.
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (isPlainObject(value)) {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+const sameRegistration = (a, b) => canonical(a) === canonical(b);
+
+const isRegularFileAt = (path) => {
+  try { return statSync(path).isFile(); } catch { return false; }
+};
+
+/**
+ * What becomes of a workspace's hook registrations when the template's hooks
+ * move into the plugin, which registers them itself.
+ *
+ * Each registration is named by its event and by its index among that
+ * event's entries, counted across its matcher groups.
+ *
+ * A registration that names a hook the template shipped goes to `retire`:
+ * left in place it would fire twice, or fail on a script the move deletes.
+ * With the installed version's settings.json staged as the merge base, a
+ * registration is first compared with what shipped for the same event and
+ * hook: one the workspace changed — a timeout, a matcher of its own — is a
+ * decision of its own, so it goes to `changed` with both sides shown rather
+ * than being retired unseen. Without a base there is nothing to compare
+ * with, and every registration of a shipped hook is retired. A registration
+ * the base holds for an event the workspace has dropped it from is `changed`
+ * too, with no workspace side, as long as the hook is registered elsewhere:
+ * removed from one event and left on another is a change to ask about, not a
+ * switch.
+ *
+ * A shipped hook with no registration left was switched off on purpose. The
+ * plugin would run it again, so its name goes to `disable`. Two things keep
+ * that from overreaching. Something must say the workspace's version shipped
+ * the hook — the baseline, or with no baseline its old script on disk — or a
+ * hook added later would be switched off for never having been on. And a
+ * hook already moved, the plugin's copy installed and the old one gone, is
+ * past the move: how it stands is then the workspace's `disabledHooks` list's
+ * business, not this migration's.
+ *
+ * A registration naming anything else is the workspace's own and goes to
+ * `keep`. Nothing here is written: --apply-hook-migration acts on the lists.
+ */
+function hookMigration(absRoot, absPayload, baseline) {
+  const migration = { retire: [], disable: [], changed: [], keep: [] };
+  const shipped = shippedHookNames(absRoot, absPayload, baseline);
+  if (shipped.size === 0) return migration; // nothing was ever registered at the top of .claude/
+
+  // A settings.json without a `hooks` key registers nothing — which is
+  // itself a fact about every shipped hook, so the lists are still built.
+  let wsHooks;
+  try {
+    const settings = JSON.parse(readFileSync(join(absRoot, '.claude', 'settings.json'), 'utf8'));
+    wsHooks = isPlainObject(settings?.hooks) ? settings.hooks : {};
+  } catch {
+    return migration; // no settings.json, or one that does not parse: the config entry says so
+  }
+
+  // What the installed version registered, when --upgrade could stage it.
+  let baseHooks = null;
+  try {
+    const base = JSON.parse(readFileSync(join(absPayload, '.template-base', '.claude', 'settings.json'), 'utf8'));
+    if (isPlainObject(base?.hooks)) baseHooks = base.hooks;
+  } catch {
+    baseHooks = null; // offline, or nothing staged: no comparison is possible
+  }
+  const baseByKey = new Map();
+  for (const { event, entry } of registrations(baseHooks)) {
+    const name = isPlainObject(entry) ? hookNameFromCommand(entry.command) : null;
+    if (name === null) continue;
+    const key = `${event}\u0000${name}`;
+    if (!baseByKey.has(key)) baseByKey.set(key, []);
+    baseByKey.get(key).push(entry);
+  }
+
+  // The workspace's own registrations.
+  const present = [];
+  for (const [event, groups] of Object.entries(wsHooks)) {
+    eventEntries(groups).forEach(({ hook }, index) => {
+      if (!isPlainObject(hook)) return;
+      const name = hookNameFromCommand(hook.command);
+      if (name === null || !shipped.has(name)) {
+        migration.keep.push({ event, index });
+        return;
+      }
+      present.push({ event, name });
+      const baseHere = baseByKey.get(`${event}\u0000${name}`) ?? [];
+      // With no base there is nothing to compare with; with one, a
+      // registration is retired only if it is what shipped for this event.
+      if (baseHooks === null || baseHere.some((entry) => sameRegistration(entry, hook))) {
+        migration.retire.push({ event, index, hook: name });
+      } else {
+        migration.changed.push({ event, hook: name, workspace: hook, base: baseHere[0] ?? null });
+      }
+    });
+  }
+
+  // What the base registered for an event the workspace dropped the hook from.
+  if (baseHooks !== null) {
+    for (const { event, entry } of registrations(baseHooks)) {
+      const name = isPlainObject(entry) ? hookNameFromCommand(entry.command) : null;
+      if (name === null || !shipped.has(name)) continue;
+      if (present.some((p) => p.event === event && p.name === name)) continue;
+      if (present.some((p) => p.name === name)) {
+        migration.changed.push({ event, hook: name, workspace: null, base: entry });
+      }
+    }
+  }
+
+  for (const name of [...shipped].sort()) {
+    if (present.some((p) => p.name === name)) continue;
+    const oldScript = isRegularFileAt(join(absRoot, '.claude', 'hooks', `${name}.mjs`));
+    // With no baseline the old script is the only record that the
+    // workspace's version shipped the hook at all.
+    if (baseline === null && !oldScript) continue;
+    // Moved already: the plugin's copy is installed and the old one is gone.
+    if (!oldScript && isRegularFileAt(join(absRoot, PLUGIN_ROOT, 'hooks', `${name}.mjs`))) continue;
+    migration.disable.push(name);
+  }
+  return migration;
 }
 
 /**

@@ -4,6 +4,7 @@
 import { classifyUpdate, mergeClaudeMd } from './classify-update.mjs';
 import { createHash } from 'node:crypto';
 import {
+  cpSync,
   mkdtempSync,
   mkdirSync,
   writeFileSync,
@@ -132,6 +133,10 @@ console.log('# classify-update');
     readFileSync(join(here, 'classify-update.mjs'), 'utf8'),
   );
   writeFileSync(
+    join(nestedScripts, 'plugin-move.mjs'),
+    readFileSync(join(here, 'plugin-move.mjs'), 'utf8'),
+  );
+  writeFileSync(
     join(nestedScripts, 'build-workspace-context.mjs'),
     readFileSync(join(here, 'build-workspace-context.mjs'), 'utf8'),
   );
@@ -169,6 +174,7 @@ console.log('# classify-update');
       '.claude/lib/session-frontmatter.mjs',
       '.claude/scripts/build-workspace-context.mjs',
       '.claude/scripts/classify-update.mjs',
+      '.claude/scripts/plugin-move.mjs',
       '.claude/scripts/template-baseline.mjs',
       '.claude/scripts/template-modifications.mjs',
       '.claude/skills/new-skill/SKILL.md',
@@ -1792,6 +1798,455 @@ console.log('# classify-update');
   });
 
   for (const root of roots) rmSync(root, { recursive: true, force: true });
+}
+
+
+// 17. The move to the plugin (0.29 → 0.30). A 0.29 workspace holds the
+//     machinery at the top of .claude/ — its skills directly under
+//     .claude/skills/, each other part in a folder of its own — and its
+//     baseline records those paths. The 0.30 payload ships the same files
+//     under .claude/skills/ulysses/. To the classifier a file is the same
+//     file wherever the template keeps it: each is reported in `moved`, keyed
+//     by its plugin path and classified against the old one exactly as an
+//     unmoved file would be — by the workspace's bytes at the old path, the
+//     baseline entry for the old path, and the payload's bytes at the new
+//     one. Nothing is read at the plugin path, which the workspace does not
+//     have yet.
+{
+  const sha = (text) => createHash('sha256').update(text).digest('hex');
+  const PLUGIN = '.claude/skills/ulysses';
+  // A moved file's two spellings, workspace-relative. Under the plugin, a
+  // skill nests in the plugin's own skills/; the other folders keep theirs.
+  const legacy = (key) => `.claude/${key}`;
+  const plugin = (key) => `${PLUGIN}/${key}`;
+
+  // What 0.29 shipped, by .claude/-relative path, and what 0.30 changed.
+  const SHIPPED_029 = {
+    'skills/aside/SKILL.md': '# aside v1\n',
+    'skills/braindump/SKILL.md': '# braindump v1\n',
+    'skills/handoff/SKILL.md': '# handoff v1\n',
+    'skills/promote/SKILL.md': '# promote v1\n',
+    'scripts/chat-record.mjs': '// chat-record v1\n',
+    'scripts/team-roster.mjs': '// team-roster v1\n',
+    'hooks/session-start.mjs': '// session-start v1\n',
+    'hooks/bash-output-advisory.mjs': '// bash-output-advisory v1\n',
+    'hooks/repo-write-detection.mjs': '// repo-write-detection v1\n',
+    'hooks/workspace-update-check.mjs': '// workspace-update-check v1\n',
+    'agents/reviewer.md': '# reviewer v1\n',
+    'lib/freshness.mjs': '// freshness v1\n',
+    'recipes/migrate-from-notion.md': '# from notion v1\n',
+  };
+  const CHANGED_030 = {
+    'scripts/chat-record.mjs': '// chat-record v2\n',
+    'skills/handoff/SKILL.md': '# handoff v2\n',
+  };
+
+  // The command 0.29's settings.json wrote for a hook: the script's path
+  // behind a shell expression, with a cygpath fork for Git Bash on Windows.
+  const OLD_HOOK = (name) => 'node "$(if command -v cygpath >/dev/null 2>&1; then cygpath -u "${CLAUDE_PROJECT_DIR:-$PWD}"; else echo "${CLAUDE_PROJECT_DIR:-$PWD}"; fi)"/.claude/hooks/'
+    + name + '.mjs';
+  const oldHook = (name, extra = {}) => ({ type: 'command', command: OLD_HOOK(name), timeout: 5000, ...extra });
+  // What 0.29 registered, as the template shipped it.
+  const hooks029 = () => ({
+    SessionStart: [{ hooks: [oldHook('workspace-update-check'), oldHook('session-start', { timeout: 30000 })] }],
+    PreToolUse: [{ hooks: [oldHook('workspace-update-check'), oldHook('repo-write-detection'), oldHook('bash-output-advisory')] }],
+  });
+  const settings029 = (hooks) => ({ hooks, permissions: { allow: ['Bash(git:*)'], deny: [] } });
+
+  const put = (base, rel, content) => {
+    mkdirSync(dirname(join(base, rel)), { recursive: true });
+    writeFileSync(join(base, rel), content);
+  };
+  const putJson = (base, rel, value) => put(base, rel, JSON.stringify(value, null, 2) + '\n');
+  const readJson = (base, rel) => JSON.parse(readFileSync(join(base, rel), 'utf8'));
+
+  // A 0.29 workspace with a 0.30 payload staged beside it.
+  function setup029() {
+    const root = mkdtempSync(join(tmpdir(), 'classify-029-'));
+    const payload = join(root, '.workspace-update');
+    for (const [key, content] of Object.entries(SHIPPED_029)) {
+      put(root, legacy(key), content);
+      put(payload, plugin(key), CHANGED_030[key] ?? content);
+    }
+    // A skill of the workspace's own: never shipped by the template.
+    put(root, legacy('skills/my-skill/SKILL.md'), '# mine\n');
+    putJson(root, '.claude/settings.json', settings029(hooks029()));
+    putJson(root, 'workspace.json', { workspace: { name: 'fixture', initialized: true, templateVersion: '0.29.0' }, repos: {} });
+    putJson(root, '.claude/.template-baseline.json', {
+      templateVersion: '0.29.0',
+      files: Object.fromEntries(Object.entries(SHIPPED_029).map(([key, content]) => [legacy(key), sha(content)])),
+    });
+    // What arrived with the plugin itself.
+    put(payload, `${PLUGIN}/.claude-plugin/plugin.json`, '{"name":"ulysses"}\n');
+    putJson(payload, `${PLUGIN}/hooks/hooks.json`, {
+      hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/hooks/session-start.mjs'], timeout: 30 }] }] },
+    });
+    // 0.30's settings.json registers no hooks of its own.
+    putJson(payload, '.claude/settings.json', { permissions: { allow: ['Bash(git:*)'], deny: [] } });
+    putJson(payload, '.manifest.json', { action: 'upgrade', fromVersion: '0.29.0', templateVersion: '0.30.0' });
+    return { root, payload };
+  }
+
+  // The workspace's settings.json, read, changed by `edit`, and written back.
+  function editSettings(root, edit) {
+    const settings = readJson(root, '.claude/settings.json');
+    edit(settings);
+    putJson(root, '.claude/settings.json', settings);
+  }
+  // What the template registered, staged as the merge base.
+  const stageBase = ({ payload }) => putJson(payload, '.template-base/.claude/settings.json', settings029(hooks029()));
+  // The one moved entry for a legacy file, by its old path.
+  const movedFrom = (result, key) => result.moved.find((entry) => entry.from === legacy(key));
+  // A list entry's path: the lists hold plain paths, or { file, … } objects.
+  const pathOf = (entry) => (typeof entry === 'string' ? entry : entry.file);
+  // A moved entry is in no plain list: its plugin path is not installed, and
+  // its old path is accounted for by the move.
+  const assertMovedInNoPlainList = (result, msg) => {
+    const movedFiles = new Set(result.moved.map((entry) => entry.file));
+    const movedFromPaths = new Set(result.moved.map((entry) => entry.from));
+    for (const list of ['new', 'identical', 'updated', 'differs', 'localOnly', 'deletedLocally', 'removed']) {
+      assertTrue(
+        result[list].every((entry) => !movedFiles.has(pathOf(entry)) && !movedFromPaths.has(pathOf(entry))),
+        `${msg}: no moved path is in the plain "${list}" list (${JSON.stringify(result[list])})`,
+      );
+    }
+  };
+
+  // ---- movedUnedited ----
+  // A file the workspace never touched is `identical` when the template did
+  // not touch it either, and `updated` when the payload changed it.
+  {
+    const { root } = setup029();
+    const result = classifyUpdate({ root });
+    assertEq(result.moved.map((entry) => entry.file),
+      Object.keys(SHIPPED_029).map(plugin).sort(),
+      'movedUnedited: every file the baseline records at a legacy path is one moved entry, keyed by its plugin path');
+    assertEq(movedFrom(result, 'skills/aside/SKILL.md'),
+      { file: plugin('skills/aside/SKILL.md'), from: legacy('skills/aside/SKILL.md'), kind: 'identical' },
+      'movedUnedited: an untouched file is moved as identical');
+    assertEq(movedFrom(result, 'scripts/chat-record.mjs'),
+      { file: plugin('scripts/chat-record.mjs'), from: legacy('scripts/chat-record.mjs'), kind: 'updated' },
+      'movedUnedited: an untouched file the payload changed is moved as updated');
+    for (const key of ['hooks/session-start.mjs', 'agents/reviewer.md', 'lib/freshness.mjs', 'recipes/migrate-from-notion.md']) {
+      assertEq(movedFrom(result, key)?.kind, 'identical', `movedUnedited: ${key.split('/')[0]} move like the rest`);
+    }
+    // The files that arrived with the plugin have no old location: new.
+    assertEq(result.new, [`${PLUGIN}/.claude-plugin/plugin.json`, `${PLUGIN}/hooks/hooks.json`],
+      'movedUnedited: the plugin manifest and its hook registration are new');
+    // A path the move takes is never a removal.
+    assertEq(result.removed, [{ file: legacy('skills/my-skill/SKILL.md'), userOwned: true }],
+      'movedUnedited: no moved path is in removed — only the workspace\'s own skill is, and as its own');
+    for (const list of ['identical', 'updated', 'differs', 'localOnly', 'deletedLocally']) {
+      assertEq(result[list], [], `movedUnedited: the plain "${list}" list is empty — a moved file is reported in moved`);
+    }
+    assertTrue(existsSync(join(root, legacy('skills/aside/SKILL.md'))) && !existsSync(join(root, plugin('skills/aside/SKILL.md'))),
+      'movedUnedited: classifying moves nothing');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- movedLocalEditTemplateUnchanged ----
+  // A local edit to a file the template did not touch: the workspace's own
+  // difference, informational, as it would be unmoved.
+  {
+    const { root } = setup029();
+    put(root, legacy('skills/braindump/SKILL.md'), '# braindump v1\n\n## Our own step\n');
+    const result = classifyUpdate({ root });
+    assertEq(movedFrom(result, 'skills/braindump/SKILL.md'),
+      { file: plugin('skills/braindump/SKILL.md'), from: legacy('skills/braindump/SKILL.md'), kind: 'localOnly' },
+      'movedLocalEditTemplateUnchanged: a local edit to an unchanged file is moved as localOnly');
+    assertMovedInNoPlainList(result, 'movedLocalEditTemplateUnchanged');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- movedEditedBothSides ----
+  // Edited here and changed in the template: the one kind that needs a
+  // decision. A registered reason rides along, read from the old path's key.
+  {
+    const { root } = setup029();
+    put(root, legacy('skills/handoff/SKILL.md'), '# handoff v1\n\n## Our own step\n');
+    const result = classifyUpdate({ root });
+    assertEq(movedFrom(result, 'skills/handoff/SKILL.md'),
+      { file: plugin('skills/handoff/SKILL.md'), from: legacy('skills/handoff/SKILL.md'), kind: 'differs' },
+      'movedEditedBothSides: a file edited on both sides is moved as differs');
+    assertMovedInNoPlainList(result, 'movedEditedBothSides');
+
+    putJson(root, '.claude/template-modifications.json', { modifications: { 'skills/handoff/SKILL.md': 'our handoff flow' } });
+    const withReason = classifyUpdate({ root });
+    assertEq(movedFrom(withReason, 'skills/handoff/SKILL.md'),
+      { file: plugin('skills/handoff/SKILL.md'), from: legacy('skills/handoff/SKILL.md'), kind: 'differs', reason: 'our handoff flow' },
+      'movedEditedBothSides: the reason registered for the old path follows the file');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- movedDeletedLocally ----
+  // The baseline records the file and the payload still ships it, but the
+  // workspace's copy is gone.
+  {
+    const { root } = setup029();
+    rmSync(join(root, legacy('skills/promote/SKILL.md')));
+    const result = classifyUpdate({ root });
+    assertEq(movedFrom(result, 'skills/promote/SKILL.md'),
+      { file: plugin('skills/promote/SKILL.md'), from: legacy('skills/promote/SKILL.md'), kind: 'deletedLocally' },
+      'movedDeletedLocally: a file deleted here is moved as deletedLocally');
+    assertEq(result.deletedLocally, [], 'movedDeletedLocally: it is not in the plain deletedLocally list too');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- movedCrlfIsUnedited ----
+  // A Windows checkout stores CRLF where the payload ships LF. That is the
+  // template's own file, not an edit.
+  {
+    const { root } = setup029();
+    put(root, legacy('scripts/team-roster.mjs'), '// team-roster v1\r\n');
+    const result = classifyUpdate({ root });
+    assertEq(movedFrom(result, 'scripts/team-roster.mjs')?.kind, 'identical',
+      'movedCrlfIsUnedited: a CRLF checkout of an untouched file is moved as identical, never differs');
+    // And with the payload's line endings kept in the baseline: CRLF against
+    // a baseline written from LF bytes is still the shipped file.
+    put(root, legacy('scripts/team-roster.mjs'), '// team-roster v1\r\n// a line only in v2\r\n');
+    const edited = classifyUpdate({ root });
+    assertEq(movedFrom(edited, 'scripts/team-roster.mjs')?.kind, 'localOnly',
+      'movedCrlfIsUnedited: a real edit on top of CRLF is still seen for what it is');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- movedDiffersWithoutBase ----
+  // Offline, no merge base is staged. A file edited on both sides is still
+  // `differs` — the kind does not depend on the base — and nothing else
+  // about the move changes.
+  {
+    const { root, payload } = setup029();
+    put(root, legacy('skills/handoff/SKILL.md'), '# handoff v1\n\n## Our own step\n');
+    assertTrue(!existsSync(join(payload, '.template-base')), 'movedDiffersWithoutBase: no base is staged');
+    const result = classifyUpdate({ root });
+    assertEq(movedFrom(result, 'skills/handoff/SKILL.md')?.kind, 'differs',
+      'movedDiffersWithoutBase: with no base the entry is differs');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- userOwnedSkillStays ----
+  // A skill of the workspace's own has no baseline record: the template
+  // never shipped it, so it is nobody's to move. It stays where it is and is
+  // reported as the workspace's — never moved, never offered for deletion.
+  {
+    const { root } = setup029();
+    // Even when the payload happens to ship a skill of that name from now on.
+    put(join(root, '.workspace-update'), plugin('skills/my-skill/SKILL.md'), '# theirs\n');
+    const result = classifyUpdate({ root });
+    assertTrue(!result.moved.some((entry) => entry.from === legacy('skills/my-skill/SKILL.md') || entry.file === plugin('skills/my-skill/SKILL.md')),
+      'userOwnedSkillStays: the workspace\'s own skill is in no moved entry');
+    assertEq(result.new, [`${PLUGIN}/.claude-plugin/plugin.json`, `${PLUGIN}/hooks/hooks.json`, plugin('skills/my-skill/SKILL.md')],
+      'userOwnedSkillStays: a payload skill with no baseline record is simply new');
+    assertEq(result.removed, [{ file: legacy('skills/my-skill/SKILL.md'), userOwned: true }],
+      'userOwnedSkillStays: it is not a plain removal — it is the workspace\'s own');
+    assertTrue(existsSync(join(root, legacy('skills/my-skill/SKILL.md'))) && readFileSync(join(root, legacy('skills/my-skill/SKILL.md')), 'utf8') === '# mine\n',
+      'userOwnedSkillStays: and it is where it was, as it was');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- the hook registrations ----
+  // A 0.29 settings.json holds the registrations its template wrote, each
+  // naming a script under .claude/hooks/ that the move takes away. The
+  // plugin registers those hooks itself now, so each such registration is
+  // retired: left in place, it would fire twice or fail on the deleted
+  // file. A registration is named by its event and its index among that
+  // event's entries, counted across its matcher groups.
+
+  // The five registrations 0.29 shipped, as the classifier reports them.
+  const SHIPPED_REGISTRATIONS = [
+    ['SessionStart', 0, 'workspace-update-check'],
+    ['SessionStart', 1, 'session-start'],
+    ['PreToolUse', 0, 'workspace-update-check'],
+    ['PreToolUse', 1, 'repo-write-detection'],
+    ['PreToolUse', 2, 'bash-output-advisory'],
+  ];
+  const asRegistrations = (list) => list.map((entry) => [entry.event, entry.index, entry.hook]);
+
+  // ---- retireShippedHooks ----
+  {
+    const { root } = setup029();
+    const result = classifyUpdate({ root });
+    assertEq(result.hookMigration, {
+      retire: SHIPPED_REGISTRATIONS.map(([event, index, hook]) => ({ event, index, hook })),
+      disable: [],
+      changed: [],
+      keep: [],
+    }, 'retireShippedHooks: every registration of a shipped hook is retired, by event and index; nothing else moves');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- retireWithoutBase ----
+  // Offline, nothing is staged to compare a registration with. Retirement
+  // does not depend on it: a registration that names a shipped hook goes,
+  // however the workspace may have changed it.
+  {
+    const { root, payload } = setup029();
+    assertTrue(!existsSync(join(payload, '.template-base')), 'retireWithoutBase: no base is staged');
+    editSettings(root, (settings) => { settings.hooks.SessionStart[0].hooks[1].timeout = 60000; });
+    const result = classifyUpdate({ root });
+    assertEq(asRegistrations(result.hookMigration.retire), SHIPPED_REGISTRATIONS,
+      'retireWithoutBase: every shipped registration is retired with no base to compare against');
+    assertEq([result.hookMigration.changed, result.hookMigration.disable, result.hookMigration.keep], [[], [], []],
+      'retireWithoutBase: nothing can be called changed, and every shipped hook is still registered');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- removedHookBecomesDisabled ----
+  // A shipped registration the workspace deleted was switched off on
+  // purpose. Left as it is, the plugin would start running that hook again,
+  // so its name is reported as one to disable.
+  {
+    const { root } = setup029();
+    editSettings(root, (settings) => {
+      settings.hooks.PreToolUse[0].hooks = settings.hooks.PreToolUse[0].hooks.filter((hook) => !hook.command.includes('bash-output-advisory'));
+    });
+    const result = classifyUpdate({ root });
+    assertEq(result.hookMigration.disable, ['bash-output-advisory'],
+      'removedHookBecomesDisabled: a shipped hook with no registration left is reported to be disabled');
+    assertEq(asRegistrations(result.hookMigration.retire), SHIPPED_REGISTRATIONS.slice(0, 4),
+      'removedHookBecomesDisabled: the four registrations that remain are still retired');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- changedMatcherIsChanged ----
+  // With the merge base staged, a registration the workspace changed —
+  // another timeout, a matcher of its own — is a decision of its own, not
+  // one to retire unseen: it is reported as changed, beside what shipped.
+  {
+    const fx = setup029();
+    stageBase(fx);
+    editSettings(fx.root, (settings) => { Object.assign(settings.hooks.PreToolUse[0].hooks[1], { timeout: 15000, matcher: 'Edit' }); });
+    const result = classifyUpdate({ root: fx.root });
+    const base = oldHook('repo-write-detection');
+    assertEq(result.hookMigration.changed, [{
+      event: 'PreToolUse',
+      hook: 'repo-write-detection',
+      workspace: { ...base, timeout: 15000, matcher: 'Edit' },
+      base,
+    }], 'changedMatcherIsChanged: a changed registration is reported with what the workspace holds and what shipped');
+    assertEq(asRegistrations(result.hookMigration.retire),
+      SHIPPED_REGISTRATIONS.filter(([, , hook]) => hook !== 'repo-write-detection'),
+      'changedMatcherIsChanged: and is not retired');
+    assertEq(result.hookMigration.disable, [], 'changedMatcherIsChanged: it counts as registered — the hook is not disabled');
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+
+  // ---- partialHookRemovalIsChanged ----
+  // workspace-update-check was registered on two events. The workspace
+  // removed it from one and left the other: that is a change to ask about,
+  // not a hook switched off.
+  {
+    const fx = setup029();
+    stageBase(fx);
+    editSettings(fx.root, (settings) => { settings.hooks.PreToolUse[0].hooks.splice(0, 1); });
+    const result = classifyUpdate({ root: fx.root });
+    assertEq(result.hookMigration.disable, [], 'partialHookRemovalIsChanged: a hook still registered on one event is not disabled');
+    assertEq(result.hookMigration.changed, [{
+      event: 'PreToolUse',
+      hook: 'workspace-update-check',
+      workspace: null,
+      base: oldHook('workspace-update-check'),
+    }], 'partialHookRemovalIsChanged: the registration that is gone is reported as changed, with what shipped');
+    assertEq(asRegistrations(result.hookMigration.retire), [
+      ['SessionStart', 0, 'workspace-update-check'],
+      ['SessionStart', 1, 'session-start'],
+      ['PreToolUse', 0, 'repo-write-detection'],
+      ['PreToolUse', 1, 'bash-output-advisory'],
+    ], 'partialHookRemovalIsChanged: the registration that remains is still retired, and the others with it');
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+
+  // ---- a shipped hook on an event of the workspace's own ----
+  // The workspace registered a shipped hook where the template never did.
+  // Nothing shipped to compare it with: changed, with no base.
+  {
+    const fx = setup029();
+    stageBase(fx);
+    editSettings(fx.root, (settings) => { settings.hooks.PostToolUse = [{ hooks: [oldHook('session-start')] }]; });
+    const result = classifyUpdate({ root: fx.root });
+    assertEq(result.hookMigration.changed, [{ event: 'PostToolUse', hook: 'session-start', workspace: oldHook('session-start'), base: null }],
+      'a shipped hook on an event the template never registered it on is changed, with no base');
+    assertEq(asRegistrations(result.hookMigration.retire), SHIPPED_REGISTRATIONS,
+      'and the registrations where the template put it are retired as before');
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+
+  // ---- userHookKept ----
+  // A registration the workspace added itself names no shipped hook — or
+  // names a hook file of its own. It is the workspace's: kept, and named so
+  // the skill can say it was left alone.
+  {
+    const { root } = setup029();
+    put(root, legacy('hooks/my-guard.mjs'), '// ours\n');
+    editSettings(root, (settings) => {
+      settings.hooks.PostToolUse = [{ hooks: [{ type: 'command', command: OLD_HOOK('my-guard') }] }];
+      settings.hooks.SessionStart.push({ matcher: 'startup', hooks: [{ type: 'command', command: 'echo hi' }] });
+    });
+    const result = classifyUpdate({ root });
+    assertEq(result.hookMigration.keep, [{ event: 'SessionStart', index: 2 }, { event: 'PostToolUse', index: 0 }],
+      'userHookKept: the workspace\'s own registrations are kept, across matcher groups');
+    assertEq(asRegistrations(result.hookMigration.retire), SHIPPED_REGISTRATIONS, 'userHookKept: the shipped ones are retired as before');
+    assertTrue(result.removed.some((entry) => entry.file === legacy('hooks/my-guard.mjs') && entry.userOwned === true),
+      'userHookKept: the hook file of the workspace\'s own is the workspace\'s, not a removal');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- no baseline: the payload's registration says what shipped ----
+  // A workspace that predates baselines has no record of what its version
+  // shipped. The payload's hooks.json still says which hooks are the
+  // template's, so their registrations are retired. For a hook with no
+  // registration left, the old script on disk is the evidence that the
+  // workspace's version shipped it; without it, a hook added after that
+  // version would be switched off for never having been on.
+  {
+    const { root, payload } = setup029();
+    rmSync(join(root, '.claude', '.template-baseline.json'));
+    // The staged hooks.json names one hook: only that one is known to ship.
+    const oneKnown = classifyUpdate({ root });
+    assertEq(asRegistrations(oneKnown.hookMigration.retire), [['SessionStart', 1, 'session-start']],
+      'with no baseline, a registration is retired when the payload\'s hooks.json names its hook');
+    assertEq(oneKnown.hookMigration.keep, [
+      { event: 'SessionStart', index: 0 }, { event: 'PreToolUse', index: 0 }, { event: 'PreToolUse', index: 1 }, { event: 'PreToolUse', index: 2 },
+    ], 'with no baseline, a registration naming any other hook is kept');
+    assertEq(oneKnown.hookMigration.disable, [], 'with no baseline, a registered hook is not disabled');
+
+    // The payload's registration is in exec form, naming each script through
+    // the plugin root.
+    const pluginHook = (name) => ({ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/hooks/' + name + '.mjs'], timeout: 5 });
+    putJson(payload, `${PLUGIN}/hooks/hooks.json`, {
+      hooks: {
+        SessionStart: [{ hooks: [pluginHook('workspace-update-check'), pluginHook('session-start')] }],
+        PreToolUse: [{ hooks: [pluginHook('workspace-update-check'), pluginHook('repo-write-detection'), pluginHook('bash-output-advisory')] }],
+      },
+    });
+    editSettings(root, (settings) => { delete settings.hooks.PreToolUse; });
+    // bash-output-advisory never reached this workspace: there is no script.
+    rmSync(join(root, legacy('hooks/bash-output-advisory.mjs')));
+    const allFour = classifyUpdate({ root });
+    assertEq(allFour.hookMigration.retire.map((entry) => entry.hook), ['workspace-update-check', 'session-start'],
+      'a payload naming all four hooks: the two still registered are retired');
+    assertEq(allFour.hookMigration.disable, ['repo-write-detection'],
+      'with no baseline, a hook with no registration left is disabled when its old script is on disk, and not when the workspace never had it');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- already on the plugin ----
+  // A workspace that has made the move holds no old registration, and the
+  // plugin's own copies of the hooks are installed. Its baseline may still
+  // record the old paths until the update rewrites it; that record is stale
+  // and says nothing: no hook is retired and none is disabled. A hook the
+  // workspace switched off before is its own list's business.
+  {
+    const { root, payload } = setup029();
+    for (const key of Object.keys(SHIPPED_029)) rmSync(join(root, legacy(key)), { recursive: true, force: true });
+    cpSync(join(payload, PLUGIN), join(root, PLUGIN), { recursive: true });
+    editSettings(root, (settings) => { delete settings.hooks; });
+    const result = classifyUpdate({ root });
+    assertEq(result.moved, [], 'a workspace already on the plugin has nothing left to move');
+    assertEq(result.hookMigration, { retire: [], disable: [], changed: [], keep: [] },
+      'already on the plugin: a stale baseline record of the old paths retires nothing and disables nothing');
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 console.log('');
