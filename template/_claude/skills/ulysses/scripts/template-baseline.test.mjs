@@ -244,6 +244,50 @@ console.log('# template-baseline');
   rmSync(root, { recursive: true, force: true });
 }
 
+
+// 10. baselineCarriesDeclinedMovedEntry — a file that moved into the plugin
+//     kept its old entry under the path it had before, so that is where a
+//     declined update is recognised: the workspace's copy, now at the plugin
+//     path, still holds the old baseline's content, and the entry stays the
+//     old hash for the file to present as `updated` again. An applied file
+//     and a kept local edit record the payload hash as before.
+{
+  const OLD = '.claude/scripts/x.mjs';
+  const NEW = '.claude/skills/ulysses/scripts/x.mjs';
+  function build(installed) {
+    const root = mkdtempSync(join(tmpdir(), 'baseline-moved-'));
+    const payload = join(root, '.workspace-update');
+    mkdirSync(join(payload, '.claude', 'skills', 'ulysses', 'scripts'), { recursive: true });
+    writeFileSync(join(payload, NEW), '// v2\n');
+    writeFileSync(join(payload, '.manifest.json'), JSON.stringify({ templateVersion: '0.30.0' }) + '\n');
+    mkdirSync(join(root, '.claude', 'skills', 'ulysses', 'scripts'), { recursive: true });
+    writeFileSync(join(root, NEW), installed);
+    // The previous baseline is a 0.29 one: it knows the file at the old path.
+    writeFileSync(join(root, '.claude', '.template-baseline.json'), JSON.stringify({
+      templateVersion: '0.29.0',
+      files: { [OLD]: sha('// v1\n') },
+    }) + '\n');
+    return root;
+  }
+
+  const declined = build('// v1\n');
+  const kept = writeBaseline(declined, join(declined, '.workspace-update'), { version: '0.30.0' });
+  assertEq(kept.files[NEW], sha('// v1\n'),
+    'a declined update of a moved file keeps the OLD hash under the plugin path, read from the old path\'s entry');
+  assertEq(kept.files[OLD], undefined, 'and nothing is recorded at the old path');
+  rmSync(declined, { recursive: true, force: true });
+
+  const edited = build('// mine\n');
+  assertEq(writeBaseline(edited, join(edited, '.workspace-update'), { version: '0.30.0' }).files[NEW], sha('// v2\n'),
+    'a kept local edit of a moved file records the payload hash');
+  rmSync(edited, { recursive: true, force: true });
+
+  const applied = build('// v2\n');
+  assertEq(writeBaseline(applied, join(applied, '.workspace-update'), { version: '0.30.0' }).files[NEW], sha('// v2\n'),
+    'an applied file records the payload hash');
+  rmSync(applied, { recursive: true, force: true });
+}
+
 console.log('');
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

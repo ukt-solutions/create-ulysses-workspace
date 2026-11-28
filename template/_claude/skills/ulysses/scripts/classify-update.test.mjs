@@ -2231,11 +2231,12 @@ console.log('# classify-update');
   }
 
   // ---- already on the plugin ----
-  // A workspace that has made the move holds no old registration, and the
-  // plugin's own copies of the hooks are installed. Its baseline may still
-  // record the old paths until the update rewrites it; that record is stale
-  // and says nothing: no hook is retired and none is disabled. A hook the
-  // workspace switched off before is its own list's business.
+  // A workspace that has made the move holds no old registration. Its
+  // baseline may still record the old paths until the update rewrites it;
+  // that record is stale and says nothing: no hook is retired and none is
+  // disabled — a registration set with nothing left in it is no evidence
+  // that anything was switched off. A hook the workspace switched off before
+  // is its own list's business.
   {
     const { root, payload } = setup029();
     for (const key of Object.keys(SHIPPED_029)) rmSync(join(root, legacy(key)), { recursive: true, force: true });
@@ -2246,6 +2247,244 @@ console.log('# classify-update');
     assertEq(result.hookMigration, { retire: [], disable: [], changed: [], keep: [] },
       'already on the plugin: a stale baseline record of the old paths retires nothing and disables nothing');
     rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- applying the move ----
+  // Both apply modes classify the workspace again as they start, so they act
+  // on what is there now, and print JSON. They write only under the root
+  // they are given.
+  const runCli = (args) => {
+    const r = spawnSync(process.execPath, [join(here, 'classify-update.mjs'), ...args], { cwd: tmpdir(), encoding: 'utf8' });
+    let json = null;
+    try { json = JSON.parse(r.stdout); } catch { /* the case reads stderr */ }
+    return { status: r.status, json, stderr: r.stderr };
+  };
+  // The files under a folder of the workspace, as workspace-relative paths.
+  const filesUnder = (root, rel) => {
+    const dir = join(root, rel);
+    if (!existsSync(dir)) return null;
+    return readdirSync(dir, { withFileTypes: true })
+      .flatMap((entry) => (entry.isDirectory() ? filesUnder(root, `${rel}/${entry.name}`).map((f) => `${entry.name}/${f}`) : [entry.name]))
+      .sort();
+  };
+
+  // ---- applyMovesWritesAndDeletes ----
+  // --apply-moves does what the batch kinds say, and only those: the
+  // payload's bytes for identical and updated, the workspace's own for
+  // localOnly. Then the old copy goes, and a legacy folder the move has
+  // emptied goes with it. differs and deletedLocally are listed and left
+  // alone, and so is everything of the workspace's own.
+  {
+    const { root } = setup029();
+    const braindumpLocal = '# braindump v1\n\n## Our own step\n';
+    const handoffLocal = '# handoff v1\n\n## Our own step\n';
+    put(root, legacy('skills/braindump/SKILL.md'), braindumpLocal);
+    put(root, legacy('skills/handoff/SKILL.md'), handoffLocal);
+    rmSync(join(root, legacy('skills/promote/SKILL.md')));
+    // A script of the workspace's own, in a folder the move would else empty.
+    put(root, legacy('scripts/my-helper.mjs'), '// ours\n');
+
+    const r = runCli(['--apply-moves', '--root', root]);
+    assertEq(r.status, 0, `applyMovesWritesAndDeletes: --apply-moves exits 0 (stderr: ${r.stderr.trim().slice(0, 200)})`);
+    assertEq(r.json.moved.map((entry) => [entry.file, entry.kind]), [
+      [plugin('agents/reviewer.md'), 'identical'],
+      [plugin('hooks/bash-output-advisory.mjs'), 'identical'],
+      [plugin('hooks/repo-write-detection.mjs'), 'identical'],
+      [plugin('hooks/session-start.mjs'), 'identical'],
+      [plugin('hooks/workspace-update-check.mjs'), 'identical'],
+      [plugin('lib/freshness.mjs'), 'identical'],
+      [plugin('recipes/migrate-from-notion.md'), 'identical'],
+      [plugin('scripts/chat-record.mjs'), 'updated'],
+      [plugin('scripts/team-roster.mjs'), 'identical'],
+      [plugin('skills/aside/SKILL.md'), 'identical'],
+      [plugin('skills/braindump/SKILL.md'), 'localOnly'],
+    ], 'applyMovesWritesAndDeletes: the three batch kinds are applied, and only those');
+    assertEq(r.json.skipped.map((entry) => [entry.file, entry.kind]), [
+      [plugin('skills/handoff/SKILL.md'), 'differs'],
+      [plugin('skills/promote/SKILL.md'), 'deletedLocally'],
+    ], 'applyMovesWritesAndDeletes: differs and deletedLocally are listed as skipped');
+
+    // What landed at the plugin paths, and from which side.
+    assertEq(readFileSync(join(root, plugin('skills/aside/SKILL.md')), 'utf8'), '# aside v1\n',
+      'applyMovesWritesAndDeletes: an identical file lands from the payload');
+    assertEq(readFileSync(join(root, plugin('scripts/chat-record.mjs')), 'utf8'), '// chat-record v2\n',
+      'applyMovesWritesAndDeletes: an updated file takes the payload\'s change');
+    assertEq(readFileSync(join(root, plugin('skills/braindump/SKILL.md')), 'utf8'), braindumpLocal,
+      'applyMovesWritesAndDeletes: a local edit is carried over in the workspace\'s own bytes — never overwritten');
+
+    // What was left alone.
+    assertTrue(!existsSync(join(root, plugin('skills/handoff/SKILL.md')))
+      && readFileSync(join(root, legacy('skills/handoff/SKILL.md')), 'utf8') === handoffLocal,
+    'applyMovesWritesAndDeletes: a file that differs on both sides is not written and not moved');
+    assertTrue(!existsSync(join(root, plugin('skills/promote/SKILL.md'))),
+      'applyMovesWritesAndDeletes: a file deleted locally is not restored by the move');
+
+    // The old copies are gone, and the folders the move emptied with them.
+    assertEq(filesUnder(root, '.claude'), [
+      '.template-baseline.json',
+      'scripts/my-helper.mjs',
+      'settings.json',
+      'skills/handoff/SKILL.md',
+      'skills/my-skill/SKILL.md',
+      'skills/ulysses/agents/reviewer.md',
+      'skills/ulysses/hooks/bash-output-advisory.mjs',
+      'skills/ulysses/hooks/repo-write-detection.mjs',
+      'skills/ulysses/hooks/session-start.mjs',
+      'skills/ulysses/hooks/workspace-update-check.mjs',
+      'skills/ulysses/lib/freshness.mjs',
+      'skills/ulysses/recipes/migrate-from-notion.md',
+      'skills/ulysses/scripts/chat-record.mjs',
+      'skills/ulysses/scripts/team-roster.mjs',
+      'skills/ulysses/skills/aside/SKILL.md',
+      'skills/ulysses/skills/braindump/SKILL.md',
+    ], 'applyMovesWritesAndDeletes: the emptied folders — hooks, agents, lib, recipes — are pruned; .claude and the folders still holding files stay');
+    assertEq(readFileSync(join(root, legacy('scripts/my-helper.mjs')), 'utf8'), '// ours\n',
+      'applyMovesWritesAndDeletes: a script of the workspace\'s own stays where it works');
+    assertEq(readFileSync(join(root, legacy('skills/my-skill/SKILL.md')), 'utf8'), '# mine\n',
+      'applyMovesWritesAndDeletes: a skill of the workspace\'s own is never moved into the plugin');
+
+    // What is left for the operator, and nothing twice.
+    const after = classifyUpdate({ root });
+    assertEq(after.moved.map((entry) => [entry.file, entry.kind]), [
+      [plugin('skills/handoff/SKILL.md'), 'differs'],
+      [plugin('skills/promote/SKILL.md'), 'deletedLocally'],
+    ], 'applyMovesWritesAndDeletes: afterwards only the two decisions are still to move');
+    assertEq(after.removed, [
+      { file: legacy('scripts/my-helper.mjs'), userOwned: true },
+      { file: legacy('skills/my-skill/SKILL.md'), userOwned: true },
+    ], 'applyMovesWritesAndDeletes: the workspace\'s own files are still reported as its own');
+    const again = runCli(['--apply-moves', '--root', root]);
+    assertEq([again.status, again.json.moved, again.json.skipped.map((entry) => entry.kind)], [0, [], ['differs', 'deletedLocally']],
+      'applyMovesWritesAndDeletes: a second run moves nothing more');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // ---- applyMovesRewritesRegistry ----
+  // The registry's keys follow their files to the plugin paths; localFiles is
+  // left as the workspace wrote it, and an entry that matched a moved path
+  // is reported. Anything else in the file stays.
+  {
+    const { root } = setup029();
+    putJson(root, '.claude/template-modifications.json', {
+      localFiles: ['skills/my-skill/**', 'hooks/**'],
+      modifications: {
+        'scripts/chat-record.mjs': 'our title format',
+        'skills/braindump/SKILL.md': 'our flow',
+        'skills/my-skill/SKILL.md': 'ours',
+        'rules/core.md': 'a rule',
+      },
+      schema: 2,
+    });
+    const r = runCli(['--apply-moves', '--root', root]);
+    assertEq(r.status, 0, `applyMovesRewritesRegistry: exits 0 (stderr: ${r.stderr.trim().slice(0, 200)})`);
+    assertEq(r.json.registry, {
+      rewritten: [
+        ['scripts/chat-record.mjs', 'skills/ulysses/scripts/chat-record.mjs'],
+        ['skills/braindump/SKILL.md', 'skills/ulysses/skills/braindump/SKILL.md'],
+      ],
+      localFilesHits: ['hooks/**'],
+    }, 'applyMovesRewritesRegistry: the moved keys are rewritten and reported, and so is the localFiles glob that matched a moved path');
+    assertEq(readJson(root, '.claude/template-modifications.json'), {
+      localFiles: ['skills/my-skill/**', 'hooks/**'],
+      modifications: {
+        'skills/ulysses/scripts/chat-record.mjs': 'our title format',
+        'skills/ulysses/skills/braindump/SKILL.md': 'our flow',
+        'skills/my-skill/SKILL.md': 'ours',
+        'rules/core.md': 'a rule',
+      },
+      schema: 2,
+    }, 'applyMovesRewritesRegistry: keys of moved files name the plugin paths; the rest of the file is as it was');
+    // The reason is found where the file is now. Until the update ends it is
+    // the old baseline that is on disk, recording the old path, so a fresh
+    // edit at the plugin path is one to ask about — with its reason.
+    put(root, plugin('skills/braindump/SKILL.md'), '# braindump v1\n\n## Our own step\n');
+    const after = classifyUpdate({ root });
+    assertEq(after.differs, [{ file: plugin('skills/braindump/SKILL.md'), reason: 'our flow' }],
+      'applyMovesRewritesRegistry: after the move the registered reason is read at the plugin path');
+
+    // A registry that does not parse stops the move before anything is written.
+    const broken = setup029();
+    put(broken.root, '.claude/template-modifications.json', '{ not json\n');
+    const refused = runCli(['--apply-moves', '--root', broken.root]);
+    assertEq(refused.status, 1, 'applyMovesRewritesRegistry: an unparseable registry is refused with exit 1');
+    assertTrue(refused.stderr.includes('template-modifications.json'), 'applyMovesRewritesRegistry: the refusal names the registry');
+    assertTrue(existsSync(join(broken.root, legacy('skills/aside/SKILL.md'))) && !existsSync(join(broken.root, plugin('skills/aside/SKILL.md'))),
+      'applyMovesRewritesRegistry: nothing was moved');
+    rmSync(root, { recursive: true, force: true });
+    rmSync(broken.root, { recursive: true, force: true });
+  }
+
+  // ---- applyHookMigration ----
+  // --apply-hook-migration takes the retired registrations out of
+  // settings.json and records the disabled hooks in workspace.json. A
+  // registration of the workspace's own stays where it is, an event with
+  // nothing left goes, and the list already in workspace.json is kept.
+  {
+    const { root } = setup029();
+    editSettings(root, (settings) => {
+      settings.hooks.PreToolUse[0].hooks = settings.hooks.PreToolUse[0].hooks.filter((hook) => !hook.command.includes('bash-output-advisory'));
+      // A registration of the workspace's own, in a second matcher group.
+      settings.hooks.SessionStart.push({ matcher: 'startup', hooks: [{ type: 'command', command: 'echo hi from us' }] });
+    });
+    putJson(root, 'workspace.json', {
+      workspace: { name: 'fixture', initialized: true, templateVersion: '0.29.0', disabledHooks: ['subagent-start'] },
+      repos: { app: {} },
+    });
+
+    const r = runCli(['--apply-hook-migration', '--root', root]);
+    assertEq(r.status, 0, `applyHookMigration: exits 0 (stderr: ${r.stderr.trim().slice(0, 200)})`);
+    assertEq(r.json.retired, [
+      { event: 'SessionStart', index: 0, hook: 'workspace-update-check' },
+      { event: 'SessionStart', index: 1, hook: 'session-start' },
+      { event: 'PreToolUse', index: 0, hook: 'workspace-update-check' },
+      { event: 'PreToolUse', index: 1, hook: 'repo-write-detection' },
+    ], 'applyHookMigration: the retired registrations are reported');
+    assertEq(r.json.disabled, ['subagent-start', 'bash-output-advisory'], 'applyHookMigration: the list as it now stands, the old entry kept');
+    assertEq(r.json.changed, [], 'applyHookMigration: nothing was changed');
+
+    const settings = readJson(root, '.claude/settings.json');
+    assertEq(settings.hooks, {
+      SessionStart: [{ matcher: 'startup', hooks: [{ type: 'command', command: 'echo hi from us' }] }],
+    }, 'applyHookMigration: the user\'s hook is kept in its own group, and an event with nothing left is dropped');
+    assertTrue(!JSON.stringify(settings).includes('.claude/hooks/'), 'applyHookMigration: settings.json has no shipped-hook entry');
+    assertEq(settings.permissions, { allow: ['Bash(git:*)'], deny: [] }, 'applyHookMigration: everything else in settings.json is as it was');
+    assertEq(readJson(root, 'workspace.json'), {
+      workspace: { name: 'fixture', initialized: true, templateVersion: '0.29.0', disabledHooks: ['subagent-start', 'bash-output-advisory'] },
+      repos: { app: {} },
+    }, 'applyHookMigration: disabledHooks is merged without a duplicate and with the existing entry first');
+
+    const again = runCli(['--apply-hook-migration', '--root', root]);
+    assertEq([again.status, again.json.retired, again.json.disabled], [0, [], ['subagent-start', 'bash-output-advisory']],
+      'applyHookMigration: a second run retires nothing more and adds nothing twice');
+    assertEq(readJson(root, '.claude/settings.json'), settings, 'applyHookMigration: and leaves settings.json as it was');
+
+    // A changed registration is the operator's to decide: it is left in place.
+    const changedFx = setup029();
+    stageBase(changedFx);
+    editSettings(changedFx.root, (settings) => { settings.hooks.PreToolUse[0].hooks[1].timeout = 15000; });
+    const changed = runCli(['--apply-hook-migration', '--root', changedFx.root]);
+    assertEq(changed.json.changed.map((entry) => entry.hook), ['repo-write-detection'], 'applyHookMigration: the changed registration is reported');
+    assertEq(readJson(changedFx.root, '.claude/settings.json').hooks,
+      { PreToolUse: [{ hooks: [{ ...oldHook('repo-write-detection'), timeout: 15000 }] }] },
+      'applyHookMigration: and is still in settings.json afterwards');
+
+    // When every registration was shipped, the hooks key goes entirely.
+    const allShipped = setup029();
+    runCli(['--apply-hook-migration', '--root', allShipped.root]);
+    assertEq(readJson(allShipped.root, '.claude/settings.json'), { permissions: { allow: ['Bash(git:*)'], deny: [] } },
+      'applyHookMigration: a settings.json left with no registration loses its hooks key');
+
+    // A hook to disable that cannot be recorded stops the migration before
+    // settings.json is touched.
+    const broken = setup029();
+    editSettings(broken.root, (settings) => { delete settings.hooks.PreToolUse; });
+    put(broken.root, 'workspace.json', '{ not json\n');
+    const refused = runCli(['--apply-hook-migration', '--root', broken.root]);
+    assertEq(refused.status, 1, 'applyHookMigration: an unparseable workspace.json is refused with exit 1');
+    assertTrue(refused.stderr.includes('workspace.json'), 'applyHookMigration: the refusal names workspace.json');
+    assertEq(readJson(broken.root, '.claude/settings.json').hooks.SessionStart[0].hooks.length, 2,
+      'applyHookMigration: settings.json was not touched');
+    for (const r of [root, changedFx.root, allShipped.root, broken.root]) rmSync(r, { recursive: true, force: true });
   }
 }
 

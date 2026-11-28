@@ -875,7 +875,8 @@ console.log('# maintenance-audit');
   const payloadClaude = join(root, '.workspace-update', '.claude');
   const nestedScripts = join(payloadClaude, 'scripts');
   mkdirSync(nestedScripts, { recursive: true });
-  for (const f of ['maintenance-audit.mjs', 'context-footprint.mjs', 'build-workspace-context.mjs', 'template-baseline.mjs', 'template-modifications.mjs']) {
+  // plugin-move.mjs comes along for template-baseline.mjs, which imports it.
+  for (const f of ['maintenance-audit.mjs', 'context-footprint.mjs', 'build-workspace-context.mjs', 'template-baseline.mjs', 'template-modifications.mjs', 'plugin-move.mjs']) {
     writeFileSync(join(nestedScripts, f), readFileSync(join(here, f), 'utf8'));
   }
   mkdirSync(join(payloadClaude, 'lib'), { recursive: true });

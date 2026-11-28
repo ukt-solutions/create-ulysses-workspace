@@ -54,6 +54,9 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+// Where a file sat before the plugin. A file that moved into it left its old
+// baseline entry under the old path.
+import { legacyPath } from './plugin-move.mjs';
 
 export const BASELINE_PATH = '.claude/.template-baseline.json';
 
@@ -207,10 +210,13 @@ export function buildBaseline(sourceDir, { pairs = LIVE_PAIRS, version = null } 
  * they were for unapplied updates: a file whose workspace content still
  * matches the old baseline while the payload ships something new (a declined
  * `updated` batch) keeps the OLD entry, so the next update still offers the
- * change instead of filing the file away as a local edit. The previous
- * baseline defaults to <root>/.claude/.template-baseline.json; pass
- * opts.previous to override (the worktree flow reads the payload's
- * reconstructed baseline when the root has none of its own).
+ * change instead of filing the file away as a local edit. The old entry is
+ * read under the file's own path, or — for a file that moved into the
+ * plugin, when the previous baseline is one from before the move — under the
+ * path it had then. The previous baseline defaults to
+ * <root>/.claude/.template-baseline.json; pass opts.previous to override
+ * (the worktree flow reads the payload's reconstructed baseline when the
+ * root has none of its own).
  */
 export function writeBaseline(root, sourceDir, opts = {}) {
   const absRoot = resolve(root);
@@ -223,7 +229,7 @@ export function writeBaseline(root, sourceDir, opts = {}) {
   const previous = 'previous' in opts ? opts.previous : readBaseline(absRoot);
   if (previous) {
     for (const rel of Object.keys(baseline.files)) {
-      const oldHash = previous.files[rel];
+      const oldHash = previous.files[rel] ?? previous.files[legacyPath(rel) ?? rel];
       if (typeof oldHash !== 'string' || oldHash === baseline.files[rel]) continue;
       const installed = join(absRoot, rel);
       if (existsSync(installed) && hashBytes(readFileSync(installed)) === oldHash) {

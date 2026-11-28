@@ -352,6 +352,95 @@ console.log('# template-merge');
   }
 }
 
+
+// 7. mergeMovedDiffers — a file that moved into the plugin and differs on
+//    both sides. Its three sides are where the move puts them: the
+//    workspace's copy at the old path, the base's copy at the old path, and
+//    the template's at the new one. The merged text lands under the new
+//    path, and the workspace's file is not touched.
+{
+  const PLUGIN = '.claude/skills/ulysses';
+  const OLD = '.claude/skills/handoff/SKILL.md';
+  const NEW = `${PLUGIN}/skills/handoff/SKILL.md`;
+
+  // A 0.29 workspace holding an edited handoff skill, its baseline recording
+  // the skill at the old path, and a 0.30 payload shipping the plugin's copy.
+  function buildMoved({ base = cleanBase, local = cleanLocal, template = cleanTemplate, baselineHash = sha(base ?? '') }) {
+    const root = mkdtempSync(join(tmpdir(), 'template-merge-moved-'));
+    const payload = join(root, '.workspace-update');
+    writeRel(root, OLD, local);
+    writeRel(payload, NEW, template);
+    if (base !== null) writeRel(join(payload, TEMPLATE_BASE_DIR), OLD, base);
+    writeRel(root, '.claude/.template-baseline.json', JSON.stringify({
+      templateVersion: '0.29.0',
+      files: { [OLD]: baselineHash },
+    }, null, 2) + '\n');
+    return { root, payload };
+  }
+
+  // A clean merge: the workspace's edit at the top, the template's at the bottom.
+  {
+    const { root, payload } = buildMoved({});
+    const result = mergeTemplateFiles({ root });
+    assertEq(result.merged, [{ path: NEW, conflicts: 0, out: at(join(payload, MERGED_DIR), NEW) }],
+      'mergeMovedDiffers: a moved file merges cleanly and is reported under the path it moves to');
+    assertEq(readFileSync(at(join(payload, MERGED_DIR), NEW), 'utf8'),
+      'local top\nline1\nline2\nline3\ntemplate bottom\n',
+      'mergeMovedDiffers: both sides are kept');
+    assertEq(readFileSync(at(root, OLD), 'utf8'), cleanLocal,
+      'mergeMovedDiffers: the workspace file is untouched, where it still sits');
+    assertEq([result.conflicted, result.noBase, result.errors], [[], [], []], 'mergeMovedDiffers: nothing else is reported');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // A real conflict is reported under the new path, markers and all.
+  {
+    const { root, payload } = buildMoved({ base: conflictBase, local: conflictLocal, template: conflictTemplate });
+    const result = mergeTemplateFiles({ root });
+    assertEq(result.conflicted.map((entry) => [entry.path, entry.conflicts]), [[NEW, 1]],
+      'mergeMovedDiffers: a conflicting moved file is reported as conflicted, with its count');
+    const text = readFileSync(at(join(payload, MERGED_DIR), NEW), 'utf8');
+    assertTrue(text.includes('<<<<<<< local') && text.includes('>>>>>>> template'),
+      'mergeMovedDiffers: the conflict output marks both sides');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // No base staged — offline, nothing was fetched: there is nothing at the
+  // old path to merge against.
+  {
+    const { root } = buildMoved({ base: null, baselineHash: sha(cleanBase) });
+    const result = mergeTemplateFiles({ root });
+    assertEq(result.noBase, [NEW], 'mergeMovedDiffers: with no base the moved file reports noBase under its new path');
+    assertEq([result.merged, result.conflicted], [[], []], 'mergeMovedDiffers: and nothing is merged');
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // A base is the old path's or it is no base: one staged only at the new
+  // path, and one whose hash the baseline disproves for the old path.
+  {
+    const misplaced = buildMoved({ base: null });
+    writeRel(join(misplaced.payload, TEMPLATE_BASE_DIR), NEW, cleanBase);
+    assertEq(mergeTemplateFiles({ root: misplaced.root }).noBase, [NEW],
+      'mergeMovedDiffers: a base staged at the new path is not the old path\'s base');
+    rmSync(misplaced.root, { recursive: true, force: true });
+
+    const disproved = buildMoved({ baselineHash: sha('tampered\n') });
+    assertEq(mergeTemplateFiles({ root: disproved.root }).noBase, [NEW],
+      'mergeMovedDiffers: a base whose hash the baseline disproves for the old path is no base');
+    rmSync(disproved.root, { recursive: true, force: true });
+  }
+
+  // The reason registered for the old path rides along.
+  {
+    const { root } = buildMoved({});
+    writeRel(root, '.claude/template-modifications.json', JSON.stringify({ modifications: { 'skills/handoff/SKILL.md': 'our handoff flow' } }) + '\n');
+    const result = mergeTemplateFiles({ root });
+    assertEq(result.merged.map((entry) => entry.reason), ['our handoff flow'],
+      'mergeMovedDiffers: the reason registered for the old path is shown with the merge');
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 if (failed > 0) {
   console.error(`${failed} check(s) failed, ${passed} passed`);
   process.exit(1);
