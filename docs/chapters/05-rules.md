@@ -32,7 +32,7 @@ Seven rules ship active and load on every turn. These encode the core convention
 
 **goal-driven-work.md** — Decides when Claude Code's built-in `/goal` command is the right shape for work: when it is multi-phase, has an end state you can verify, and will span more than a turn or two. The rule is the convention layer that keeps phase state durable across turns and resumes. Everything after that decision is the `/goal-driven-work` skill.
 
-Two more rules ship active but load only on matching paths. They are described under [Path-Scoped Rules](#path-scoped-rules).
+One more rule ships active but loads only on matching paths. It is described under [Path-Scoped Rules](#path-scoped-rules).
 
 ## Optional Rules
 

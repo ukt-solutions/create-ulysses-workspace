@@ -80,7 +80,7 @@ A plugin loads under three conditions:
 
 - **The folder is trusted.** Claude Code loads a plugin only from a workspace folder it trusts. On the first run in a workspace, trust the folder if Claude Code asks.
 - **Claude Code is 2.1.331 or later.** That is the first version that loads the plugin. On anything older the folder is only a folder: none of its commands or hooks exists.
-- **The session began after the plugin was installed.** Claude Code picks the plugin up when a session starts. After `--init` installs it, open Claude Code afresh, and after `/workspace-init` finishes, restart so the rules and hooks it installed take effect.
+- **The session began after the plugin was installed.** Claude Code picks the plugin up when a session starts. After `--init` installs it, open Claude Code afresh, and after `/workspace-init` finishes, restart so the rules and settings it installed take effect.
 
 If `/start-work` is unknown in a session, those are the things to check, along with an organization's policy on plugins; `claude plugin list` says whether Claude Code sees the plugin. An ACP host such as Zed does not load the plugin, so none of Ulysses's commands or hooks are available there.
 
@@ -263,7 +263,7 @@ A **yes** installs the batch first, so the plugin's files are in place before an
 
 A **no** stops the update. Nothing is installed and nothing is moved; the workspace is exactly as it was, and the payload stays in place for `/workspace-update` to apply whenever the operator is ready.
 
-Two things are handled around the move, and each has its own section below: a skill edited on both sides gets one question first, and the hook registrations in `settings.json` are settled ahead of the file merge.
+Two things are handled around the move, and each has its own section below: a skill edited on both sides gets one question first, and the hook registrations in `settings.json` are settled before the move runs, while the old hook scripts are still in place.
 
 ### Why a skill shadow exists
 
@@ -274,7 +274,7 @@ The shadow exists so that the operator's edits keep working without being lost o
 Three things follow from the choice:
 
 - **The plugin copy is installed anyway.** Every file of the skill arrives from the payload at its plugin path, and nothing is deleted from the old folder. The shadow owns the bare command, `/{name}`; the namespaced command, `/ulysses:{name}`, reaches the plugin's copy.
-- **The shadow's paths are rewritten.** Its text still names the old locations, so the update rewrites the markdown in that folder: each `.claude/scripts/`, `.claude/hooks/`, `.claude/lib/`, `.claude/agents/` or `.claude/recipes/` path becomes the matching path under the plugin.
+- **The shadow's paths are rewritten.** Its text still names the old locations, so the update rewrites the markdown in that folder. A `.claude/scripts/`, `.claude/hooks/`, `.claude/lib/`, `.claude/agents/` or `.claude/recipes/` path becomes the matching path under the plugin when the plugin holds that file. A reference to a script or agent of the workspace's own, which did not move, stays as it is.
 - **The folder is claimed in the registry.** `.claude/template-modifications.json` → `localFiles` gains `skills/{name}/**`, so no later update offers the shadow as a removal.
 
 ### Hook registrations
@@ -282,7 +282,7 @@ Three things follow from the choice:
 `settings.json` used to register the hooks itself. The plugin registers them now, from its own `hooks/hooks.json`, so an old registration left in place would fire its hook twice, or fail on a script the move has deleted. The update settles each registration by what the workspace did with it:
 
 - **Left as the template shipped it.** Retired without a question. The plugin's registration takes over.
-- **Changed locally** — another timeout, other arguments, or a matcher on the group. One question each, with both sides shown: take the plugin's registration, or disable the plugin's and keep the workspace's own. Keeping rewrites the registration to run the plugin's copy of the script, with its timeout, status message and matcher as they were, and adds the hook to `workspace.disabledHooks`. Keeping both is never offered, because the hook would fire twice.
+- **Changed locally** — another timeout, other arguments, or a matcher on the group. One question each, with both sides shown: take the plugin's registration, or disable the plugin's and keep the workspace's own. Keeping points the registration's script path at the plugin's copy and leaves everything else as it was: the command around the path, its arguments, the timeout, the status message and the matcher. It also adds the hook to `workspace.disabledHooks`. Keeping both is never offered, because the hook would fire twice. Every changed registration needs an answer before any of them is applied.
 - **Switched off** — a shipped hook with no registration left anywhere. The workspace turned it off on purpose, and the plugin would run it again, so its name is added to `workspace.disabledHooks`. There is nothing to ask.
 - **None of Ulysses's hooks registered**, while their old scripts are still in place. One question: keep them all off, which puts every hook the plugin registers into `workspace.disabledHooks`, or let the plugin run them.
 
@@ -307,7 +307,7 @@ The skill carries the move out through the classifier's two apply modes. They ar
 - `classify-update.mjs --apply-moves`, with `--shadow 'skill,…'` for the skills kept at their old path.
 - `classify-update.mjs --apply-hook-migration`, with `--plugin-hooks 'Event/hook,…'` for the registrations the plugin takes over, `--keep-hooks 'hook,…'` for the ones the workspace keeps, and `--all-hooks-off` for a workspace that registers none of them.
 
-Each classifies the workspace again as it starts and writes only under the root it is given, so an interrupted update is safe to run again: neither repeats work it has already done.
+The hook migration runs first, while the old hook scripts are still in place, and the move follows. Each classifies the workspace again as it starts and writes only under the root it is given, so an interrupted update is safe to run again: neither repeats work it has already done.
 
 ## Upgrading to v0.10.0 (in-worktree session layout)
 
