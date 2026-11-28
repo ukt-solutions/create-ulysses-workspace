@@ -2145,7 +2145,13 @@ console.log('# classify-update');
       hook: 'repo-write-detection',
       workspace: oldHook('repo-write-detection'),
       base: oldHook('repo-write-detection'),
-    }, 'changedMatcherIsChanged: each is reported with the workspace\'s entry and what shipped — the entries are alike, the group around them is not');
+      matcher: { workspace: 'Write|Edit', base: null },
+    }, 'changedMatcherIsChanged: each is reported with the workspace\'s entry, what shipped, and the matcher on each side — the entries are alike, the group around them is not');
+    assertEq(result.hookMigration.changed.map((entry) => entry.matcher), [
+      { workspace: 'Write|Edit', base: null },
+      { workspace: 'Write|Edit', base: null },
+      { workspace: 'Write|Edit', base: null },
+    ], 'changedMatcherIsChanged: every changed registration of the group carries the matcher difference, so the operator can see what differs');
     assertEq(asRegistrations(result.hookMigration.retire), SHIPPED_REGISTRATIONS.slice(0, 2),
       'changedMatcherIsChanged: none of the group is retired; SessionStart\'s two still are');
     assertEq(result.hookMigration.disable, [], 'changedMatcherIsChanged: the hooks count as registered — none is disabled');
@@ -2170,6 +2176,20 @@ console.log('# classify-update');
     rmSync(fx.root, { recursive: true, force: true });
   }
 
+  // ---- a matcher on both sides, another one on each ----
+  // The base's group ran for Edit calls; the workspace widened it. Both
+  // matchers are named, each on its side.
+  {
+    const fx = setup029();
+    editSettings(fx.root, (settings) => { settings.hooks.PreToolUse[0].matcher = 'Write|Edit'; });
+    stageBase(fx, (settings) => { settings.hooks.PreToolUse[0].matcher = 'Edit'; });
+    const result = classifyUpdate({ root: fx.root });
+    assertEq(result.hookMigration.changed.map((entry) => entry.matcher),
+      [{ workspace: 'Write|Edit', base: 'Edit' }, { workspace: 'Write|Edit', base: 'Edit' }, { workspace: 'Write|Edit', base: 'Edit' }],
+      'a matcher the base also carries is named on both sides of each changed entry');
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+
   // ---- changedTimeoutIsChanged ----
   // A registration changed in its own right — its timeout here — is changed
   // on its own; the rest of its group is retired as usual.
@@ -2189,6 +2209,8 @@ console.log('# classify-update');
       SHIPPED_REGISTRATIONS.filter(([, , hook]) => hook !== 'repo-write-detection'),
       'changedTimeoutIsChanged: it is not retired, and the rest of its group is');
     assertEq(result.hookMigration.disable, [], 'changedTimeoutIsChanged: it counts as registered — the hook is not disabled');
+    assertTrue(!('matcher' in result.hookMigration.changed[0]),
+      'changedTimeoutIsChanged: the matchers are equal, so no matcher field is added');
     rmSync(fx.root, { recursive: true, force: true });
   }
 
@@ -2214,6 +2236,34 @@ console.log('# classify-update');
       ['PreToolUse', 0, 'repo-write-detection'],
       ['PreToolUse', 1, 'bash-output-advisory'],
     ], 'partialHookRemovalIsChanged: the registration that remains is still retired, and the others with it');
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+
+  // ---- partial removal from a group that carried a matcher ----
+  // The base ran the hook on that event for Edit calls only, and the
+  // workspace dropped it: the entry says which matcher the missing
+  // registration ran under.
+  {
+    const fx = setup029();
+    stageBase(fx, (settings) => { settings.hooks.PreToolUse[0].matcher = 'Edit'; });
+    editSettings(fx.root, (settings) => {
+      settings.hooks.PreToolUse[0].matcher = 'Edit';
+      settings.hooks.PreToolUse[0].hooks.splice(0, 1);
+    });
+    const result = classifyUpdate({ root: fx.root });
+    assertEq(result.hookMigration.changed, [{
+      event: 'PreToolUse',
+      hook: 'workspace-update-check',
+      workspace: null,
+      base: oldHook('workspace-update-check'),
+      matcher: { workspace: null, base: 'Edit' },
+    }], 'a registration dropped from an event whose base group carried a matcher names that matcher');
+    assertEq(asRegistrations(result.hookMigration.retire), [
+      ['SessionStart', 0, 'workspace-update-check'],
+      ['SessionStart', 1, 'session-start'],
+      ['PreToolUse', 0, 'repo-write-detection'],
+      ['PreToolUse', 1, 'bash-output-advisory'],
+    ], 'and the two kept in the group, its matcher unchanged, are retired');
     rmSync(fx.root, { recursive: true, force: true });
   }
 

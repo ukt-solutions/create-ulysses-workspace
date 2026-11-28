@@ -133,8 +133,11 @@
 //                the group — with both sides shown; and one the base held on
 //                an event the workspace dropped it from while keeping the
 //                hook on another, with no workspace side (workspace: null).
-//                Without a base there is nothing to compare with, and no
-//                registration is called changed.
+//                An entry whose group matchers differ also carries
+//                `matcher: { workspace, base }`, each side's matcher or null
+//                — all that a changed group matcher shows. Without a base
+//                there is nothing to compare with, and no registration is
+//                called changed.
 //                `disable` — [name]: shipped hooks with no registration
 //                left anywhere. They were switched off on purpose, and the
 //                plugin would run them again, so their names are the ones to
@@ -904,6 +907,30 @@ const isRegularFileAt = (path) => {
 };
 
 /**
+ * The matchers of the two groups a changed registration is reported from —
+ * the workspace's and the base's — as { workspace, base }, each the group's
+ * matcher or null when it has none or the group itself is absent. Undefined
+ * when the two are the same, so that an entry whose difference lies
+ * elsewhere carries no matcher field. Without it a registration changed only
+ * in its group's matcher would show two identical entries and leave the
+ * operator to guess what differs.
+ */
+function matcherDifference(workspaceMatcher, baseMatcher) {
+  const workspace = workspaceMatcher ?? null;
+  const base = baseMatcher ?? null;
+  return sameRegistration(workspace, base) ? undefined : { workspace, base };
+}
+
+// One `changed` entry: the workspace's registration and what shipped, and
+// the matcher difference when there is one.
+function changedEntry(event, name, workspace, base, workspaceMatcher, baseMatcher) {
+  const entry = { event, hook: name, workspace, base };
+  const matcher = matcherDifference(workspaceMatcher, baseMatcher);
+  if (matcher !== undefined) entry.matcher = matcher;
+  return entry;
+}
+
+/**
  * What becomes of a workspace's hook registrations when the template's hooks
  * move into the plugin, which registers them itself.
  *
@@ -919,9 +946,12 @@ const isRegularFileAt = (path) => {
  * another timeout, other arguments — is a decision of its own, so it goes to
  * `changed` with both sides shown rather than being retired unseen; and a
  * changed group matcher makes every shipped registration in that group
- * `changed` the same way, each beside an entry identical to its own, the
- * difference being in the group. Without a base there is nothing to compare
- * with, and every registration of a shipped hook is retired. A registration
+ * `changed` the same way, each beside an entry identical to its own. Where
+ * the two matchers differ, the entry carries them both as
+ * `matcher: { workspace, base }`; where they are the same it carries no
+ * matcher field, the difference lying elsewhere. Without a base there is
+ * nothing to compare with, and every registration of a shipped hook is
+ * retired. A registration
  * the base holds for an event the workspace has dropped it from is `changed`
  * too, with no workspace side, as long as the hook is registered elsewhere:
  * removed from one event and left on another is a change to ask about, not a
@@ -1000,19 +1030,19 @@ function hookMigration(absRoot, absPayload, baseline) {
       if (asShipped) {
         migration.retire.push({ event, index, hook: name });
       } else {
-        migration.changed.push({ event, hook: name, workspace: hook, base: baseHere[0]?.entry ?? null });
+        migration.changed.push(changedEntry(event, name, hook, baseHere[0]?.entry ?? null, group.matcher, baseHere[0]?.matcher));
       }
     });
   }
 
   // What the base registered for an event the workspace dropped the hook from.
   if (baseHooks !== null) {
-    for (const { event, entry } of registrations(baseHooks)) {
+    for (const { event, entry, matcher } of registrations(baseHooks)) {
       const name = isPlainObject(entry) ? hookNameFromCommand(entry.command) : null;
       if (name === null || !shipped.has(name)) continue;
       if (present.some((p) => p.event === event && p.name === name)) continue;
       if (present.some((p) => p.name === name)) {
-        migration.changed.push({ event, hook: name, workspace: null, base: entry });
+        migration.changed.push(changedEntry(event, name, null, entry, undefined, matcher));
       }
     }
   }
