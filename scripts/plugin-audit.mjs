@@ -9,10 +9,13 @@
 //                              plugin "ulysses", carries no version, and no
 //                              marketplace.json exists anywhere it would be
 //                              read
-//   checkHooksExecForm       — every hook hooks.json registers is a program
-//                              and an argument array (exec form) reaching the
-//                              script through ${CLAUDE_PLUGIN_ROOT}, with a
-//                              timeout in seconds
+//   checkHooksExecForm       — hooks.json holds its events under the one
+//                              "hooks" key Claude Code reads them from, with
+//                              nothing beside it but a description, and every
+//                              hook registered is a program and an argument
+//                              array (exec form) reaching the script through
+//                              ${CLAUDE_PLUGIN_ROOT}, with a timeout in
+//                              seconds
 //   checkSettingsHasNoHooks  — the template's settings.json registers no
 //                              hooks of its own
 //   checkNoLegacyPaths       — the plugin's skills and agents name the
@@ -190,23 +193,54 @@ function entryViolations(root, hook) {
 }
 
 /**
- * The hooks the plugin registers, each in exec form.
+ * The hooks the plugin registers: in the shape Claude Code reads, and each
+ * in exec form.
  *
- * The template used to register them in settings.json as one shell command
- * line per hook, with a cygpath fork for Git Bash on Windows. A plugin hook
- * is a program and an argument array instead: no shell, so no quoting and no
- * platform fork, and the timeout is in seconds.
+ * A plugin's hooks.json holds its events under one "hooks" key. At the top
+ * level of the file — the shape the value of a settings.json "hooks" key
+ * has — they are not hooks at all: `claude plugin validate` rejects the file
+ * (HOOKS_MISSING_WRAPPER), and the plugin loads with none. Only "hooks" and
+ * a "description" belong at the top level; any other key there, an event
+ * that missed the wrapper included, is refused the same way.
+ *
+ * Under the key, each hook is a program and an argument array. The template
+ * used to register them in settings.json as one shell command line per hook,
+ * with a cygpath fork for Git Bash on Windows; a plugin hook needs no shell,
+ * so there is no quoting and no platform fork, and the timeout is in seconds.
  */
 export function checkHooksExecForm(root = REPO_ROOT) {
   const file = posix(HOOKS_JSON);
-  const { value: hooks, error } = readJson(root, HOOKS_JSON);
+  const { value: document, error } = readJson(root, HOOKS_JSON);
   if (error) return [{ kind: 'hooks-exec-form', details: `${file} ${error} — without it the plugin registers no hooks` }];
-  if (!isPlainObject(hooks)) {
-    return [{ kind: 'hooks-exec-form', details: `${file} does not hold a JSON object of events — got ${JSON.stringify(hooks)}` }];
+  if (!isPlainObject(document)) {
+    return [{ kind: 'hooks-exec-form', details: `${file} does not hold a JSON object — got ${JSON.stringify(document)}` }];
   }
 
   const violations = [];
-  for (const [event, groups] of Object.entries(hooks)) {
+  const keys = Object.keys(document);
+  if (!('hooks' in document)) {
+    // Nothing under the key to check, so this one line is the whole report.
+    const found = keys.length > 0 ? `; found at the top level instead: ${keys.join(', ')}` : '';
+    return [{
+      kind: 'hooks-exec-form',
+      details: `${file} has no "hooks" key — Claude Code reads the events from under it, and a file without it loads with no hooks at all${found}`,
+    }];
+  }
+  if (!isPlainObject(document.hooks)) {
+    return [{
+      kind: 'hooks-exec-form',
+      details: `${file}: "hooks" must be an object of events — got ${JSON.stringify(document.hooks)}`,
+    }];
+  }
+  for (const key of keys) {
+    if (key === 'hooks' || key === 'description') continue;
+    violations.push({
+      kind: 'hooks-exec-form',
+      details: `${file}: "${key}" is declared at the top level, outside the "hooks" object — Claude Code refuses the file for it; only "hooks" and "description" belong there`,
+    });
+  }
+
+  for (const [event, groups] of Object.entries(document.hooks)) {
     if (!Array.isArray(groups)) {
       violations.push({ kind: 'hooks-exec-form', details: `${file}: ${event} must be an array of hook groups — got ${JSON.stringify(groups)}` });
       continue;

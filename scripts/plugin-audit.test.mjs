@@ -46,10 +46,18 @@ const entry = (name, extra = {}) => ({
   ...extra,
 });
 
-const GOOD_HOOKS = {
+// The events a plugin's hooks.json registers. Claude Code reads them from
+// under one "hooks" key: written at the top level of the file instead — the
+// shape the value of a settings.json "hooks" key has — they are not hooks at
+// all. The plugin is rejected, and loads with none.
+const EVENTS = {
   SessionStart: [{ hooks: [entry('session-start', { timeout: 30, statusMessage: 'Syncing workspace...' })] }],
   PreToolUse: [{ hooks: [entry('repo-write-detection'), entry('bash-output-advisory')] }],
 };
+const GOOD_HOOKS = { hooks: EVENTS };
+// A hooks.json holding events under the key, with anything else beside.
+const wrapped = (events, extra = {}) => ({ hooks: events, ...extra });
+const isPlainObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const write = (root, rel, content) => {
   mkdirSync(dirname(join(root, rel)), { recursive: true });
@@ -156,11 +164,78 @@ console.log('# checkPluginManifest');
 console.log('# checkHooksExecForm');
 
 {
-  // The valid registration: nothing to report.
+  // The valid registration: the events under the "hooks" key, each entry in
+  // exec form. Nothing to report.
   const root = makeRoot();
-  check('a valid hooks.json reports nothing', JSON.stringify(checkHooksExecForm(root)) === '[]',
+  check('a hooks.json with its events under the "hooks" key reports nothing', JSON.stringify(checkHooksExecForm(root)) === '[]',
     JSON.stringify(checkHooksExecForm(root)));
   rmSync(root, { recursive: true, force: true });
+}
+
+{
+  // The events at the top level of the file: one violation, saying what is
+  // missing and where the events were found instead.
+  const root = makeRoot();
+  write(root, HOOKS, EVENTS);
+  const violations = checkHooksExecForm(root);
+  check('a hooks.json with its events at the top level is reported once, naming the missing key',
+    violations.length === 1 && violations[0].kind === 'hooks-exec-form'
+    && /"hooks" key/.test(violations[0].details)
+    && ['SessionStart', 'PreToolUse'].every((event) => violations[0].details.includes(event)),
+    JSON.stringify(violations, null, 1));
+  rmSync(root, { recursive: true, force: true });
+}
+
+{
+  // Anything else at the top level is refused the same way: an event that did
+  // not make it under the key, or a key nothing reads. Each is its own
+  // violation, naming the key; the events under "hooks" are still checked,
+  // and pass.
+  for (const [what, extra] of [
+    ['an event left outside', { SessionEnd: [{ hooks: [entry('session-start')] }] }],
+    ['a key nothing reads', { matcher: 'Edit' }],
+    ['an empty event', { PreToolUse: [] }],
+  ]) {
+    const root = makeRoot();
+    write(root, HOOKS, wrapped(EVENTS, extra));
+    const key = Object.keys(extra)[0];
+    const violations = checkHooksExecForm(root);
+    check(`a hooks.json with ${what} ("${key}") at the top level is reported, once, by name`,
+      violations.length === 1 && violations[0].kind === 'hooks-exec-form'
+      && violations[0].details.includes(`"${key}" is declared at the top level`),
+      JSON.stringify(violations, null, 1));
+    rmSync(root, { recursive: true, force: true });
+  }
+  const several = makeRoot();
+  write(several, HOOKS, wrapped(EVENTS, { SessionEnd: [], matcher: 'Edit' }));
+  const violations = checkHooksExecForm(several);
+  check('every stray top-level key is its own violation',
+    violations.length === 2
+    && ['SessionEnd', 'matcher'].every((key) => violations.some((v) => v.details.includes(`"${key}" is declared at the top level`))),
+    JSON.stringify(violations, null, 1));
+  rmSync(several, { recursive: true, force: true });
+}
+
+{
+  // A description may sit beside the events. Nothing else may.
+  const root = makeRoot();
+  write(root, HOOKS, wrapped(EVENTS, { description: 'The hooks the Ulysses plugin registers.' }));
+  check('a description beside the "hooks" key is allowed', JSON.stringify(checkHooksExecForm(root)) === '[]',
+    JSON.stringify(checkHooksExecForm(root)));
+  rmSync(root, { recursive: true, force: true });
+}
+
+{
+  // The key must hold the events, an object. Anything else is no registration.
+  for (const hooks of [[], 'SessionStart', null]) {
+    const root = makeRoot();
+    write(root, HOOKS, { hooks });
+    const violations = checkHooksExecForm(root);
+    check(`a "hooks" key holding ${JSON.stringify(hooks)} is reported once`,
+      violations.length === 1 && kinds(violations).join() === 'hooks-exec-form' && /"hooks" must be an object/.test(violations[0].details),
+      JSON.stringify(violations, null, 1));
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 {
@@ -256,10 +331,10 @@ console.log('# checkHooksExecForm');
     // The bad entry replaces the first one under SessionStart; the entry after
     // it and all of PreToolUse are valid, so a check that stopped at the first
     // bad entry, or reported the wrong one, shows up here.
-    write(root, HOOKS, {
+    write(root, HOOKS, wrapped({
       SessionStart: [{ hooks: [bad, entry('bash-output-advisory', { timeout: 5 })] }],
-      PreToolUse: GOOD_HOOKS.PreToolUse,
-    });
+      PreToolUse: EVENTS.PreToolUse,
+    }));
     const violations = checkHooksExecForm(root);
     check(`${what}: reported against SessionStart's first entry, and nothing else`,
       violations.length >= 1
@@ -272,9 +347,9 @@ console.log('# checkHooksExecForm');
   // Every rule an entry breaks is reported, so a fix does not reveal the next
   // problem one publish later.
   const root = makeRoot();
-  write(root, HOOKS, {
+  write(root, HOOKS, wrapped({
     SessionStart: [{ hooks: [entry('session-start', { command: 'sh', args: ['x; y'], timeout: 5000 })] }],
-  });
+  }));
   const all = checkHooksExecForm(root);
   check('an entry that breaks all four rules gets four violations',
     all.length === 4 && [/command/, /args\[0\]/, /timeout/, /shell text/].every((re) => all.some((v) => re.test(v.details))),
@@ -285,7 +360,7 @@ console.log('# checkHooksExecForm');
 {
   // A group that is not shaped like { hooks: [...] } is reported, not skipped.
   const root = makeRoot();
-  write(root, HOOKS, { SessionStart: [entry('session-start')], PreToolUse: GOOD_HOOKS.PreToolUse });
+  write(root, HOOKS, wrapped({ SessionStart: [entry('session-start')], PreToolUse: EVENTS.PreToolUse }));
   check('a group holding an entry directly is reported', kinds(checkHooksExecForm(root)).join() === 'hooks-exec-form',
     JSON.stringify(checkHooksExecForm(root)));
   rmSync(root, { recursive: true, force: true });
@@ -293,10 +368,10 @@ console.log('# checkHooksExecForm');
 
 {
   // An event that is not an array, and a group whose hooks is not an array.
-  for (const hooks of [{ SessionStart: GOOD_HOOKS.SessionStart[0] }, { SessionStart: [{ hooks: entry('session-start') }] }]) {
+  for (const events of [{ SessionStart: EVENTS.SessionStart[0] }, { SessionStart: [{ hooks: entry('session-start') }] }]) {
     const root = makeRoot();
-    write(root, HOOKS, hooks);
-    check(`a hooks.json of shape ${JSON.stringify(hooks).slice(0, 40)}… is reported`, kinds(checkHooksExecForm(root)).join() === 'hooks-exec-form',
+    write(root, HOOKS, wrapped(events));
+    check(`a hooks.json of shape ${JSON.stringify(events).slice(0, 40)}… is reported`, kinds(checkHooksExecForm(root)).join() === 'hooks-exec-form',
       JSON.stringify(checkHooksExecForm(root)));
     rmSync(root, { recursive: true, force: true });
   }
@@ -306,11 +381,11 @@ console.log('# checkHooksExecForm');
   // What a valid entry may carry besides the required fields: a status
   // message, a matcher, an asynchronous flag, a second argument.
   const root = makeRoot();
-  write(root, HOOKS, {
+  write(root, HOOKS, wrapped({
     SessionStart: [{ matcher: 'startup|resume', hooks: [
       entry('session-start', { statusMessage: 'Syncing workspace...', async: true, args: ['${CLAUDE_PLUGIN_ROOT}/hooks/session-start.mjs', '--flag'] }),
     ] }],
-  });
+  }));
   check('a status message, a matcher, an async flag and a second argument are allowed', JSON.stringify(checkHooksExecForm(root)) === '[]',
     JSON.stringify(checkHooksExecForm(root)));
   rmSync(root, { recursive: true, force: true });
@@ -320,7 +395,7 @@ console.log('# checkHooksExecForm');
   // The limits of the timeout range are inclusive.
   for (const timeout of [1, 60]) {
     const root = makeRoot();
-    write(root, HOOKS, { SessionStart: [{ hooks: [entry('session-start', { timeout })] }] });
+    write(root, HOOKS, wrapped({ SessionStart: [{ hooks: [entry('session-start', { timeout })] }] }));
     check(`a timeout of ${timeout} is allowed`, JSON.stringify(checkHooksExecForm(root)) === '[]', JSON.stringify(checkHooksExecForm(root)));
     rmSync(root, { recursive: true, force: true });
   }
@@ -536,7 +611,7 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
   // the rules beside the plugin — are not what this check reads.
   const root = makeMarkdownRoot({
     [join(PLUGIN, 'recipes', 'migrate-from-notion.md')]: 'Run node .claude/scripts/x.mjs\n',
-    [HOOKS]: '{ "SessionStart": "node .claude/hooks/x.mjs" }\n',
+    [HOOKS]: '{ "hooks": { "SessionStart": "node .claude/hooks/x.mjs" } }\n',
   });
   check('recipes and hooks.json are outside the check', JSON.stringify(checkNoLegacyPaths(root)) === '[]',
     JSON.stringify(checkNoLegacyPaths(root), null, 1));
@@ -549,7 +624,14 @@ console.log('# the plugin this repo ships');
   // The registration, pinned: the events, their order, the hook each entry
   // runs, its timeout in seconds, and the status message Claude Code shows
   // while it runs. A change here is a change to what every workspace runs.
-  const hooks = JSON.parse(readFileSync(join(REPO_ROOT, HOOKS), 'utf8'));
+  const document = JSON.parse(readFileSync(join(REPO_ROOT, HOOKS), 'utf8'));
+  // Claude Code reads the events from under one "hooks" key. Anywhere else,
+  // the plugin is rejected and loads with no hooks at all.
+  check('the shipped hooks.json holds its events under the "hooks" key, with nothing beside it but a description',
+    isPlainObject(document) && isPlainObject(document.hooks)
+    && Object.keys(document).every((key) => key === 'hooks' || key === 'description'),
+    JSON.stringify(Object.keys(document)));
+  const hooks = document.hooks ?? {};
   // hooks.json groups each event's entries; the table below lists them flat.
   const oneGroup = (events) => Object.fromEntries(Object.entries(events).map(([event, entries]) => [event, [entries]]));
   const shape = Object.fromEntries(Object.entries(hooks).map(([event, groups]) => [event, groups.map((g) => g.hooks.map((h) => [
