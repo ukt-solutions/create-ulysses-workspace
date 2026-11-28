@@ -71,14 +71,17 @@ const SAFE_PERMISSIONS = new Set(['Bash(git:*)', 'Bash(ls:*)']);
 // leak audit, prChecks/merge approval — with lib/ tests excluded) →
 // 400 kB (v0.25: team roster, consumer-facing leak review, no-shell exec
 // and skill quoting; 373,945 bytes. Raised with headroom at the
-// maintainer's request — the 5 kB steps were forcing a bump per release).
+// maintainer's request — the 5 kB steps were forcing a bump per release) →
+// 410 kB (v0.30: the plugin migration, 407,517 bytes on an LF checkout. A
+// Windows autocrlf checkout packs about 2.4 kB larger — 409,882 bytes on
+// Node 24 — though the published tarball is built on Linux with LF).
 //
 // No test file ships. The CLI's own tests (lib/**/*.test.mjs) are excluded
 // through a "files" negation in package.json, and checkForbiddenFiles asserts
 // they stay out. The template's tests (template/**/*.test.mjs) are excluded by
 // template/.npmignore, so installed workspaces never receive them. Further
 // trimming is gh:189.
-const SIZE_LIMIT_BYTES = 400 * 1024;
+const SIZE_LIMIT_BYTES = 410 * 1024;
 
 function runDryRun() {
   const raw = execSync('npm pack --dry-run --json', {
