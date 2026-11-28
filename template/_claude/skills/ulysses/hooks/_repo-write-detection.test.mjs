@@ -20,7 +20,7 @@ import {
   cpSync, mkdtempSync, mkdirSync, symlinkSync, rmSync, writeFileSync, realpathSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname, relative, resolve } from 'node:path';
+import { join, dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isTaskWorktreeWrite, leftoverSessionLauncher } from './repo-write-detection.mjs';
 
@@ -183,7 +183,10 @@ try {
   // write. The Ulysses plugin's scripts count, at their installed path and
   // as an update stages them inside the payload; so does a script from a
   // scripts directory the workspace keeps of its own. Anything else under
-  // .claude/ still warns.
+  // .claude/ still warns. A path is read with either separator, as Windows
+  // spells it in a command — checked here on every platform by handing the
+  // hook a backslash-spelled path.
+  const inWindowsSpelling = (p) => p.split(sep).join('\\');
   for (const script of [
     join(fx, '.claude', 'skills', 'ulysses', 'scripts', 'build-workspace-context.mjs'),
     join(fx, '.workspace-update', '.claude', 'skills', 'ulysses', 'scripts', 'classify-update.mjs'),
@@ -191,9 +194,13 @@ try {
   ]) {
     const r = runHook(hook, { tool_name: 'Bash', tool_input: { command: `node "${script}" --root .` } }, fx);
     check(String(r.stdout).includes(WARN), false, `a helper script at ${relative(fx, script)} does not warn`, 'judged on the .claude token');
+    const w = runHook(hook, { tool_name: 'Bash', tool_input: { command: `node "${inWindowsSpelling(script)}" --root .` } }, fx);
+    check(String(w.stdout).includes(WARN), false, `a helper script at ${relative(fx, script)} spelled with backslashes does not warn`, 'judged on the .claude token');
   }
-  const notAScript = runHook(hook, { tool_name: 'Bash', tool_input: { command: `node "${join(fx, '.claude', 'skills', 'some-skill', 'run.mjs')}"` } }, fx);
-  check(String(notAScript.stdout).includes(WARN), true, 'a node command reaching any other file under .claude/ still warns', 'not a scripts directory');
+  for (const other of [join(fx, '.claude', 'skills', 'some-skill', 'run.mjs')].flatMap((p) => [p, inWindowsSpelling(p)])) {
+    const notAScript = runHook(hook, { tool_name: 'Bash', tool_input: { command: `node "${other}"` } }, fx);
+    check(String(notAScript.stdout).includes(WARN), true, 'a node command reaching any other file under .claude/ still warns', 'not a scripts directory');
+  }
 
   // === Spawn-level: switched off from workspace.json ===
   // workspace.disabledHooks counts for the registration the Ulysses plugin

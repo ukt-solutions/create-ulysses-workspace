@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PLUGIN = join('template', '_claude', 'skills', 'ulysses');
+// The same path the way the checks report it: forward slashes on every platform.
+const REPORTED_PLUGIN = PLUGIN.split(sep).join('/');
 const MANIFEST = join(PLUGIN, '.claude-plugin', 'plugin.json');
 const HOOKS = join(PLUGIN, 'hooks', 'hooks.json');
 const SETTINGS = join('template', '_claude', 'settings.json');
@@ -146,16 +148,19 @@ console.log('# checkPluginManifest');
 
 {
   // No marketplace: the plugin loads from the folder, with nothing to install.
-  for (const rel of [join('template', '.claude-plugin', 'marketplace.json'),
-    join(PLUGIN, '.claude-plugin', 'marketplace.json'),
-    join('template', '_claude', 'marketplace.json'),
-    join('template', 'skills', 'deeply', 'nested', 'marketplace.json'),
+  // Each is reported by its path from the repository root, forward slashes on
+  // every platform.
+  for (const rel of ['template/.claude-plugin/marketplace.json',
+    `${REPORTED_PLUGIN}/.claude-plugin/marketplace.json`,
+    'template/_claude/marketplace.json',
+    'template/skills/deeply/nested/marketplace.json',
     'marketplace.json',
-    join('.claude-plugin', 'marketplace.json')]) {
+    '.claude-plugin/marketplace.json']) {
     const root = makeRoot();
     write(root, rel, '{"plugins": []}\n');
     const [v] = checkPluginManifest(root);
-    check(`a marketplace.json at ${rel} is reported`, v?.kind === 'plugin-manifest' && /marketplace\.json/.test(v.details) && v.details.includes(rel.split('/').pop()),
+    check(`a marketplace.json at ${rel} is reported`,
+      v?.kind === 'plugin-manifest' && v.details.startsWith(`${rel}: no marketplace.json`),
       JSON.stringify(v));
     rmSync(root, { recursive: true, force: true });
   }
@@ -522,7 +527,7 @@ function makeMarkdownRoot(over = {}) {
 const inPlaceOf = (anchorFile, sentence) => clean[anchorFile].replace(ANCHOR, sentence);
 // The 1-based line a sentence sits on in a file's content.
 const lineOf = (content, sentence) => content.slice(0, content.indexOf(sentence)).split('\n').length;
-const shown = (rel) => rel.split(sep).join('/').replace(`${PLUGIN}/`, '');
+const shown = (rel) => rel.split(sep).join('/').replace(`${REPORTED_PLUGIN}/`, '');
 // One violation, of this kind, filed against this file at the sentence's line,
 // and matching what the case says it says.
 const at = (violations, kind, file, content, sentence, pattern = /./) => {

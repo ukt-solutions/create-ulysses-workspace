@@ -187,8 +187,10 @@ async function main() {
     // Allow helper script invocations from the workspace root: the Ulysses
     // plugin's scripts — under .claude/skills/ulysses/scripts/, or the copy
     // an update stages inside .workspace-update/ — and the scripts directory
-    // of a workspace that keeps its own.
-    if (/node\s+.*\.claude\/(?:skills\/ulysses\/)?scripts\//.test(cmd)) {
+    // of a workspace that keeps its own. The path is read with either
+    // separator, as it is for the warning below: a command on Windows names
+    // it with backslashes.
+    if (/node\s+.*\.claude\/(?:skills\/ulysses\/)?scripts\//.test(cmd.replace(/\\/g, '/'))) {
       respond();
       process.exit(0);
     }

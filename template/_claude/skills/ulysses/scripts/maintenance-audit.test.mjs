@@ -23,7 +23,7 @@ import {
   symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -127,10 +127,15 @@ function bySection(result, section) {
   return result.issues.filter((f) => f.section === section);
 }
 
-// A path the way findings spell one: forward slashes, relative to the root.
-const toPosix = (...parts) => parts.join('/');
+// A path the way findings spell one: forward slashes — however the parts were
+// spelled, by this platform's path module or by Windows'.
+const toPosix = (...parts) => parts.join('/').split(/[\\/]/).join('/');
 
 console.log('# maintenance-audit');
+
+// The helper itself, on a path Windows spelled, on every platform.
+assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/skills/workspace-update',
+  'toPosix spells a path built with backslashes the way findings do');
 
 // 1. clean workspace — no issues, no warnings, exit 0
 {
