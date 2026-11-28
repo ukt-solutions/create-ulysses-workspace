@@ -4,7 +4,7 @@ This document defines what the version number of `@ulysses-ai/create-workspace` 
 
 ## What is versioned
 
-The version tracks the template, not the CLI. The template is the product. It is everything that lands in a workspace: `.claude/` with its rules, skills, hooks, scripts and agents, `workspace.json`, `CLAUDE.md`, the layout of `workspace-context/` and the rest. The CLI (`bin/`, `lib/`) is only how the template gets there. A release is judged by what it does to a workspace that upgrades to it, and a change confined to the CLI counts only through its effect on that workspace.
+The version tracks the template, not the CLI. The template is the product. It is everything that lands in a workspace: `.claude/` with its rules, its `settings.json` and the `ulysses` plugin, which holds the skills, hooks, agents, scripts and helpers; then `workspace.json`, `CLAUDE.md`, the layout of `workspace-context/` and the rest. The CLI (`bin/`, `lib/`) is only how the template gets there. A release is judged by what it does to a workspace that upgrades to it, and a change confined to the CLI counts only through its effect on that workspace.
 
 A workspace upgrades in two steps:
 
@@ -20,11 +20,15 @@ Version numbers are assigned at release time from what shipped. They are not pla
 
 The public contract is what a workspace may rely on.
 
+### The plugin
+
+The skills, hooks, agents and scripts are one Claude Code plugin, and its name is `ulysses`. The name is the contract. Every namespaced command (`/ulysses:start-work`) and every agent name (`ulysses:researcher`) begins with it, so renaming the plugin renames all of them at once.
+
 ### Skills
 
-The slash commands, each a directory under `.claude/skills/`: `/aside`, `/braindump`, `/build-docs-site`, `/complete-work`, `/context-placement`, `/goal-driven-work`, `/handoff`, `/maintenance`, `/migrate-sessions`, `/promote`, `/release`, `/setup-tracker`, `/start-work`, `/workspace-init`, `/workspace-update`.
+The slash commands, each a directory in the plugin's `skills/` folder (`.claude/skills/ulysses/skills/`): `/aside`, `/braindump`, `/build-docs-site`, `/complete-work`, `/context-placement`, `/goal-driven-work`, `/handoff`, `/maintenance`, `/migrate-sessions`, `/promote`, `/release`, `/setup-tracker`, `/start-work`, `/workspace-init`, `/workspace-update`.
 
-The name is the contract. The wording of a skill is not.
+Each skill answers to two names, and both are the contract: the bare name, `/start-work`, and the namespaced name, `/ulysses:start-work`. The wording of a skill is not.
 
 ### Rules
 
@@ -36,22 +40,26 @@ The file name is the contract. The wording of a rule is not.
 
 ### Hooks
 
-What the shipped `.claude/settings.json` registers, by Claude Code event:
+What the `ulysses` plugin registers from its own `hooks/hooks.json`, by Claude Code event. Each hook is the script `hooks/{name}.mjs` in the plugin:
 
-| Event | Hooks under `.claude/hooks/` |
+| Event | Hooks |
 |---|---|
-| `SessionStart` | `workspace-update-check.mjs`, `session-start.mjs`, `version-freshness-check.mjs` |
-| `SubagentStart` | `subagent-start.mjs` |
-| `PreCompact` | `pre-compact.mjs` |
-| `PostCompact` | `post-compact.mjs` |
-| `PreToolUse` | `workspace-update-check.mjs`, `repo-write-detection.mjs`, `bash-output-advisory.mjs` |
-| `SessionEnd` | `session-end.mjs` |
+| `SessionStart` | `workspace-update-check`, `session-start`, `version-freshness-check` |
+| `SubagentStart` | `subagent-start` |
+| `PreCompact` | `pre-compact` |
+| `PostCompact` | `post-compact` |
+| `PreToolUse` | `workspace-update-check`, `repo-write-detection`, `bash-output-advisory` |
+| `SessionEnd` | `session-end` |
 
-The contract is that each of these hooks is registered on its event.
+The contract is that each of these hooks is registered on its event, and that each goes by this name: `workspace.disabledHooks` switches a hook off by it. The shipped `settings.json` registers no hooks of its own.
+
+### Agents
+
+The four agents, each a definition in the plugin's `agents/` folder, addressed by a namespaced name that is the contract: `ulysses:aside-researcher`, `ulysses:implementer`, `ulysses:researcher` and `ulysses:reviewer`. A bare name is not one of them. `researcher` on its own is not found.
 
 ### Scripts
 
-Most of `.claude/scripts/` is called by skills. A skill and the scripts it calls change together, and a workspace is not expected to call them, so they are not on this list even where a documentation chapter shows their command line. The migrators are in that group too, including the ones a chapter shows being run by hand.
+Most of the plugin's `scripts/` folder (`.claude/skills/ulysses/scripts/`) is called by skills. A skill and the scripts it calls change together, and a workspace is not expected to call them, so they are not on this list even where a documentation chapter shows their command line. The migrators are in that group too, including the ones a chapter shows being run by hand.
 
 The scripts documented for people to run themselves are the contract, by name and by the flags their headers and `docs/` give them:
 
@@ -78,6 +86,7 @@ The fields under `workspace`, and what they mean. An absent field behaves as its
 | `merge` | `"local"` finishes tasks for the workspace repo without pushing or opening a PR. |
 | `mergeApproval` | `"ask"`, the default, merges after one question. `"operator"` stops before the merge and leaves it to a person. |
 | `repoRemotes` | Whether each project clone is registered on the workspace repo as a `repo-{name}` remote, so Claude Code Desktop can match a pull request in that project to a chat at the workspace root. `true` unless it is `false`. `false` removes the remotes the script added and the hand-made ones it adopted, and leaves every other remote alone. |
+| `disabledHooks` | The Ulysses hooks the workspace switches off, by name, as in `["bash-output-advisory"]`. One entry covers every event that hook is registered on. Absent, or anything but an array, disables nothing. |
 | `release` | Settings for `/release`. `leakPatterns` are the patterns the release audit stops on. `consumerFacing` lists paths that ship whether or not they changed. `consumerReview: false` turns the advisory read of consumer-facing prose off. |
 | `team` | The team roster, keyed by folder name under `workspace-context/team-member/`. An entry may carry `name`, `forge`, `gitEmails` and `aliases`. |
 | `versionCheck` | `ambient` sets whether a session start checks npm for a newer template. It is `true` by default today. A comment in the hook that reads it says the default will flip to `false` at v1.0, so 1.0.0 is planned to change it. That is recorded here so the current default is not read as a promise. |
@@ -110,6 +119,7 @@ Three forms, and one flag, are the contract:
 
 ### Directory layout
 
+- `.claude/skills/ulysses/`, the `ulysses` plugin: its `skills/`, `agents/`, `hooks/` with `hooks.json`, `scripts/`, `lib/` and `recipes/`. A workspace's own skills sit directly under `.claude/skills/`, and its own agents, hooks and scripts in folders of their own under `.claude/`. An update never moves those.
 - `workspace-context/` and its three levels: `shared/locked/` for canonical team truths, which every session loads through `canonical.md`; `shared/` for team-visible working documents; `team-member/{user}/` for one person's context.
 - `repos/{repo}/`, the source clones, each kept on its default branch.
 - Worktrees. A task keeps a project repo's worktree at `repos/{repo}/.claude/worktrees/{slug}/` and the workspace repo's own at `.claude/worktrees/{slug}/`. `{slug}` is the branch name with `/` replaced by `-`. A workspace upgraded from an earlier version may still hold worktrees at `work-sessions/{name}/workspace/`, left over from the session lifecycle. The template leaves them alone until `/migrate-sessions` drains them.
@@ -127,7 +137,7 @@ The workspace's own record of how it departs from the template. The template nev
 }
 ```
 
-Paths are relative to `.claude/`. `localFiles` lists files the workspace owns outright, as exact paths or `**` globs. `modifications` maps a template file the workspace has deliberately edited to the reason it is kept.
+Paths are relative to `.claude/`. `localFiles` lists files the workspace owns outright, as exact paths or `**` globs. `modifications` maps a template file the workspace has deliberately edited to the reason it is kept. A skill the operator kept at its old path when the workspace moved onto the plugin is claimed in `localFiles`, as `skills/{name}/**`, because from then on it is the workspace's own.
 
 ### Lifecycles
 
@@ -139,8 +149,9 @@ A major version is one where an existing workspace needs a manual step or a beha
 
 Changes that are breaking:
 
-- A skill is removed or renamed. A migration can move files, but it cannot help someone who types a command that is no longer there, so this is always breaking unless the old name keeps working as an alias for at least one minor release.
-- A rule, hook or listed script is removed or renamed.
+- A skill is removed or renamed, or one of its two command forms changes. A migration can move files, but it cannot help someone who types a command that is no longer there, so this is always breaking unless the old name keeps working as an alias for at least one minor release. The forms are the bare `/start-work` and the namespaced `/ulysses:start-work`. The namespaced one begins with the plugin's name, so renaming the plugin renames every namespaced command at once.
+- An agent is removed, or one of its four namespaced names changes: `ulysses:aside-researcher`, `ulysses:implementer`, `ulysses:researcher` and `ulysses:reviewer`.
+- A rule, hook or listed script is removed or renamed. A hook's name is what `workspace.disabledHooks` lists, so renaming a hook turns it back on in every workspace that had switched it off, and renaming the field turns them all back on.
 - A `workspace.json` field is removed or renamed, or its meaning changes, or its default changes in a way that changes behaviour.
 - A CLI flag is removed or renamed, or the interactive form is removed.
 - A lifecycle is removed.
@@ -151,7 +162,7 @@ Every item but the first is minor instead when the release ships an automatic mi
 
 ## Minor
 
-- A new skill, rule, hook or listed script.
+- A new skill, rule, hook, agent or listed script.
 - A new optional `workspace.json` field whose default keeps the current behaviour.
 - A new CLI flag.
 - A new lifecycle or option.
@@ -199,12 +210,14 @@ A 1.0 release makes the contract above stable. It does not promise:
 
 - The output of internal scripts. Their JSON and text are for the skills that call them.
 - The exact wording of skills and rules.
-- Anything under the package's `lib/`, which holds the CLI's own modules, or the internals of the workspace's `.claude/lib/`, which holds helpers shared by hooks and scripts.
+- Anything under the package's `lib/`, which holds the CLI's own modules, or the internals of the plugin's `lib/` (`.claude/skills/ulysses/lib/`), which holds helpers shared by hooks and scripts.
 - Tests. The package's tests and the template's tests are both kept out of what is published.
 - Behaviour that depends on Claude Code itself. If a Claude Code change forces an adjustment, the fix is versioned by its effect on workspaces, with the rules above.
 
 ## Local modifications
 
 A workspace's own edits to template files are not part of the contract, and an upgrade does not discard them. `/workspace-update` merges a file the workspace has edited three ways: the workspace's version, the new template, and the template the workspace is upgrading from as the common ancestor. It asks about each such file when the older template could not be fetched, and about each file whose edit conflicts with the template's change. `.claude/settings.json` and `.mcp.json` are merged key by key, so a hook, server or setting the workspace added stays.
+
+The move onto the plugin, in the update from 0.29 to 0.30, follows the same rule. A file is classified against the copy the workspace already holds at its old path, so an unedited file moves silently and a locally edited one keeps its edits. For a skill edited on both sides the operator can decline the merge and keep the edited copy where it is, as a project skill beside the plugin. From then on that copy is the workspace's own and stops following the template.
 
 The registry is the other half. It keeps the workspace's own files out of the update entirely and carries the reason for each deliberate edit into every decision about that file. A change that only conflicts with local edits is not breaking. It still belongs in the release notes, naming the files, because those are the ones workspaces will be asked about.

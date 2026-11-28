@@ -14,7 +14,7 @@ cd my-workspace
 git init
 ```
 
-You now have a workspace. The directory has a CLAUDE.md, a workspace.json, and a `.claude/` directory holding the hooks and the two skills the next steps need; the rest of the template is staged beside them, for `/workspace-init` to install. The `git init` is there because `--init` does not do it, and `/workspace-init` works on a branch.
+You now have a workspace. The directory has a CLAUDE.md, a workspace.json, and a `.claude/` directory holding the Ulysses plugin, which carries every skill, hook and script; the rest of the template, the rules and the settings, is staged beside them, for `/workspace-init` to install. The `git init` is there because `--init` does not do it, and `/workspace-init` works on a branch.
 
 ## Step 2: Add Your Repo
 

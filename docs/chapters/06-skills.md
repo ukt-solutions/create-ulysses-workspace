@@ -1,6 +1,6 @@
 # Skills
 
-Skills are workflow commands that you invoke by name. Each skill is a markdown file that defines a multi-step process — how to start work, how to finalize a branch, how to capture context. When you type `/start-work`, Claude reads the skill file and follows its instructions. Skills are the verbs of the workspace.
+Skills are workflow commands that you invoke by name. Each skill is a markdown file that defines a multi-step process — how to start work, how to finalize a branch, how to capture context. When you type `/start-work`, Claude reads the skill file and follows its instructions. Skills are the verbs of the workspace, and the fifteen the template ships are the `ulysses` plugin's.
 
 This chapter covers what skills are, how they work, and what each of the fifteen the template ships does.
 
@@ -8,7 +8,9 @@ This chapter covers what skills are, how they work, and what each of the fifteen
 
 ## How Skills Work
 
-A skill is a markdown file at `.claude/skills/{name}/SKILL.md`. An unconditional rule is loaded on every turn; a skill is not. Only the skill's one-line `description` sits in the context from the start, which is how Claude knows the skill exists. The body is read when you invoke it. This keeps the always-loaded context small while making complex workflows available when needed.
+A skill is a markdown file called `SKILL.md` in a folder of its own. The fifteen the template ships are the `ulysses` plugin's, at `.claude/skills/ulysses/skills/{name}/SKILL.md`; a skill the workspace adds for itself sits directly under `.claude/skills/{name}/`. An unconditional rule is loaded on every turn; a skill is not. Only the skill's one-line `description` sits in the context from the start, which is how Claude knows the skill exists. The body is read when you invoke it. This keeps the always-loaded context small while making complex workflows available when needed.
+
+A plugin skill answers to two names. The bare one, `/start-work`, is what CLAUDE.md lists and what this chapter uses. The namespaced one, `/ulysses:start-work`, says which plugin's skill it is, and it is how a plugin skill is still reached when a skill of the workspace's own goes by the same bare name. That is the case with a shadow, a plugin skill the operator kept at its old path when the workspace moved onto the plugin: the bare name is the shadow's, and the namespaced name reaches the plugin's copy ([Chapter 10](10-installation-and-upgrades.md#why-a-skill-shadow-exists)).
 
 When you invoke a skill, Claude reads the SKILL.md file and follows its instructions step by step. The skill may read files, run commands, ask you questions, and make decisions based on the workspace state. When the workflow completes, the skill's instructions are no longer actively loaded.
 
@@ -71,7 +73,7 @@ Captures reasoning, exploration, and design rationale. More freeform than a hand
 
 ### /aside
 
-Captures a drive-by idea without interrupting the current work. By default it dispatches a background agent to research and expand the idea while you continue working.
+Captures a drive-by idea without interrupting the current work. By default it dispatches the `ulysses:aside-researcher` agent in the background to research and expand the idea while you continue working ([Chapter 8](08-agents.md)).
 
 **Parameters:** `/aside <thought>` is the researched mode, the default. `/aside --quick <thought>` parks the thought as a note with no research step. There is no name parameter — the topic slug is generated from the thought.
 
@@ -169,7 +171,7 @@ Audits workspace health and recommends cleanup. Run it periodically, or before `
 
 ### /setup-tracker
 
-Configures an issue tracker for the workspace, so that work items — bugs, features, chores — live in the tracker rather than in any local file. GitHub Issues and GitLab Issues are the shipped backends; another can be added by dropping an adapter at `.claude/scripts/trackers/{type}.mjs`. It can run during `/workspace-init` or on its own.
+Configures an issue tracker for the workspace, so that work items — bugs, features, chores — live in the tracker rather than in any local file. GitHub Issues and GitLab Issues are the shipped backends; another can be added by dropping an adapter at `.claude/skills/ulysses/scripts/trackers/{type}.mjs`. It can run during `/workspace-init` or on its own.
 
 **What it produces:** A `workspace.tracker` block in `workspace.json` — `type` and `repo`, with `host` for a self-managed GitLab — committed on the current branch. On the tracker itself: the labels `bug`, `feat`, `chore`, `P1`, `P2` and `P3`, and optionally milestones and epics. In label mode, the default, an epic is a label `epic:{name}`; GitLab Premium groups can use native group epics instead.
 
@@ -179,7 +181,7 @@ Configures an issue tracker for the workspace, so that work items — bugs, feat
 
 First-time workspace initialization, or joining a workspace a teammate already initialized. Run it once after scaffolding with `--init`.
 
-**The init flow** sets up the workspace itself. It clones the repos in the manifest and registers each as a `repo-{name}` remote of the workspace repo, installs the remaining template components from the staged payload, activates the optional rules you choose, and configures your identity. It reports the work lifecycle as task — new work is always a task, so there is nothing to choose. It then extracts team knowledge — from the documentation sources you point it at, and from prior Claude chat history — into `workspace-context/`, and offers to set up an issue tracker and to generate `CODEBASE.md`. Finally it cleans up the payload, checks the result for self-contradictions, sets up the workspace's own remote, `origin`, and marks the workspace initialized. It works on a `chore/workspace-init` branch, and ends by offering to squash-merge that branch into the default branch, pushing it if the workspace repo has an `origin`.
+**The init flow** sets up the workspace itself. It clones the repos in the manifest and registers each as a `repo-{name}` remote of the workspace repo, installs whatever the scaffolder left staged — the rules and the settings; the Ulysses plugin is already in place — activates the optional rules you choose, and configures your identity. It reports the work lifecycle as task — new work is always a task, so there is nothing to choose. It then extracts team knowledge — from the documentation sources you point it at, and from prior Claude chat history — into `workspace-context/`, and offers to set up an issue tracker and to generate `CODEBASE.md`. Finally it cleans up the payload, checks the result for self-contradictions, sets up the workspace's own remote, `origin`, and marks the workspace initialized. It works on a `chore/workspace-init` branch, and ends by offering to squash-merge that branch into the default branch, pushing it if the workspace repo has an `origin`.
 
 **The join flow** runs when the workspace is already initialized — a teammate who has just cloned it. It sets up only that one machine: the user identity, the missing repo clones (each registered as a `repo-{name}` remote of the workspace repo), the per-user context folder, and `CLAUDE.local.md`. It never touches tracked files, creates no branch, and makes no commits.
 
@@ -192,13 +194,13 @@ Applies a staged template update to an initialized workspace. The CLI's `--upgra
 **The flow**, in order:
 
 1. Decides where the update lands: in a task worktree and through a PR when the workspace repo has a remote of its own (`origin`), in place when it has none
-2. Classifies every file in the payload — new, updated, locally modified, activated, removed, and the rest
-3. Applies the changes with your confirmation, merging files you have customized three-way against the template you are upgrading from, and asking about anything it cannot merge. In CLAUDE.md, a line the template has retired — an include it no longer ships, or a bullet that is no longer true — is dropped and named in the diff you approve
+2. Classifies every file in the payload — new, updated, locally modified, activated, removed, and the rest. On a workspace on a template earlier than 0.30, the lists also cover the machinery moving into the `ulysses` plugin and the hook registrations in `settings.json`
+3. Applies the changes with your confirmation, merging files you have customized three-way against the template you are upgrading from, and asking about anything it cannot merge. In CLAUDE.md, a line the template has retired — an include it no longer ships, or a bullet that is no longer true — is dropped and named in the diff you approve. When machinery is moving, the move is asked about once, together with the new and changed files
 4. Advances `templateVersion`, writes the template baseline, and runs the migrators
 5. Verifies: rebuilds the context catalogs and runs the maintenance audit once, marking findings on the files this update touched
-6. Cleans up and commits. When the sessions directory still holds sessions under the old session lifecycle — counted from the directory alone, whatever `workspace.sessionModel` says — its report points you at `/migrate-sessions`
+6. Cleans up and commits. When the sessions directory still holds sessions under the old session lifecycle — counted from the directory alone, whatever `workspace.sessionModel` says — its report points you at `/migrate-sessions`. When the update moved machinery into the plugin, it ends by asking for a restart of Claude Code, so the plugin loads
 
-See [Chapter 10](10-installation-and-upgrades.md) for the upgrade flow.
+See [Chapter 10](10-installation-and-upgrades.md) for the upgrade flow, and for the move onto the plugin, which runs once per workspace.
 
 ## Project Skills
 
@@ -240,7 +242,7 @@ The chaining is a natural workflow, not enforced coupling: any skill can be invo
 
 ## Key Takeaways
 
-- Skills are on-demand workflow commands. Only a skill's description is always loaded; its body is read when it is invoked.
+- Skills are on-demand workflow commands. Only a skill's description is always loaded; its body is read when it is invoked. The fifteen ship in the `ulysses` plugin and answer to `/name` and `/ulysses:name`.
 - The template ships fifteen skills: three capture, four lifecycle, seven admin, and one project.
 - Capture skills (/handoff, /braindump, /aside) turn conversation knowledge into files. The first two write to the chat's drawer, or — in a chat with no drawer — a local-only draft; /aside always writes a local-only draft.
 - Lifecycle skills (/start-work, /complete-work, /migrate-sessions, /goal-driven-work) carry work from start to finish, or drain what an earlier lifecycle left behind.

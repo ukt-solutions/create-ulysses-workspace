@@ -26,7 +26,7 @@ Seven rules ship active and load on every turn. These encode the core convention
 
 **memory-guidance.md** — Decides where durable content goes, and what each destination costs. It orders the eight destinations from cheapest to most expensive — from nowhere, through a path-scoped rule, a skill, auto-memory and personal and shared context, up to canonical context and an unconditional rule — and has the always-loaded cost stated before anything is written to one of the two that tax every session. It carries the test for what qualifies as canonical, and what belongs in auto-memory. While work is in flight, its decisions and progress belong to the task's chat drawer, not to auto-memory.
 
-**work-item-tracking.md** — Defines the workspace's stance on issue tracking: when a tracker is configured in `workspace.json`, all work items live in the tracker (not in a local mirror), and skills read and write through a pluggable adapter at `.claude/scripts/trackers/{type}.mjs`. The template ships `github-issues` and `gitlab-issues` adapters; others can be added by dropping in a new module. The rule also describes when to create issues, how a task links to them through the `workItem:` on its chat record, and what state belongs in the tracker rather than on that record.
+**work-item-tracking.md** — Defines the workspace's stance on issue tracking: when a tracker is configured in `workspace.json`, all work items live in the tracker (not in a local mirror), and skills read and write through a pluggable adapter at `.claude/skills/ulysses/scripts/trackers/{type}.mjs`. The template ships `github-issues` and `gitlab-issues` adapters; others can be added by dropping in a new module. The rule also describes when to create issues, how a task links to them through the `workItem:` on its chat record, and what state belongs in the tracker rather than on that record.
 
 **workspace-structure.md** — Documents the directory layout, the three levels of `workspace-context/`, the file-naming conventions, and the structural rules (the root stays on its default branch, and only `local-only-*` files and the scratchpad are writable from it). It also settles where specs and plans go: in the task's chat drawer, overriding any default path an external skill might use.
 
@@ -78,7 +78,7 @@ A rule taxes context on every turn — unless it declares `paths:` frontmatter. 
 
 One shipped rule is scoped this way:
 
-- **forge-operations.md** — `**/.claude/skills/**` and `**/.claude/scripts/**`. The forge-adapter discipline only matters when writing the skills and scripts that call it.
+- **forge-operations.md** — `**/.claude/skills/**`, a glob that covers the `ulysses` plugin's skills and, because they sit under the same folder, its scripts. The forge-adapter discipline only matters when writing the skills and scripts that call it.
 
 Use `paths:` for your own rules whenever the instruction applies to specific files or directories rather than to every session — a rule about migration scripts does not need to be in context while editing documentation. `context-footprint.mjs` lists scoped rules separately from the always-loaded total, and `/maintenance` warns when that total exceeds `workspace.alwaysLoadedBudgetBytes`. Scoping composes with the .skip pattern: `paths:` decides *when* an active rule loads, `.skip` decides *whether* it loads at all.
 

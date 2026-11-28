@@ -1,6 +1,6 @@
 # Installation and Upgrades
 
-A workspace starts with a scaffold command and evolves with template upgrades. The CLI creates the initial structure — directories, configuration files, rules, skills, hooks. When a new template version ships, the upgrade mechanism stages the changes and a skill applies them interactively. This chapter covers both paths.
+A workspace starts with a scaffold command and evolves with template upgrades. The CLI creates the initial structure — the directories, the configuration files, and the Ulysses plugin that carries the skills and hooks. When a new template version ships, the upgrade mechanism stages the changes and a skill applies them interactively. This chapter covers both paths, and the one update that moves a workspace onto the plugin.
 
 ---
 
@@ -12,7 +12,7 @@ To create a new workspace:
 npx @ulysses-ai/create-workspace@beta --init my-workspace
 ```
 
-The CLI installs the bootstrap essentials: CLAUDE.md (generated from template), workspace.json, the workspace-init and workspace-update skills, all hooks, the script files, the shared library helpers, the `workspace-context/` directory, and the ignore files. The remaining skills, the rules, the agents, and the adapter modules under `scripts/` are installed interactively by `/workspace-init`. The `repos/` and `workspace-scratchpad/` directories are lazy-created when they first need to hold something.
+The CLI installs the Ulysses plugin at `.claude/skills/ulysses/` as one unit — its manifest, all fifteen skills, the four agents, the nine hooks and their registration, the script files and the shared library helpers — together with CLAUDE.md (generated from template), workspace.json, the `workspace-context/` directory, and the ignore files. The plugin goes in whole because that is what makes it a plugin, and because `/workspace-init` is one of its skills: nothing can run before it is there. What the workspace decides for itself — the rules, and `.claude/settings.json` — is left to `/workspace-init`, which asks before each file. The `repos/` and `workspace-scratchpad/` directories are lazy-created when they first need to hold something.
 
 `--init` writes files and does nothing else. It does not create a git repository, which is what lets it turn an existing project directory into a workspace. In a fresh directory, run `git init` yourself before `/workspace-init`: that skill does all of its work on a branch, so it needs a repository to branch in.
 
@@ -29,7 +29,7 @@ npx @ulysses-ai/create-workspace@beta --init
 
 If a CLAUDE.md already exists, it is backed up to `CLAUDE.md.bak` and replaced with the workspace version. The old content is preserved for `/workspace-init` to extract useful preferences and conventions from.
 
-After scaffolding, the workspace has the bootstrap structure:
+After scaffolding, the workspace has this structure:
 
 ```
 my-workspace/
@@ -43,15 +43,46 @@ my-workspace/
 ├── .workspace-update/         (staged template payload)
 └── .claude/
     ├── .template-baseline.json  (hashes of the installed template files)
-    ├── skills/
-    │   ├── workspace-init/      (bootstrap skill)
-    │   └── workspace-update/    (bootstrap skill)
-    ├── hooks/                   (all hooks installed)
-    ├── scripts/                 (the script files)
-    └── lib/                     (shared parser helpers)
+    └── skills/
+        └── ulysses/             (the Ulysses plugin, installed as one unit)
+            ├── .claude-plugin/
+            │   └── plugin.json
+            ├── skills/          (all fifteen skills)
+            ├── agents/
+            ├── hooks/           (the nine hooks, and hooks.json)
+            ├── scripts/
+            ├── lib/
+            └── recipes/
 ```
 
-The full template — the remaining skills, the rules, the agents, `settings.json`, and the `forges/` and `trackers/` adapters — lives in `.workspace-update/` and is installed interactively by `/workspace-init`. `repos/` is created when the first repo is cloned and `workspace-scratchpad/` when the first hook or script needs to write to it. Nothing creates `work-sessions/` any more: only the session lifecycle of earlier versions wrote there.
+What is left of the template — the rules, `settings.json` and `.mcp.json` — lives in `.workspace-update/` and is installed interactively by `/workspace-init`. The plugin is never offered file by file: it is already whole, and comparing it against the template, file by file, is what `/workspace-update` does later. `repos/` is created when the first repo is cloned and `workspace-scratchpad/` when the first hook or script needs to write to it. Nothing creates `work-sessions/` any more: only the session lifecycle of earlier versions wrote there.
+
+The interactive scaffolder, `npm create @ulysses-ai/workspace@beta`, installs the whole template up front, the plugin and the rules alike, so `/workspace-init` finds nothing left to install from the payload.
+
+## The Ulysses Plugin
+
+The template's machinery — its skills, hooks, agents and scripts, the helpers they share, and the recipes — is one Claude Code plugin named `ulysses`. A workspace holds it at `.claude/skills/ulysses/`, and it is tracked in git like the rest of `.claude/`, so a teammate who clones the workspace gets it with the clone.
+
+What makes the folder a plugin is a manifest, `.claude-plugin/plugin.json`, whose `name` is `ulysses`. It carries no version. A plugin like this one loads in place, with nothing to install, so a version in the manifest would gate nothing; the version of record is `templateVersion` in `workspace.json`. Claude Code lists the plugin as `ulysses@skills-dir`. There is no marketplace, and none is planned.
+
+From that one folder Claude Code picks up four things:
+
+| In the plugin | What it gives the workspace |
+|---|---|
+| `skills/` | The fifteen skills. Each resolves by bare name (`/start-work`) and by namespaced name (`/ulysses:start-work`) ([Chapter 6](06-skills.md)). |
+| `hooks/` with `hooks.json` | The nine hooks, and the registration that runs them ([Chapter 7](07-hooks-and-scripts.md)). |
+| `agents/` | The four agents, addressed by their namespaced names: `ulysses:aside-researcher`, `ulysses:implementer`, `ulysses:researcher` and `ulysses:reviewer` ([Chapter 8](08-agents.md)). |
+| `scripts/`, `lib/`, `recipes/` | The helper scripts, with the forge and tracker adapters under `scripts/`; the helpers shared by hooks and scripts; and the recipes. |
+
+Beside the plugin, the workspace keeps its own `.claude/rules/` and `.claude/settings.json`, which registers no hooks, along with `workspace-context/`, `workspace.json` and `CLAUDE.md`. A skill, agent, hook or script the workspace adds for itself sits outside the plugin, and no update moves it.
+
+A plugin loads under three conditions:
+
+- **The folder is trusted.** Claude Code loads a plugin only from a workspace folder it trusts. On the first run in a workspace, trust the folder if Claude Code asks.
+- **Claude Code is 2.1.331 or later.** That is the first version that loads the plugin. On anything older the folder is only a folder: none of its commands or hooks exists.
+- **The session began after the plugin was installed.** Claude Code picks the plugin up when a session starts. After `--init` installs it, open Claude Code afresh, and after `/workspace-init` finishes, restart so the rules and hooks it installed take effect.
+
+If `/start-work` is unknown in a session, those are the things to check, along with an organization's policy on plugins; `claude plugin list` says whether Claude Code sees the plugin. An ACP host such as Zed does not load the plugin, so none of Ulysses's commands or hooks are available there.
 
 ## First-Time Initialization
 
@@ -69,7 +100,7 @@ The skill creates a `chore/workspace-init` branch and walks you through a compre
 2. **Clone repos.** Reads workspace.json and offers to clone each configured repo into `repos/`, then registers each clone as a `repo-{name}` remote on the workspace repo, so that a pull request in that project is matched to a chat at the workspace root ([Chapter 7](07-hooks-and-scripts.md#repo-remotesmjs)). With the file open, it notes the work lifecycle: new work is always a task, so there is nothing to choose.
 3. **Identify documentation sources.** Asks where project documentation lives (Notion, Confluence, markdown, etc.) — checks for already-extracted content before re-fetching.
 4. **Present the plan.** Lays out a numbered plan for the rest of the run, and shows it before executing any of it.
-5. **Install template components.** Installs the remaining skills, rules, agents, scripts, and `settings.json` from the staged payload. Asks before overwriting any existing files, and offers to generate `CODEBASE.md` and a `CLAUDE.md` stub for each repo.
+5. **Install template components.** Installs the rules, `.claude/settings.json` and `.mcp.json` from the staged payload, asking before each. The Ulysses plugin is already in place and is never offered file by file. Offers to generate `CODEBASE.md` and a `CLAUDE.md` stub for each repo.
 6. **Activate optional rules.** Presents `.skip` rules and lets you choose which to activate.
 7. **Extract documentation.** Pulls team knowledge from identified sources into rules and workspace context.
 8. **Scan Claude chat history.** Searches `~/.claude/projects/` for prior conversation logs, synthesizes decisions and context into workspace context. Uses a manifest to survive auto-compaction during processing.
@@ -119,7 +150,7 @@ git clone git@github.com:team/my-api.git repos/my-api
 
 Or re-run `/workspace-init`, which will detect uncloned repos and offer to clone them.
 
-Either way the clone is registered as a `repo-{name}` remote on the workspace repo: the session-start hook does it at the next launch, or `node .claude/scripts/repo-remotes.mjs --root .` does it at once.
+Either way the clone is registered as a `repo-{name}` remote on the workspace repo: the session-start hook does it at the next launch, or `node .claude/skills/ulysses/scripts/repo-remotes.mjs --root .` does it at once.
 
 ## Template Versioning
 
@@ -152,7 +183,7 @@ The upgrade does not apply changes directly. Instead, it stages a payload:
 1. The CLI verifies the workspace is initialized, reads its current template version, and refuses when the template it ships is older than that version — see [Refusing downgrades](#refusing-downgrades).
 2. It writes the full new template to `.workspace-update/` with a manifest recording `action`, `fromVersion`, and `templateVersion`.
 3. When the workspace has no usable template baseline (it predates v0.21, or the file is corrupt), the CLI reconstructs one for the installed version and stages it **inside the payload** as `.workspace-update/.template-baseline.reconstructed.json` — never in the launcher. It fetches that version's package tarball from the npm registry (registry fetch with a 15s abort timeout, `npm pack` fallback with a 30s timeout), hashes the template files that version shipped — handling both the old live-name layout (`.claude/`, `.mcp.json`) and the current inert one (`_claude/`, `_mcp.json`) — and marks the baseline `"reconstructed": true`. Staging it in the payload matters because a workspace with a remote applies updates inside a task worktree that can only see what travels with the payload, and an untracked launcher baseline would dirty the launcher against the incoming PR. The same fetched tarball also stages the installed version's template files at `.workspace-update/.template-base/` — the merge base `/workspace-update` merges locally edited files against (see [Applying Updates](#applying-updates)). If the tarball cannot be fetched (unknown version, no network) the CLI warns and continues without a baseline or merge base; the upgrade never fails because of this.
-4. It installs the payload's `workspace-update` skill into `.claude/skills/workspace-update/`, replacing whatever older copy the workspace carries — the skill that processes the payload is always the current one, never a stale installed flow improvising around a format it predates. A locally customised `SKILL.md` (matching neither the payload's copy nor the hash of what the installed version shipped) is backed up as `SKILL.md.local-backup` first, and the new tree is staged and swapped in only after the copy succeeded, so a failure leaves the old skill intact.
+4. It installs the payload's `workspace-update` skill, replacing whatever older copy the workspace carries — the skill that processes the payload is always the current one, never a stale installed flow improvising around a format it predates. Where it goes depends on the workspace. One that already has the Ulysses plugin keeps the skill inside it, at `.claude/skills/ulysses/skills/workspace-update/`. One that does not yet — every workspace on a template earlier than 0.30 — gets it at `.claude/skills/workspace-update/`, as a project skill beside where the plugin will go, so the session resolves the name either way. A locally customised `SKILL.md` (matching neither the payload's copy nor the hash of what the installed version shipped) is backed up as `SKILL.md.local-backup` first, and the new tree is staged and swapped in only after the copy succeeded, so a failure leaves the old skill intact.
 
 The `.workspace-update/` directory is a staging area, gitignored since v0.19.0. No other files have been modified yet. The actual application happens interactively through the `/workspace-update` skill. If the CLI finds `.workspace-update/` already tracked by git — a leftover from upgrading an older workspace — it warns and tells you to untrack it (`git rm -r --cached .workspace-update`) before continuing.
 
@@ -172,15 +203,15 @@ npx @ulysses-ai/create-workspace@<version> --upgrade --allow-downgrade
 
 ## Applying Updates
 
-After the CLI stages an upgrade, the workspace-update-check hook detects the `.workspace-update/` directory — at the start of the next chat, and on every tool call from then on — and tells Claude to run `/workspace-update` before doing anything else.
+After the CLI stages an upgrade, the workspace-update-check hook detects the `.workspace-update/` directory — at the start of the next chat, and on every tool call from then on — and tells Claude to run `/workspace-update` before doing anything else. On a workspace on a template earlier than 0.30, that update moves the machinery into the plugin; [Upgrading to 0.30](#upgrading-to-030-the-move-onto-the-plugin) covers what it adds to the steps below.
 
 The `/workspace-update` skill applies the staged changes interactively:
 
 1. **Decides where the update lands.** Whenever the workspace repo has an `origin` — even one you cannot push to — the update is applied in a task worktree (`chore/template-update-{version}`) and lands through a PR or MR, like any other change to the workspace repo. A commit made directly on the launcher's local default branch would diverge from `origin/<default>`: the push is refused on a protected default branch, and task worktrees based on `origin/<default>` could not fast-forward past it. The default branch is therefore never pushed directly. Only a workspace repo with no `origin` applies the update in place, making the single sanctioned launcher commit on its default branch. The `repo-{name}` remotes that mirror the project clones do not count towards this: they are never pushed to, so they say nothing about where an update can land. The task scripts (`task-worktree.mjs`, `task-pr.mjs`) run from the staged payload whenever the workspace's own copies are missing — pre-0.18 workspaces predate them, and the payload always carries them. After the PR/MR merges, the skill restores the launcher's replaced skill copy (so the PR lands on a clean launcher), pulls `--ff-only`, rebuilds the context catalogs (the pull can delete the gitignored per-user index that `CLAUDE.local.md` imports), and removes the update worktree together with its local branch. Newly added skills appear only after that merge — a new chat or `/reload` picks them up.
 
-2. **Classifies the payload.** `classify-update.mjs` compares every verbatim-installed payload file against both the workspace and the template baseline (`.claude/.template-baseline.json`, the hashes of what the template last shipped here — in the worktree flow passed with `--baseline`, defaulting to the workspace's own baseline and falling back to the payload's `.template-baseline.reconstructed.json`; a corrupt baseline file counts as absent) and prints the decision lists: `new` (no installed counterpart), `identical` (already current), `updated` (still holds the baseline content while the template changed it — batched with `new`), `differs` (a local edit on a file the template also changed — asked per file), `config` (`.mcp.json` and `.claude/settings.json` — see below), `localOnly` (a local edit on a file the template didn't change — informational, never asked), `deletedLocally` (in the template and its baseline but deleted from the workspace — one restore offer), `activated` (the template ships the rule as optional but this workspace keeps it active — nothing to install), `removed` (files the template no longer ships, minus what the workspace owns), and `staleTests` (dev-checkout test files the package never ships). Entries in `differs`, `localOnly`, `deletedLocally`, and `removed` carry their registered reason from `.claude/template-modifications.json` (see below) when the path is in its `modifications` map. Comparisons normalize line endings, so a Windows autocrlf checkout doesn't read as locally modified. `removed` entries can carry markers: `referencedBy` names a hook that a workspace-only `settings.json` entry still registers, and `userOwned` flags a file with no baseline record — the template never shipped it, so it is the workspace's own. `implicitDefaults` reports `workspace.json` keys whose absence carried a default in the version being upgraded from: between v0.15 and v0.19 an absent `canonicalBudgetBytes` meant a 40 KB budget (earlier versions had no budget at all; since v0.19 absent means off). `staleModifications` lists registry entries whose installed file already matches the payload — the update offers to drop them — `legacyKeys` lists registry data still sitting in `workspace.json`, which the update offers to migrate, and `ignoredKeys` lists registry keys that escape `.claude/` — the registry covers `.claude/` paths only, so those keys cover nothing. A registry that doesn't parse fails the classification closed: `modificationsError` names the error, every `removed` entry is marked unverifiable, and the update stops and asks you to fix the JSON before any per-file decision.
+2. **Classifies the payload.** `classify-update.mjs` compares every verbatim-installed payload file against both the workspace and the template baseline (`.claude/.template-baseline.json`, the hashes of what the template last shipped here — in the worktree flow passed with `--baseline`, defaulting to the workspace's own baseline and falling back to the payload's `.template-baseline.reconstructed.json`; a corrupt baseline file counts as absent) and prints the decision lists. `new` means no installed counterpart, and `updated` that the file still holds the baseline content while the template changed it; the two are batched together. `identical` is already current, and `localOnly` a local edit on a file the template did not change — informational, never asked. `differs` is a local edit on a file the template also changed, and is asked per file. `config` covers `.mcp.json` and `.claude/settings.json` (see below), and `activated` a rule the template ships as optional but this workspace keeps active, for which there is nothing to install. `deletedLocally` files are in the template and its baseline but missing from the workspace, and get one restore offer. `removed` files are ones the template no longer ships, minus what the workspace owns, and `staleTests` are dev-checkout test files the package never ships. On the update that moves a workspace onto the plugin, two more lists appear: `moved`, the machinery moving into `.claude/skills/ulysses/`, and `hookMigration`, what becomes of the hook registrations in `settings.json` ([see below](#upgrading-to-030-the-move-onto-the-plugin)). Entries in `differs`, `localOnly`, `deletedLocally`, and `removed` carry their registered reason from `.claude/template-modifications.json` (see below) when the path is in its `modifications` map. Comparisons normalize line endings, so a Windows autocrlf checkout doesn't read as locally modified. `removed` entries can carry markers: `referencedBy` names a hook that a workspace-only `settings.json` entry still registers; `userOwned` flags a file with no baseline record — the template never shipped it, so it is the workspace's own; and `movedTo` names the plugin copy that superseded an old one left behind by an interrupted move, with `edited` saying whether its bytes exist anywhere else. `implicitDefaults` reports `workspace.json` keys whose absence carried a default in the version being upgraded from: between v0.15 and v0.19 an absent `canonicalBudgetBytes` meant a 40 KB budget (earlier versions had no budget at all; since v0.19 absent means off). `staleModifications` lists registry entries whose installed file already matches the payload — the update offers to drop them — `legacyKeys` lists registry data still sitting in `workspace.json`, which the update offers to migrate, and `ignoredKeys` lists registry keys that escape `.claude/` — the registry covers `.claude/` paths only, so those keys cover nothing. A registry that doesn't parse fails the classification closed: `modificationsError` names the error, every `removed` entry is marked unverifiable, and the update stops and asks you to fix the JSON before any per-file decision.
 
-3. **Applies with confirmation.** New and template-updated files are batched behind a single confirmation. Locally modified files are merged three-way against the staged base when one exists — clean merges batch behind one confirmation, conflicts are resolved one file at a time with the operator's approval (see below) — and asked about one by one, with a diff on request, otherwise; a registered file's reason is shown at each of those decisions, and keeping your version of a file offers to record one. The two JSON configs — `.mcp.json` and `.claude/settings.json` — are never copied wholesale (that would wipe a workspace's own MCP servers): each is reported with a key-level diff and merged key by key — template keys are added, workspace-only keys are kept, conflicting keys are asked about individually, and array-valued keys (hooks event lists, `permissions.allow`/`deny`) diff by element and merge as a union, so only true scalar conflicts ask. A config the workspace doesn't have yet is offered once, never installed silently. `.gitignore` and `CLAUDE.md` are merged too, never overwritten. New `workspace.json` keys are shown with their template defaults before being added — existing keys and deliberately activated rules are never removed or renamed, except the legacy `localFiles`/`templateModifications` keys, which migrate into `.claude/template-modifications.json` with your yes. A few cases get their own ask: a removed hook still registered in `settings.json` is removed as a pair (file plus settings entry, never one without the other); a removed file the template never shipped is offered a `localFiles` entry in `.claude/template-modifications.json` instead of deletion; a CLAUDE.md merge reporting an `@`-include whose file doesn't exist asks whether to create the stub or leave the include out; a merge dropping something the template has retired because it is no longer true — an `@`-include it no longer ships (today `@workspace.json`, whose config summary the SessionStart hook now injects), or a line of prose: the Quick Reference line that placed all work in session worktrees, and the session lifecycle's own lines — its two skill entries, the bullet describing a session's folder, and the compaction line that named its tracker — names each drop in its output so it is visible in the diff you approve. A template line the payload no longer ships but that still holds is kept as the workspace's; and an upgrade from v0.15–v0.19 writes `canonicalBudgetBytes: 40960` explicitly, keeping the workspace's previous trimming instead of silently turning it off. A removal you confirm takes the folders it left empty with it: the classifier's `--prune-empty` mode removes each folder under `.claude/` that the deletion emptied, walking up to `.claude/` and never removing it.
+3. **Applies with confirmation.** New and template-updated files are batched behind a single confirmation. On the update that moves machinery into the plugin the batch has no question of its own: the plugin's manifest and hook registration are among the new files, and the plugin is no use without the move, so the batch and the move are asked about together, once. Locally modified files are merged three-way against the staged base when one exists — clean merges batch behind one confirmation, conflicts are resolved one file at a time with the operator's approval (see below) — and asked about one by one, with a diff on request, otherwise; a registered file's reason is shown at each of those decisions, and keeping your version of a file offers to record one. The hook registrations the template shipped are settled before any file is merged, so that by the time `settings.json` is, only the workspace's own hooks are left in it, and they stay. The two JSON configs — `.mcp.json` and `.claude/settings.json` — are never copied wholesale (that would wipe a workspace's own MCP servers): each is reported with a key-level diff and merged key by key — template keys are added, workspace-only keys are kept, conflicting keys are asked about individually, and array-valued keys (hooks event lists, `permissions.allow`/`deny`) diff by element and merge as a union, so only true scalar conflicts ask. A config the workspace doesn't have yet is offered once, never installed silently. `.gitignore` and `CLAUDE.md` are merged too, never overwritten. New `workspace.json` keys are shown with their template defaults before being added — existing keys and deliberately activated rules are never removed or renamed, except the legacy `localFiles`/`templateModifications` keys, which migrate into `.claude/template-modifications.json` with your yes. A few cases get their own ask: a removed hook still registered in `settings.json` is removed as a pair (file plus settings entry, never one without the other); a removed file the template never shipped is offered a `localFiles` entry in `.claude/template-modifications.json` instead of deletion; a CLAUDE.md merge reporting an `@`-include whose file doesn't exist asks whether to create the stub or leave the include out; a merge dropping something the template has retired because it is no longer true — an `@`-include it no longer ships (today `@workspace.json`, whose config summary the SessionStart hook now injects), or a line of prose: the Quick Reference line that placed all work in session worktrees, and the session lifecycle's own lines — its two skill entries, the bullet describing a session's folder, and the compaction line that named its tracker — names each drop in its output so it is visible in the diff you approve. A template line the payload no longer ships but that still holds is kept as the workspace's; and an upgrade from v0.15–v0.19 writes `canonicalBudgetBytes: 40960` explicitly, keeping the workspace's previous trimming instead of silently turning it off. A removal you confirm takes the folders it left empty with it: the classifier's `--prune-empty` mode removes each folder under `.claude/` that the deletion emptied, walking up to `.claude/` and never removing it.
 
 4. **Updates templateVersion and runs migrators.** Sets `workspace.json`'s `templateVersion` to the new version, then runs the two idempotent migrators that execute on every update (always with `--root .` — migrators resolve the workspace from `--root` or the cwd, never from their own location inside the payload). One-shot migrators run only when the workspace's previous version predates the layout step they migrate.
 
@@ -215,6 +246,68 @@ Paths are relative to `.claude/` (a leading `.claude/` is tolerated and stripped
 - **`modifications`** — deliberate edits to files the template still owns, each mapped to the reason it is kept. These files keep updating normally (three-way merge when both sides changed); the reason is simply shown whenever the file comes up for a decision, so "why does this file differ?" survives the person who made the edit.
 
 The registry earns its keep through what the update flow does with it. Classification attaches each registered reason to the file's `differs`/`localOnly`/`deletedLocally`/`removed` entry and the merge helper carries it on its output, so every per-file decision shows why the divergence exists. When you keep your version of a file, the skill offers to record a reason. Registrations whose file has gone back to the template's content — you took the template's version at some point — are reported as stale and offered for removal, by the update (against the staged payload) and by `/maintenance audit` (against the baseline). And workspaces that predate the file keep their data in `workspace.json` (`workspace.localFiles`, or the improvised `workspace.templateModifications` map): both are still read for one release, flagged as `legacyKeys`, and migrated into the file — with your yes — by the next `/workspace-update`. A registry that doesn't parse fails closed: the update reports `modificationsError`, marks every template removal unverifiable, and stops to ask you to fix the JSON before any per-file decision.
+
+## Upgrading to 0.30: The Move Onto the Plugin
+
+Before 0.30 the template's machinery sat in folders of its own at the top of `.claude/`: the skills directly under `.claude/skills/`, and the agents, hooks, scripts, `lib` and recipes each in a folder beside them. From 0.30 all of it is the Ulysses plugin at `.claude/skills/ulysses/`. The update from 0.29 to 0.30 takes a workspace there, and it runs once per workspace. Everything in [Applying Updates](#applying-updates) still applies to that update; this section covers what it adds.
+
+The move is not a reinstall. Each file is classified against the copy the workspace already holds, exactly as it would be if it were staying in place. An unedited file moves silently, a locally edited one keeps its edits, and only a file edited on both sides is asked about. Skills and scripts of the workspace's own never move: the baseline has no record of the template shipping them, so they stay where they are.
+
+### One question for the whole move
+
+The classifier reports the files to be moved as a `moved` list. `/workspace-update` shows the counts and asks once, for the move and for the update's new and changed files together:
+
+> Apply these {N} new and {U} template-updated files, and move {M} unedited and {L} locally edited machinery files into the plugin at `.claude/skills/ulysses/`? [Y/n]
+
+A **yes** installs the batch first, so the plugin's files are in place before anything moves, and then carries out the move. Each unedited file is written from the payload and each locally edited one in the workspace's own bytes; the old copy is deleted, and the folders the old copies leave empty are removed. A file edited on both sides takes the three-way merge described under [How locally edited files are merged](#how-locally-edited-files-are-merged), with the workspace's copy at the old path as its side, and lands at its plugin path. Keys in `.claude/template-modifications.json` that name a moved file are rewritten to its new path. A `localFiles` glob is the workspace's to write, so it is never rewritten; one that matched a moved path is reported, because from now on it excludes nothing.
+
+A **no** stops the update. Nothing is installed and nothing is moved; the workspace is exactly as it was, and the payload stays in place for `/workspace-update` to apply whenever the operator is ready.
+
+Two things are handled around the move, and each has its own section below: a skill edited on both sides gets one question first, and the hook registrations in `settings.json` are settled ahead of the file merge.
+
+### Why a skill shadow exists
+
+A skill that was edited locally, on a template that changed it too, would normally be merged three-way like any other file. Here the operator can decline that merge and answer "keep" instead of "merge". The skill then stays where it is, at `.claude/skills/{name}/`, as a project skill in the workspace's own `skills/` folder. That copy is called a **shadow**.
+
+The shadow exists so that the operator's edits keep working without being lost or overwritten. A merge folds the template's wording into a file whose local edits were made for reasons the merge cannot know. Keeping the file as it is leaves that call with the person who made the edits. From then on the skill is the workspace's own, and it no longer follows the template.
+
+Three things follow from the choice:
+
+- **The plugin copy is installed anyway.** Every file of the skill arrives from the payload at its plugin path, and nothing is deleted from the old folder. The shadow owns the bare command, `/{name}`; the namespaced command, `/ulysses:{name}`, reaches the plugin's copy.
+- **The shadow's paths are rewritten.** Its text still names the old locations, so the update rewrites the markdown in that folder: each `.claude/scripts/`, `.claude/hooks/`, `.claude/lib/`, `.claude/agents/` or `.claude/recipes/` path becomes the matching path under the plugin.
+- **The folder is claimed in the registry.** `.claude/template-modifications.json` → `localFiles` gains `skills/{name}/**`, so no later update offers the shadow as a removal.
+
+### Hook registrations
+
+`settings.json` used to register the hooks itself. The plugin registers them now, from its own `hooks/hooks.json`, so an old registration left in place would fire its hook twice, or fail on a script the move has deleted. The update settles each registration by what the workspace did with it:
+
+- **Left as the template shipped it.** Retired without a question. The plugin's registration takes over.
+- **Changed locally** — another timeout, other arguments, or a matcher on the group. One question each, with both sides shown: take the plugin's registration, or disable the plugin's and keep the workspace's own. Keeping rewrites the registration to run the plugin's copy of the script, with its timeout, status message and matcher as they were, and adds the hook to `workspace.disabledHooks`. Keeping both is never offered, because the hook would fire twice.
+- **Switched off** — a shipped hook with no registration left anywhere. The workspace turned it off on purpose, and the plugin would run it again, so its name is added to `workspace.disabledHooks`. There is nothing to ask.
+- **None of Ulysses's hooks registered**, while their old scripts are still in place. One question: keep them all off, which puts every hook the plugin registers into `workspace.disabledHooks`, or let the plugin run them.
+
+A registration that names a hook the template never shipped is the workspace's own. It is left exactly where it is.
+
+### The Claude Code version
+
+The plugin loads only from Claude Code 2.1.331 on. Before applying the move, the update asks which version hosts the session — the version on the newest transcript of this project, which is the binary running the session — and warns once if it is older, or if no version can be found. It never stops on the answer: the version can be missing, and nothing in the move depends on the host. On anything older the update is safe to apply, but the plugin will not load there, and with it neither Ulysses's commands nor its hooks.
+
+### Restart
+
+After the move, restart Claude Code, or run `/reload`, so that the plugin loads and its hooks replace the old registrations. The session that applied the update still holds the registrations it started with, and the scripts they name have moved. On the first run after the move, trust the folder if Claude Code asks.
+
+### Files of the workspace's own that point at the old locations
+
+A script or hook of the workspace's own may import a template module by a relative path, and that module has just moved. The same goes for text that is no import — in the rules, in the workspace's own skills, and in the permission lists of `settings.json`. The update lists every such import and reference, naming where what it names is now: a script's `../lib/freshness.mjs` becomes `../skills/ulysses/lib/freshness.mjs`, and a hook's `./_utils.mjs` becomes `../skills/ulysses/hooks/_utils.mjs`. It reports and never edits, because those files are the workspace's own.
+
+### Engine options
+
+The skill carries the move out through the classifier's two apply modes. They are internal to `/workspace-update`, and an operator answers the skill's questions rather than running them; they are named here so the commands in its output are recognisable:
+
+- `classify-update.mjs --apply-moves`, with `--shadow 'skill,…'` for the skills kept at their old path.
+- `classify-update.mjs --apply-hook-migration`, with `--plugin-hooks 'Event/hook,…'` for the registrations the plugin takes over, `--keep-hooks 'hook,…'` for the ones the workspace keeps, and `--all-hooks-off` for a workspace that registers none of them.
+
+Each classifies the workspace again as it starts and writes only under the root it is given, so an interrupted update is safe to run again: neither repeats work it has already done.
 
 ## Upgrading to v0.10.0 (in-worktree session layout)
 
@@ -296,7 +389,7 @@ The user-facing skill API does not change — `/start-work`, `/complete-work`, `
 
 The workspace-update-check hook runs at the start of every session and on every tool call. If a `.workspace-update/` directory exists, it injects a reminder into Claude's context. This means you will not forget about a pending update — Claude will mention it until you apply or dismiss it.
 
-For teams, one person typically runs the upgrade and commits the result. The updated files — rules, skills, hooks, scripts — are tracked in git, so the rest of the team gets them on their next pull.
+For teams, one person typically runs the upgrade and commits the result. The updated files — the rules and the whole Ulysses plugin — are tracked in git, so the rest of the team gets them on their next pull. After a pull that brings the plugin, each teammate restarts Claude Code so it loads.
 
 Custom rules, custom skills, and custom agents are not affected by upgrades. The template only manages its own files. Your additions are yours — and `.claude/template-modifications.json` records which files are yours outright (`localFiles`) and which template files you deliberately keep modified, with the reason why (see [Recording deliberate divergences](#recording-deliberate-divergences)).
 
@@ -304,8 +397,10 @@ Custom rules, custom skills, and custom agents are not affected by upgrades. The
 
 ## Key Takeaways
 
-- `npx @ulysses-ai/create-workspace@beta --init` scaffolds a workspace with bootstrap skills, hooks, and scripts. The full template is staged for interactive installation.
-- `/workspace-init` handles first-time configuration — cloning repos, installing template components, extracting team knowledge, activating rules, formalizing worktrees, setting user identity.
+- `npx @ulysses-ai/create-workspace@beta --init` scaffolds a workspace with the Ulysses plugin installed as one unit. The rules and settings are staged for interactive installation.
+- The plugin sits at `.claude/skills/ulysses/`. It loads from a trusted folder, on Claude Code 2.1.331 or later, once a session has started after it was installed.
+- `/workspace-init` handles first-time configuration — cloning repos, installing the rules and settings, extracting team knowledge, activating rules, formalizing worktrees, setting user identity.
 - Template versioning tracks which version of the template the workspace has.
 - `--upgrade` stages changes, and refuses to stage an older template unless `--allow-downgrade` is passed; `/workspace-update` applies the staged changes interactively and verifies with a scripted post-update audit.
+- The update from 0.29 to 0.30 moves the machinery into the plugin behind one question. Locally edited files keep their edits, a skill the operator declines to merge stays as a shadow at its old path, old hook registrations are retired, and Claude Code needs a restart afterwards.
 - Custom files are not affected by upgrades — the template manages only its own files.

@@ -48,7 +48,7 @@ The coherent-revisions rule enforces this for Claude. But you are the one decidi
 
 **What goes wrong:** Locked context grows to 50KB because every braindump that seems important gets promoted. Claude's responses become slower and more expensive. Subagent dispatches become token-heavy. The signal-to-noise ratio drops — Claude is reading 50KB of "team knowledge" on every turn, most of which is not relevant to the current task.
 
-The pressure valve is admission, not distillation. The memory-guidance rule carries the test for what belongs in locked context, and `/context-placement` applies it before anything is written there. Measure the result with `node .claude/scripts/context-footprint.mjs --root .`, which lists each contributor and checks the total against `workspace.alwaysLoadedBudgetBytes`.
+The pressure valve is admission, not distillation. The memory-guidance rule carries the test for what belongs in locked context, and `/context-placement` applies it before anything is written there. Measure the result with `node .claude/skills/ulysses/scripts/context-footprint.mjs --root .`, which lists each contributor and checks the total against `workspace.alwaysLoadedBudgetBytes`.
 
 ## Clean Up Your Ephemerals
 

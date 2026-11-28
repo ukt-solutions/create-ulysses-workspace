@@ -1,8 +1,10 @@
 # Agents
 
-Agents are specialized subagent definitions that skills dispatch for focused work. Each agent is a markdown file in `.claude/agents/` that describes a role — what the agent does, what tools it can use, and how it should behave. When a skill needs a researcher, a reviewer, or an implementer, it launches the appropriate agent as a subagent with its own context and toolset.
+Agents are specialized subagent definitions that skills dispatch for focused work. Each agent is a markdown file that describes a role — what the agent does, what tools it can use, and how it should behave. When a skill needs a researcher, a reviewer, or an implementer, it launches the appropriate agent as a subagent with its own context and toolset.
 
-This chapter covers the built-in agents, how context injection works, and how to define your own.
+The four the template ships belong to the `ulysses` plugin. They live in its `agents/` folder — `.claude/skills/ulysses/agents/` in a workspace — and Claude Code exposes them under the plugin's name, so each is addressed as `ulysses:<name>`.
+
+This chapter covers the plugin's agents, how context injection works, and how to define your own.
 
 ---
 
@@ -42,7 +44,7 @@ effort: high
 
 The frontmatter controls:
 
-- **name** — how the agent is referenced when dispatched.
+- **name** — the agent's own name, as the frontmatter spells it: `researcher`. Claude Code puts a plugin's agents under the plugin's name, so this one is dispatched as `ulysses:researcher` (see [Built-In Agents](#built-in-agents)).
 - **description** — what the agent does, and when to reach for it. This is the line the parent reads when choosing an agent.
 - **model** — which Claude model to use: `sonnet`, `opus`, or `inherit` for the parent's model. The shipped agents use Sonnet for research and Opus for review.
 - **tools** — which tools the agent can access. A researcher gets read-only tools. An implementation agent gets write tools. This is the primary safety mechanism.
@@ -54,17 +56,18 @@ The markdown body below the frontmatter contains the agent's behavioral instruct
 
 ## Built-In Agents
 
-The workspace ships with four agent definitions:
+The `ulysses` plugin ships with four agent definitions. Each is addressed by its namespaced name, and only by that: `researcher` on its own is not found, `ulysses:researcher` is.
 
-### researcher
+### ulysses:researcher
 
 A read-only research specialist. Searches the codebase and web for information, reports findings with exact file paths, flags contradictions between code and documentation. Cannot modify any files.
 
 **Tools:** Read, Glob, Grep, WebSearch, WebFetch, LSP
 **Model:** Sonnet
 **Use case:** Understanding existing patterns, finding prior art, investigating how something works before making changes.
+**Dispatched by:** The workspace-structure rule, to map an unfamiliar codebase before it is edited; `/goal-driven-work`, for its phase agent teams; and `/release`, for its read of consumer-facing prose.
 
-### implementer
+### ulysses:implementer
 
 A focused execution agent for well-defined tasks. Works in an isolated worktree and has full write access. Designed for implementing one task from a plan with a clear spec.
 
@@ -72,7 +75,7 @@ A focused execution agent for well-defined tasks. Works in an isolated worktree 
 **Model:** Inherited from the parent
 **Use case:** Executing implementation plan tasks where the spec is clear and the work is bounded.
 
-### reviewer
+### ulysses:reviewer
 
 A code review agent. Reads code, runs tests, checks implementations against specs and conventions. Reports findings but does not make changes.
 
@@ -80,28 +83,31 @@ A code review agent. Reads code, runs tests, checks implementations against spec
 **Model:** Opus
 **Use case:** Reviewing completed work before merging. Checking implementations against plans.
 
-### aside-researcher
+### ulysses:aside-researcher
 
 A background research agent for the `/aside` skill. Receives a user's drive-by idea, researches it against the codebase and web, and writes a single output file with the original thought preserved verbatim alongside findings.
 
 **Tools:** Read, Glob, Grep, WebSearch, WebFetch, Write (single file only)
 **Model:** Sonnet
 **Use case:** Expanding on drive-by ideas without interrupting the current work session.
+**Dispatched by:** `/aside`.
 
 ## How Skills Dispatch Agents
 
-Skills reference agents by name in their instructions. When the `/aside` skill needs to research an idea in the background, it dispatches the `aside-researcher` agent with the user's thought and a target file path. The agent runs independently — the parent conversation continues while the agent works.
+Skills reference agents by their namespaced name in their instructions. When the `/aside` skill needs to research an idea in the background, it dispatches the `ulysses:aside-researcher` agent with the user's thought and a target file path. The agent runs independently — the parent conversation continues while the agent works.
 
 The dispatch includes:
-- The agent definition (from `.claude/agents/{name}.md`)
+- The agent definition (from the plugin's `agents/{name}.md`)
 - The specific prompt for this invocation (from the skill)
 - Canonical context (automatically, via the SubagentStart hook)
 
 The agent does its work and produces output (typically a file or a report). The parent conversation is notified when the agent completes.
 
+The namespace is part of the name. A dispatch names the agent in its `subagent_type`, and that value is `ulysses:researcher`, never `researcher`. A skill or rule of the workspace's own that dispatches one of the four writes it the same way.
+
 ## Writing Custom Agents
 
-To create a custom agent, add a markdown file to `.claude/agents/`:
+To create a custom agent, add a markdown file to the workspace's own `.claude/agents/` folder. The template's agents are the plugin's, in `.claude/skills/ulysses/agents/`, and are never there: a custom agent is the workspace's own, and an update leaves it alone.
 
 ```markdown
 ---
@@ -146,8 +152,9 @@ Key principles for agent design:
 
 ## Key Takeaways
 
-- Agents are subagent definitions in `.claude/agents/` — markdown files that describe specialized roles.
+- Agents are subagent definitions — markdown files that describe specialized roles. The template's four are the `ulysses` plugin's; a workspace's own go in `.claude/agents/`.
+- The plugin's agents are addressed by namespaced names only: `ulysses:researcher`, `ulysses:implementer`, `ulysses:reviewer` and `ulysses:aside-researcher`. A bare name is not found.
 - Subagents start with zero conversation history. The SubagentStart hook solves this by injecting canonical context automatically.
-- Four built-in agents: researcher (read-only), implementer (full access, isolated worktree), reviewer (read + test), aside-researcher (background idea expansion).
+- What the four do: researcher (read-only), implementer (full access, isolated worktree), reviewer (read + test), aside-researcher (background idea expansion).
 - Tool restrictions are the primary safety boundary — give each agent only what it needs.
 - Custom agents follow the same pattern: frontmatter for configuration, body for behavioral instructions.

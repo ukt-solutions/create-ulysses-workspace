@@ -12,7 +12,7 @@ When Claude Code starts a conversation in a workspace directory, it reads CLAUDE
 
 The active rules in `.claude/rules/` are loaded alongside CLAUDE.md. So are the files CLAUDE.md imports with `@`: the canonical truths, and the index of team-visible context. `CLAUDE.local.md`, when present, adds your personal index. Together, these form the "always-loaded" context that Claude has on every turn — before any conversation happens, before any skill is invoked.
 
-A rule is part of that cost only if it has no `paths:` frontmatter. A rule that declares `paths:` loads when a file matching one of its globs is read, and costs nothing until then. Skills work the same way at a finer grain: a skill's one-line description is always in context, so Claude knows the skill exists, but its body is read only when it is invoked. When you invoke `/start-work`, Claude reads the skill file at that moment. When the skill completes, its instructions are no longer actively loaded. This keeps the always-loaded footprint small.
+A rule is part of that cost only if it has no `paths:` frontmatter. A rule that declares `paths:` loads when a file matching one of its globs is read, and costs nothing until then. Skills work the same way at a finer grain: a skill's one-line description is always in context, so Claude knows the skill exists, but its body is read only when it is invoked. When you invoke `/start-work`, Claude reads the skill file at that moment, from the `ulysses` plugin that holds all fifteen. When the skill completes, its instructions are no longer actively loaded. This keeps the always-loaded footprint small.
 
 ## Structure
 
@@ -26,6 +26,7 @@ This is a claude-workspace. All conventions are defined in .claude/rules/.
 ## Quick Reference
 - This root is the launcher — all work happens in task worktrees at `repos/{repo}/.claude/worktrees/{slug}/` (`.claude/worktrees/{slug}/` for the workspace repo)
 - `/start-work` to start a task
+- Ulysses commands come from the plugin at `.claude/skills/ulysses/`. If `/start-work` is unknown, see `claude plugin list`: folder trust, Claude Code ≥ 2.1.331, org policy. Not on ACP hosts (Zed).
 - From root: only `local-only-*` and `workspace-scratchpad/` are writable
 - Team knowledge lives in `workspace-context/`
 - Run `/rename` to label this chat before `/clear` — keeps the chat findable in your CLI history after the context is wiped
@@ -75,13 +76,13 @@ Files in `workspace-context/` or the chat drawer (`workspace-scratchpad/chats/{c
 
 Each section has a purpose:
 
-**Quick Reference** gives Claude (and you) the essential rules at a glance. These are the constraints that apply on every turn — where work happens, what is writable from the root, where team knowledge lives — and one habit worth keeping: `/rename` a chat before `/clear`, so it stays findable in your CLI history once its context is gone.
+**Quick Reference** gives Claude (and you) the essential rules at a glance: the constraints that apply on every turn — where work happens, what is writable from the root, where team knowledge lives. It also says where the commands come from. The skills are the `ulysses` plugin's, at `.claude/skills/ulysses/`, and a session that does not know `/start-work` is one where the plugin has not loaded. The line names what to check — folder trust, the Claude Code version, an organization's policy — and `claude plugin list` shows what Claude Code sees ([Chapter 10](10-installation-and-upgrades.md#the-ulysses-plugin)). The last bullet is one habit worth keeping: `/rename` a chat before `/clear`, so it stays findable in your CLI history once its context is gone.
 
 **Workspace Config** once imported `workspace.json` here; the import is gone. Most of that file exists for scripts (repo remotes, budgets, directory locations), and paying for all of it on every turn buys nothing. Instead, the SessionStart hook injects a one-line summary at the start of every chat — tracker, forge, and the repo names — and skills read `workspace.json` itself when they need the details (the section keeps a plain pointer line, because ACP clients don't surface hook output). The summary leaves out `sessionModel` on purpose: nothing routes on it, and an older workspace's file still says `"session"`, which echoed back would read as the lifecycle in use. Beside the pointer, the section imports the machine-local template-freshness banner, `@local-only-template-freshness.md`, which the version-freshness-check hook keeps up to date.
 
 **Team Knowledge** imports three files. `@workspace-context/canonical.md` carries the canonical truths verbatim: every file in `workspace-context/shared/locked/`, read on every turn. `@workspace-context/index.md` lists every file under `workspace-context/shared/`, one line each — the canonical files first, then the team-visible working documents — so Claude knows what exists. The working documents are never loaded as content; they are read on demand. `@CODEBASE.md` is an optional file-tree map that `/workspace-init` offers to generate, to help Claude navigate the code without exhaustive exploration. The two catalogs are generated from the files on disk — [Chapter 3](03-workspace-context.md) explains how.
 
-**Skills** lists the available workflow commands — all fifteen the template ships, each with a one-line summary. This serves as both documentation for you and a reference for Claude to know what skills exist.
+**Skills** lists the available workflow commands — all fifteen the template ships, each with a one-line summary. They are the `ulysses` plugin's skills, listed by their bare names; each also answers to its namespaced name, as in `/ulysses:start-work` ([Chapter 6](06-skills.md)). This serves as both documentation for you and a reference for Claude to know what skills exist.
 
 **Compact Instructions** tells Claude what to carry through an auto-compaction and what to drop. It ends by naming what survives compaction because it is on disk: files in `workspace-context/` or the task's chat drawer, and any `design-*.md` or `plan-*.md` in them.
 
@@ -97,7 +98,7 @@ You can add your own @-references. If your project has a critical architecture d
 
 The always-loaded context has a token cost. Every file pulled into CLAUDE.md is read on every turn, consuming context window space that could otherwise hold conversation history or tool results.
 
-Measure it rather than estimating it. `.claude/scripts/context-footprint.mjs --root .` lists every contributor — CLAUDE.md, each import, each unconditional rule — and checks the total against the budget. On a fresh workspace built from the current template the total is about 23KB, which the script estimates at roughly 5,800 tokens: just under 3% of a 200k window, before any canonical file exists. Seven of the eight active rules are in that total. The eighth declares `paths:` in its frontmatter and is counted only when a matching file is read.
+Measure it rather than estimating it. `node .claude/skills/ulysses/scripts/context-footprint.mjs --root .` lists every contributor — CLAUDE.md, each import, each unconditional rule — and checks the total against the budget. On a fresh workspace built from the current template the total is about 24KB, which the script estimates at roughly 5,900 tokens: just under 3% of a 200k window, before any canonical file exists. Seven of the eight active rules are in that total. The eighth declares `paths:` in its frontmatter and is counted only when a matching file is read.
 
 Canonical context is one line item in that total, and the one a team controls. That is why `/workspace-init` targets under 10KB for it. At the script's estimate of four bytes to a token, 10KB is another 2,500 tokens on every turn, on top of what the template itself costs.
 
@@ -133,7 +134,7 @@ CLAUDE.md is a template file that you own. The scaffold provides a default, but 
 
 **Update the skills list.** If you add custom skills, document them here so Claude (and your team) knows they exist.
 
-**Remove what does not apply.** If your team does not use a particular skill, removing it from the listing reduces noise. The skill itself stays in `.claude/skills/` and can still be invoked.
+**Remove what does not apply.** If your team does not use a particular skill, removing it from the listing reduces noise. The skill itself stays in the plugin at `.claude/skills/ulysses/` and can still be invoked.
 
 The one thing to preserve is the pair of `@workspace-context/` imports. They are how Claude stays aware of team knowledge — removing them disconnects Claude from the workspace's shared memory. The connection to `workspace.json` needs no import to preserve: the SessionStart hook summarizes it in every chat, and skills read the file when they need it.
 
@@ -145,6 +146,6 @@ Your edits survive upgrades. CLAUDE.md is a template file, so `/workspace-update
 
 - CLAUDE.md is the entry point — Claude reads it on every turn in the highest-priority context position.
 - The `@` imports pull in the canonical truths and the index of team-visible context without duplication; workspace.json is summarized by the SessionStart hook instead of imported, and skills read it on demand.
-- Always-loaded context is a cost you can measure: `context-footprint.mjs --root .` prices it against `workspace.alwaysLoadedBudgetBytes`. A fresh workspace is about 23KB, roughly 5,800 tokens.
+- Always-loaded context is a cost you can measure: `context-footprint.mjs --root .` prices it against `workspace.alwaysLoadedBudgetBytes`. A fresh workspace is about 24KB, roughly 5,900 tokens.
 - Loading order: CLAUDE.md → hook-injected workspace summary → rules → canonical context → skills on invocation.
 - Customize CLAUDE.md for your project, but preserve the `@workspace-context/` imports that connect Claude to the workspace's shared memory.
