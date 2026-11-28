@@ -170,23 +170,24 @@ Adapt the plan to what was actually found. Only include relevant steps. Wait for
 
 Read `.workspace-update/.manifest.json` to confirm this is an `"action": "init"` payload. **Capture the `templateVersion` now** — you'll need it for Step 17 after the payload is deleted.
 
-How much this step has to do depends on how the workspace was scaffolded. `--init` installs only the bootstrap pieces and leaves the rest of the template to this step. `npm create` installs the whole template up front, so by the time you get here every file in the walk below is already present and matches — the walk asks nothing and installs nothing. Walk the payload either way: it is the same payload.
+How much this step has to do depends on how the workspace was scaffolded. `npm create` installs the whole template up front, so by the time you get here every file in the lists below is already present — the walk asks nothing and installs nothing. `--init` installs only what everything else depends on and leaves these to the step, so after it there is real work to do. Go through the lists either way; it is the same payload.
 
-Install components from `.workspace-update/.claude/` to `.claude/`. For each directory under the payload's `.claude/` — skills, hooks, agents, rules, scripts, lib, recipes:
+**The Ulysses plugin is already installed, and it is never offered file by file.** The skills, agents, hooks, scripts and lib the template ships are one plugin at `.claude/skills/ulysses/`, and a folder holding `.claude-plugin/plugin.json` loads as a Claude Code plugin only as a whole. `npm create` copies it with the rest of the template; `--init` copies it from the payload as one unit before this skill can run. If it is missing all the same — a workspace that reached this skill by another route — copy `.workspace-update/.claude/skills/ulysses/` to `.claude/skills/ulysses/` as one unit and say so. Never pick files out of it or ask about them one at a time: comparing the plugin against the template, file by file, is what a later `/workspace-update` is for.
 
-1. List files in `.workspace-update/.claude/{directory}/`
-2. For each file:
+What is left is what the workspace decides for itself, and each of those files is asked about:
+
+1. **Rules** — `.workspace-update/.claude/rules/` to `.claude/rules/`:
+   - List files in `.workspace-update/.claude/rules/`
    - If the file does not exist locally: "Install {file}? [Y/n]"
    - If the file exists locally and differs: "Template has {file} but you have a local version. Show diff? [y/N]" — let the user decide
    - If the file exists locally and matches: skip silently
-3. Skip an optional rule that is already active. `{name}.md` is installed and the payload ships `{name}.md.skip`: the `npm create` prompts, or Step 6 of an earlier run of this skill, activated it. Do not install the `.skip` file beside it — Step 6 lists the rules that are still optional.
-
-Also install these top-level files from the payload:
-- **`.claude/settings.json`** — Merge payload settings into existing file. Preserve user-added settings, add missing entries.
-- **`.mcp.json`** — `--init` does not install it; the payload carries it. If no `.mcp.json` exists at the root, ask "Install .mcp.json from the template? [Y/n]" and copy the payload's. If one exists and matches the payload, skip silently. If one exists with different content, it is the workspace's own config: never replace it wholesale, which would drop its own MCP servers. Show the servers on each side and ask "Add the template's servers to your .mcp.json, or leave it as it is? [Y/n]" — add the ones it lacks and keep everything already there, or leave the file untouched.
-- **`.gitignore`** — Merge: add lines from payload not already present.
-- **`CLAUDE.md`** — Generate from `.workspace-update/CLAUDE.md.tmpl`, substituting `{{project-name}}` with the workspace name. If the existing CLAUDE.md has user-added content beyond the bootstrap template, preserve it.
-- **`CODEBASE.md` (optional)** — Ask: "Generate CODEBASE.md? This produces a lightweight file-tree map that helps Claude navigate the codebase without exhaustive exploration. [Y/n]". If yes: scaffold `CODEBASE.md` from `.workspace-update/CODEBASE.md.tmpl`, substitute `{{project-name}}`, then pre-populate `## Top-level layout` by listing the top-level entries of each `repos/{repo}/` directory using `fs.readdirSync` (Node.js, no network calls). If no: skip — `CODEBASE.md` can always be created manually later by copying and filling the template.
+   - Skip an optional rule that is already active. `{name}.md` is installed and the payload ships `{name}.md.skip`: the `npm create` prompts, or Step 6 of an earlier run of this skill, activated it. Do not install the `.skip` file beside it — Step 6 lists the rules that are still optional.
+2. **Configs** — the files the workspace owns jointly with the template:
+   - **`.claude/settings.json`** — Install the payload's when the workspace has none, after asking. Otherwise merge the payload settings into the existing file: preserve user-added settings, add missing entries.
+   - **`.mcp.json`** — `--init` does not install it; the payload carries it. If no `.mcp.json` exists at the root, ask "Install .mcp.json from the template? [Y/n]" and copy the payload's. If one exists and matches the payload, skip silently. If one exists with different content, it is the workspace's own config: never replace it wholesale, which would drop its own MCP servers. Show the servers on each side and ask "Add the template's servers to your .mcp.json, or leave it as it is? [Y/n]" — add the ones it lacks and keep everything already there, or leave the file untouched.
+   - **`.gitignore`** — Merge: add lines from payload not already present.
+   - **`CLAUDE.md`** — Generate from `.workspace-update/CLAUDE.md.tmpl`, substituting `{{project-name}}` with the workspace name. If the existing CLAUDE.md has user-added content beyond the bootstrap template, preserve it.
+   - **`CODEBASE.md` (optional)** — Ask: "Generate CODEBASE.md? This produces a lightweight file-tree map that helps Claude navigate the codebase without exhaustive exploration. [Y/n]". If yes: scaffold `CODEBASE.md` from `.workspace-update/CODEBASE.md.tmpl`, substitute `{{project-name}}`, then pre-populate `## Top-level layout` by listing the top-level entries of each `repos/{repo}/` directory using `fs.readdirSync` (Node.js, no network calls). If no: skip — `CODEBASE.md` can always be created manually later by copying and filling the template.
 
 **Per-repo CLAUDE.md stubs:** For each repo in `workspace.json`, check if `repos/{repo}/CLAUDE.md` exists. If not, ask "Scaffold a CLAUDE.md for {repo}? [Y/n]". If yes, write a blank stub from `.workspace-update/repo-claude.md.tmpl`, substituting `{{repo-name}}` with the repo name. The stub body is comment text only — no workspace-specific content — and its `## Commands` section is where you will add repo-specific test, lint, and build commands.
 
