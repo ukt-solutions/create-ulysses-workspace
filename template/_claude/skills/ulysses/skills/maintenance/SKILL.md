@@ -27,7 +27,7 @@ The report prints one block per section — ✓ ok lines, ✗ issues, ⚠ warnin
 Sections 1–8 below explain what the script checks, so its findings can be interpreted. Each also names what it does not carry — those residual checks Claude performs alongside the script run.
 
 ### 1. Cross-reference consistency
-The script checks the CLAUDE.md skill list against `.claude/skills/` in both directions, and walks CLAUDE.md's `@`-import graph for dangling imports. A missing `local-only-*` file or the optional `CODEBASE.md` stub is info, not an issue — expected states on machines that never generated them.
+The script checks the CLAUDE.md skill list against `.claude/skills/` in both directions, and walks CLAUDE.md's `@`-import graph for dangling imports. A missing `local-only-*` file is info, not an issue — expected on machines that never generated it. So is a missing `CODEBASE.md` whose include outlived it: the next `/workspace-update` drops the include.
 
 Semantic drift between context files — one saying "2 mandatory rules" when there are now 4, or two files contradicting each other — is not mechanically decidable; cleanup step 11's reconciliation covers it.
 

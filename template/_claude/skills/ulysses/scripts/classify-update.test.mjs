@@ -1311,6 +1311,33 @@ console.log('# classify-update');
   assertTrue(parsed4.claudeMd.includes('- `/acme-deploy` — ours'),
     'workspace content around the dropped line survives');
 
+  // the code map's include (gh:235): the template no longer ships it, so the
+  // workspace's line stays only while CODEBASE.md exists
+  for (const hasMap of [false, true]) {
+    const ws = setupWorkspace();
+    const wsPayload = setupPayload(ws);
+    writeFileSync(join(wsPayload, 'CLAUDE.md.tmpl'), '## Workspace: {{project-name}}\n\n## Team Knowledge\n@workspace-context/canonical.md\n');
+    writeFileSync(join(ws, 'workspace.json'), JSON.stringify({ workspace: { name: 'acme' } }) + '\n');
+    writeFileSync(join(ws, 'CLAUDE.md'), '## Workspace: acme\n\n## Team Knowledge\n@CODEBASE.md\n@workspace-context/canonical.md\n');
+    mkdirSync(join(ws, 'workspace-context'), { recursive: true });
+    writeFileSync(join(ws, 'workspace-context', 'canonical.md'), '# c\n');
+    if (hasMap) writeFileSync(join(ws, 'CODEBASE.md'), '# Code map\n');
+    const run = spawnSync(
+      process.execPath,
+      [join(here, 'classify-update.mjs'), '--root', ws, '--payload', wsPayload, '--merge-claude-md'],
+      { cwd: tmpdir(), encoding: 'utf8' },
+    );
+    const out = JSON.parse(run.stdout);
+    if (hasMap) {
+      assertEq([out.droppedIncludes, out.missingIncludes], [[], []], 'a workspace with a code map keeps @CODEBASE.md as its own line');
+      assertTrue(out.claudeMd.includes('@CODEBASE.md'), 'and the merged text still carries it');
+    } else {
+      assertEq([out.droppedIncludes, out.missingIncludes], [['CODEBASE.md'], []], 'with no code map, @CODEBASE.md is dropped and named, never reported missing');
+      assertTrue(!out.claudeMd.includes('@CODEBASE.md'), 'and the merged text no longer carries it');
+    }
+    rmSync(ws, { recursive: true, force: true });
+  }
+
   // same drop under CRLF: stripping the line must not rewrite the file's EOLs
   const crlf = setupWorkspace();
   const crlfPayload = setupPayload(crlf);
