@@ -86,6 +86,7 @@ The fields under `workspace`, and what they mean. An absent field behaves as its
 | `merge` | `"local"` finishes tasks for the workspace repo without pushing or opening a PR. |
 | `mergeApproval` | `"ask"`, the default, merges after one question. `"operator"` stops before the merge and leaves it to a person. |
 | `repoRemotes` | Whether each project clone is registered on the workspace repo as a `repo-{name}` remote, so Claude Code Desktop can match a pull request in that project to a chat at the workspace root. `true` unless it is `false`. `false` removes the remotes the script added and the hand-made ones it adopted, and leaves every other remote alone. |
+| `codebaseMap` | `false` records that the workspace declined a generated code map, `CODEBASE.md`, or chose to keep one it wrote itself, so `/workspace-update` stops offering one. Absent, the offer stands where a repo has 300 or more tracked files. Generating a map removes it. |
 | `disabledHooks` | The Ulysses hooks the workspace switches off, by name, as in `["bash-output-advisory"]`. One entry covers every event that hook is registered on. Absent, or anything but an array, disables nothing. |
 | `release` | Settings for `/release`. `leakPatterns` are the patterns the release audit stops on. `consumerFacing` lists paths that ship whether or not they changed. `consumerReview: false` turns the advisory read of consumer-facing prose off. |
 | `team` | The team roster, keyed by folder name under `workspace-context/team-member/`. An entry may carry `name`, `forge`, `gitEmails` and `aliases`. |

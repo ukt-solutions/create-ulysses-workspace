@@ -98,12 +98,19 @@ You can add your own @-references. If your project has a critical architecture d
 `CODEBASE.md` is a map of the workspace's large repos, read on every turn so that a session finds its way around without exploring the tree from scratch. It costs every session its bytes, so it exists only where it pays for that: a repo with 300 or more tracked files.
 
 The template doesn't ship it, and `CLAUDE.md.tmpl` has no `@CODEBASE.md` line. `.claude/skills/ulysses/scripts/codebase-map.mjs` writes the two together:
-- `--check` reports each repo's tracked-file count and whether it qualifies, and says whether a map exists, is included, has gone stale, or was declined. It also gives the size a map would add.
-- `--write` generates the map from `git ls-files` and adds `@CODEBASE.md` under `## Team Knowledge`. Each repo gets a section with its file count, its folders sorted by size (one level deeper for any folder holding a quarter of the files), and the entry points its manifests name.
+- `--check` reports each repo's tracked-file count and whether it qualifies. It says whether a map exists, whether this script generated it, whether it's included, gone stale or declined, and which qualifying repos it leaves out. It also gives the size a map would add.
+- `--write` generates the map from `git ls-files` and adds `@CODEBASE.md` under `## Team Knowledge`. Each repo gets a section with its file count, its folders sorted by size (one level deeper for any folder holding a quarter of the files), its root files, and the entry points its manifests name. Long lists are capped. A covered repo that isn't cloned on the machine keeps the section it had.
+- `--remove` deletes the map and the include together.
 
 The map is generated, the same tree always gives the same file, and a hand edit is overwritten when it is regenerated. Notes that should last belong in `repos/{repo}/CLAUDE.md` or `workspace-context/`.
 
-`/workspace-init` offers a map when a repo qualifies, stating the bytes it adds. `/workspace-update` offers to regenerate a stale map, and to generate one where a repo qualifies and none exists. A "no" is recorded as `workspace.codebaseMap: false`, so later updates stop asking. Generating a map later clears it. A workspace whose `CODEBASE.md` is gone loses the include at its next update instead of keeping a line that points at nothing.
+`/workspace-init` offers a map when a repo qualifies, stating the bytes it adds. `/workspace-update` handles four cases:
+- A stale map, or one that misses a repo that has since grown past the threshold, is offered for regeneration.
+- Where a repo qualifies and no map exists, one is offered.
+- A `CODEBASE.md` the script didn't generate, such as the empty stub earlier templates shipped, is offered for replacement or removal, or can be kept.
+- A workspace whose `CODEBASE.md` is gone loses the include, instead of keeping a line that points at nothing.
+
+A "no", like a "keep", is recorded as `workspace.codebaseMap: false`, so later updates stop asking. Generating a map later clears it.
 
 ## Context Window Cost
 

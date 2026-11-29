@@ -6,7 +6,7 @@
 // (git add), which is all `git ls-files` reads, so no commit identity is
 // needed.
 
-import { parseArgs, check, write, decline, renderMap, reposInMap, addInclude, QUALIFYING_FILES } from './codebase-map.mjs';
+import { parseArgs, check, write, decline, remove, renderMap, renderRepo, sectionsOf, addInclude, dropInclude, QUALIFYING_FILES } from './codebase-map.mjs';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -70,6 +70,7 @@ function workspace({ eol = '\n', extra = {} } = {}) {
 assertEq(parseArgs(argv('--root', '/w', '--repos', '/l/repos', '--write', '--repo', 'a', '--repo', 'b')), { root: '/w', reposDir: '/l/repos', mode: 'write', repos: ['a', 'b'] }, 'parseArgs reads a write with repos');
 assertThrows(() => parseArgs(argv('--check', '--write')), /cannot be combined/, 'two modes are refused');
 assertThrows(() => parseArgs(argv('--root', '/w')), /pass --check/, 'no mode is refused');
+assertEq(parseArgs(argv('--remove')).mode, 'remove', '--remove is a mode');
 assertThrows(() => parseArgs(argv('--check', '--repo', 'a')), /goes with --write/, '--repo outside --write is refused');
 
 // addInclude: under ## Team Knowledge, once, keeping CRLF
@@ -77,6 +78,8 @@ assertEq(addInclude(CLAUDE_MD), CLAUDE_MD.replace('## Team Knowledge\n', '## Tea
 assertEq(addInclude(addInclude(CLAUDE_MD)), addInclude(CLAUDE_MD), 'a second add changes nothing');
 assertEq(addInclude(CLAUDE_MD.replace(/\n/g, '\r\n')).includes('## Team Knowledge\r\n@CODEBASE.md\r\n'), true, 'CRLF is kept');
 assertEq(addInclude('# Notes\n'), '# Notes\n\n@CODEBASE.md\n', 'with no Team Knowledge heading it goes at the end');
+assertEq(dropInclude(addInclude(CLAUDE_MD)), CLAUDE_MD, 'dropInclude undoes addInclude');
+assertEq(dropInclude(addInclude(CLAUDE_MD.replace(/\n/g, '\r\n'))), CLAUDE_MD.replace(/\n/g, '\r\n'), 'and keeps CRLF');
 
 // check on a fresh workspace: big qualifies, small does not, absent is unreadable
 {
@@ -87,7 +90,7 @@ assertEq(addInclude('# Notes\n'), '# Notes\n\n@CODEBASE.md\n', 'with no Team Kno
     { repo: 'small', trackedFiles: 3, qualifies: false, inMap: false },
     { repo: 'absent', trackedFiles: null, qualifies: false, inMap: false },
   ], 'check reports each repo against the threshold');
-  assertEq([result.threshold, result.exists, result.included, result.stale, result.declined], [QUALIFYING_FILES, false, false, false, false], 'a workspace with no map');
+  assertEq([result.threshold, result.exists, result.generated, result.included, result.stale, result.declined, result.uncovered, result.uncloned], [QUALIFYING_FILES, false, false, false, false, false, [], []], 'a workspace with no map');
   assertEq(result.bytes > 0, true, 'check sizes the map --write would write');
 
   // write: only big, with layout, nesting and entry points; the include is added once
@@ -106,7 +109,7 @@ assertEq(addInclude('# Notes\n'), '# Notes\n\n@CODEBASE.md\n', 'with no Team Kno
   assertEq(readFileSync(join(root, 'CLAUDE.md'), 'utf8').split('\n').filter((l) => l === '@CODEBASE.md').length, 1, 'CLAUDE.md includes the map once');
 
   const after = check(root);
-  assertEq([after.exists, after.included, after.stale, after.repos[0].inMap], [true, true, false, true], 'a fresh map is not stale');
+  assertEq([after.exists, after.generated, after.included, after.stale, after.repos[0].inMap], [true, true, true, false, true], 'a fresh map is generated and not stale');
   assertEq(write(root).includeAdded, false, 'writing again does not add a second include');
 
   // a change to the tree makes the map stale
@@ -170,11 +173,73 @@ assertEq(addInclude('# Notes\n'), '# Notes\n\n@CODEBASE.md\n', 'with no Team Kno
   rmSync(worktree, { recursive: true, force: true });
 }
 
-// the map is deterministic, and reposInMap reads its headings back
+// the map is deterministic, and sectionsOf reads its sections back exactly
 {
-  const repos = [{ name: 'a', dir: '/none', files: ['x/1', 'x/2', 'y/1', 'z'] }];
-  assertEq(renderMap(repos), renderMap(repos), 'the same tree renders the same map');
-  assertEq(reposInMap(renderMap([...repos, { name: 'b', dir: '/none', files: ['q'] }])), ['a', 'b'], 'reposInMap reads the repo headings');
+  const a = renderRepo('a', '/none', ['x/1', 'x/2', 'y/1', 'z']);
+  const b = renderRepo('b', '/none', ['q']);
+  assertEq(renderMap([a, b]), renderMap([a, b]), 'the same tree renders the same map');
+  const sections = sectionsOf(renderMap([a, b]).replace(/\n/g, '\r\n'));
+  assertEq([[...sections.keys()], sections.get('a'), sections.get('b')], [['a', 'b'], a, b], 'sectionsOf returns each section as rendered, CRLF or not');
+}
+
+// caps: a flat repo's root files and a long scripts list end in "… N more"
+{
+  const files = Array.from({ length: 40 }, (_, i) => `f${String(i).padStart(2, '0')}.go`);
+  const section = renderRepo('flat', '/none', files);
+  assertEq(section.includes('`f24.go`, … 15 more files'), true, 'root files stop at 25 with a count of the rest');
+  assertEq(section.includes('`f25.go`'), false, 'and do not list past the cap');
+}
+
+// an old stub CODEBASE.md (no header): never owned, never stale, but visible
+{
+  const root = workspace();
+  const stub = '# demo Codebase Map\n\n## Top-level layout\n<!-- fill in -->\n\n## Key entry points\n<!-- fill in -->\n';
+  writeFileSync(join(root, 'CODEBASE.md'), stub);
+  writeFileSync(join(root, 'CLAUDE.md'), addInclude(CLAUDE_MD));
+  const r = check(root);
+  assertEq([r.exists, r.generated, r.included, r.stale, r.uncovered, r.repos[0].inMap], [true, false, true, false, [], false], 'a stub is reported as not generated, covering nothing');
+  assertEq(r.bytes > 0, true, 'and check sizes the generated map that would replace it');
+  assertEq(write(root).repos, ['big'], 'write replaces the stub with a generated map');
+  assertEq(readFileSync(join(root, 'CODEBASE.md'), 'utf8').includes('<!-- fill in -->'), false, 'leaving none of the stub');
+  rmSync(root, { recursive: true, force: true });
+}
+
+// remove: the map and its include go together; a second remove is a no-op
+{
+  const root = workspace();
+  write(root);
+  assertEq(remove(root), { removed: true, includeRemoved: true }, 'remove deletes the map and its include');
+  assertEq([existsSync(join(root, 'CODEBASE.md')), readFileSync(join(root, 'CLAUDE.md'), 'utf8')], [false, CLAUDE_MD], 'CLAUDE.md is back as it was');
+  assertEq(remove(root), { removed: false, includeRemoved: false }, 'a second remove changes nothing');
+  rmSync(root, { recursive: true, force: true });
+}
+
+// a repo that crosses the threshold after the map exists is reported uncovered
+{
+  const root = workspace();
+  write(root, ['small']);
+  const r = check(root);
+  assertEq([r.stale, r.uncovered], [false, ['big']], 'a qualifying repo the map leaves out is uncovered, and the map is not stale for it');
+  assertEq(write(root, ['big', 'small']).repos, ['big', 'small'], 'naming both adds it, in workspace.json order');
+  assertEq(check(root).uncovered, [], 'and then nothing is uncovered');
+  rmSync(root, { recursive: true, force: true });
+}
+
+// a covered repo that is not cloned here keeps its section and is not stale
+{
+  const root = workspace();
+  write(root, ['big', 'small']);
+  const smallSection = sectionsOf(readFileSync(join(root, 'CODEBASE.md'), 'utf8')).get('small');
+  rmSync(join(root, 'repos', 'small'), { recursive: true, force: true });
+  const r = check(root);
+  assertEq([r.stale, r.uncloned], [false, ['small']], 'an uncloned covered repo is reported, and does not make the map stale');
+  writeFileSync(join(root, 'repos', 'big', 'extra.txt'), '1\n');
+  spawnSync('git', ['-C', join(root, 'repos', 'big'), 'add', '-A']);
+  assertEq(check(root).stale, true, 'a change to a cloned repo still does');
+  assertEq(write(root, ['big', 'small']).repos, ['big', 'small'], 'regenerating with the uncloned repo named succeeds');
+  assertEq(sectionsOf(readFileSync(join(root, 'CODEBASE.md'), 'utf8')).get('small'), smallSection, 'and keeps its section word for word');
+  assertEq(check(root).stale, false, 'after which the map is current');
+  rmSync(root, { recursive: true, force: true });
 }
 
 console.log(`${passed} passed, ${failed} failed`);
