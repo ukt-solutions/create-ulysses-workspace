@@ -13,7 +13,7 @@
 
 > **Beta.** Pre-1.0 releases ship under the `@beta` dist-tag — install with `@beta`, as every command below does. Release candidates for 1.0.0 will ship under `@rc`. `latest` is not maintained until 1.0.0 and may point to an older beta, so use `@beta` for now. Breaking changes are still allowed before 1.0.0 and ride on minor bumps, so read a release's notes before upgrading — [VERSIONING.md](https://github.com/ukt-solutions/create-ulysses-workspace/blob/main/VERSIONING.md) defines what counts as one. Beta testers welcome — please [open an issue](https://github.com/ukt-solutions/create-ulysses-workspace/issues) if anything's confusing.
 
-Requires Node 20.9 or later.
+Requires Node 20.9 or later. Ulysses runs as a Claude Code plugin and needs Claude Code 2.1.331 or later to load.
 
 ## Quick start
 
@@ -66,6 +66,8 @@ npx @ulysses-ai/create-workspace@beta --upgrade
 
 This stages the new template payload to `.workspace-update/` without changing anything yet. Open Claude Code and run `/workspace-update` — the skill applies each change interactively (asks how to resolve any file you've customized) and verifies the result with a scripted maintenance audit.
 
+A workspace on a template earlier than 0.30 has one more step inside that update. Its skills, agents, hooks and scripts still sit in separate folders under `.claude/`, and the update moves them into the plugin. It asks about the move once, together with the rest of the update's new and changed files; a no leaves the workspace exactly as it was. Afterwards, restart Claude Code so the plugin loads. [Chapter 10](https://github.com/ukt-solutions/create-ulysses-workspace/blob/main/docs/chapters/10-installation-and-upgrades.md) has the detail.
+
 ## Why "Ulysses"?
 
 Ulysses lashed himself to the mast so he could hear the Sirens without being steered into the rocks. A workspace does the same for Claude — freedom to do the work, constraints that keep it on course.
@@ -93,10 +95,51 @@ A scaffolded workspace with:
 - **15 skills** covering the workflow lifecycle, releases, handoffs, and maintenance
 - **8 active rules** + **9 optional `.skip` rules** for behaviors you can opt into
 - **9 hooks** for SessionStart, SubagentStart, PreCompact, and the rest of the small set the conventions rely on
+- **4 agents** for research, review, implementation and background research
 - A **`workspace-context/`** memory system with three visibility levels: `shared/locked/` (team truths), `shared/` (team-visible ephemerals), `team-member/{user}/` (personal)
 - Conventions for **multi-repo tasks** with isolated git worktrees, parallelizable from separate terminals
 
 (Counts are static prose, but a `prepublishOnly` audit script verifies them against the template at publish time — they don't drift.)
+
+## How It Is Put Together
+
+The rules, skills, hooks, agents and scripts ship as one Claude Code plugin named `ulysses`. It is a folder inside the workspace: Claude Code loads it from there once the folder is trusted, and lists it as `ulysses@skills-dir`. There is no marketplace, and none is planned.
+
+```
+.claude/
+├── skills/
+│   └── ulysses/                   # the `ulysses` plugin
+│       ├── .claude-plugin/
+│       │   └── plugin.json        # the manifest
+│       ├── skills/                # the 15 skills
+│       ├── hooks/                 # the 9 hooks, and hooks.json, which registers them
+│       ├── agents/                # the 4 agents
+│       ├── scripts/               # helper scripts, forge and tracker adapters
+│       ├── lib/                   # helpers shared by hooks and scripts
+│       └── recipes/
+├── rules/                         # 8 active rules, 9 optional `.skip` rules
+└── settings.json                  # registers no hooks
+```
+
+Skills resolve by bare name (`/start-work`) and by namespaced name (`/ulysses:start-work`). Agents are addressed by their namespaced names only: `ulysses:aside-researcher`, `ulysses:implementer`, `ulysses:researcher` and `ulysses:reviewer`.
+
+Around the plugin, the workspace keeps `workspace-context/`, `workspace.json` and `CLAUDE.md`.
+
+### Disabling a hook
+
+The plugin registers its hooks itself, and a workspace cannot unregister what a plugin provides. The switch is a list in the workspace's own `workspace.json`, under `workspace.disabledHooks`:
+
+```json
+{ "workspace": { "disabledHooks": ["bash-output-advisory"] } }
+```
+
+An entry is a hook's name, which is its script's file name without `.mjs`. Because the switch works by name, one entry covers every event that hook is registered on. The nine names are `bash-output-advisory`, `post-compact`, `pre-compact`, `repo-write-detection`, `session-end`, `session-start`, `subagent-start`, `version-freshness-check` and `workspace-update-check`. Any other entry disables nothing, and `/maintenance` reports it.
+
+## Supported hosts
+
+- **Claude Code CLI** and **Claude Desktop (Code tab)** are supported.
+- **ACP hosts** such as Zed do not load the plugin, so Ulysses's commands and hooks are unavailable there.
+- **Cloud sessions** are unchecked.
 
 ## CLI
 

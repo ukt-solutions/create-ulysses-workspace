@@ -29,7 +29,7 @@ not need to be in context while editing documentation.
 **Before writing to either bold row, state the cost:**
 
 ```bash
-node .claude/scripts/context-footprint.mjs --root . --add <bytes> --as <destination>
+node .claude/skills/ulysses/scripts/context-footprint.mjs --root . --add <bytes> --as <destination>
 ```
 
 A rule that applies only to certain files should carry `paths:` frontmatter — it costs nothing

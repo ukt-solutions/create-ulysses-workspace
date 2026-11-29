@@ -18,7 +18,7 @@ Think of it like a workbench. The workbench itself doesn't move — your tools a
 
 A workspace operates on three layers, each serving a different scope:
 
-**Template** is the upstream layer. It provides the default rules, skills, hooks, and scripts that ship with every workspace. When the template is updated, workspaces can pull in the changes. This layer is generic — it knows about workspace conventions but nothing about your specific project.
+**Template** is the upstream layer. It provides the default rules and the `ulysses` plugin, whose skills, hooks and scripts ship with every workspace. When the template is updated, workspaces can pull in the changes. This layer is generic — it knows about workspace conventions but nothing about your specific project.
 
 **Team workspace** is the project layer. It adds project-specific configuration: which repos to work with, team knowledge in `workspace-context/`, activated optional rules, custom skills. This layer is committed to git and shared across the team.
 
@@ -63,11 +63,8 @@ my-workspace/
 │   └── chats/                  # Per chat: its record and its drawer of in-progress designs and plans
 └── .claude/                    # Configuration (tracked in git)
     ├── rules/                  # Behavioral constraints
-    ├── skills/                 # Workflow commands
-    ├── hooks/                  # Event automation
-    ├── scripts/                # Helper scripts
-    ├── lib/                    # Shared parser helpers
-    ├── agents/                 # Subagent definitions
+    ├── skills/
+    │   └── ulysses/            # The Ulysses plugin: skills, hooks, agents, scripts and lib
     └── worktrees/              # Task worktrees for the workspace repo itself (gitignored)
 ```
 
@@ -81,7 +78,7 @@ Each directory has one job:
 
 **workspace-scratchpad/** is machine-local and gitignored: the session log, hook debug output, and each chat's record and drawer. It is lazy-created. Losing it costs a re-derivation, not the work, with one exception: `session-log.jsonl` is a history no other file keeps.
 
-**.claude/** holds all the configuration that makes the workspace work — rules Claude follows, skills for workflows, hooks for automation, scripts for mechanical sequences, the shared library helpers, and agent definitions for subagent dispatch. These are tracked in git so the whole team shares the same configuration.
+**.claude/** holds all the configuration that makes the workspace work: the rules Claude follows, and the `ulysses` plugin, a folder at `.claude/skills/ulysses/` that carries the skills for workflows, the hooks for automation, the scripts for mechanical sequences, the shared library helpers, and the agent definitions for subagent dispatch. These are tracked in git so the whole team shares the same configuration. Claude Code loads the plugin from that folder once it is trusted.
 
 ## workspace.json
 

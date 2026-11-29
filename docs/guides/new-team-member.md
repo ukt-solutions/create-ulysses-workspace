@@ -13,7 +13,7 @@ git clone git@github.com:team/team-workspace.git
 cd team-workspace
 ```
 
-You will see `CLAUDE.md`, `workspace.json`, `workspace-context/` and a `.claude/` directory. This is the workspace — it wraps your project repos with shared conventions. The project repos themselves are not in the clone; `repos/` is gitignored, because each person keeps their own clones. The join in the next step creates it.
+You will see `CLAUDE.md`, `workspace.json`, `workspace-context/` and a `.claude/` directory holding the rules and the Ulysses plugin at `.claude/skills/ulysses/`. This is the workspace — it wraps your project repos with shared conventions. The project repos themselves are not in the clone; `repos/` is gitignored, because each person keeps their own clones. The join in the next step creates it.
 
 ## Step 2: Join
 
@@ -27,7 +27,7 @@ claude
 /workspace-init
 ```
 
-Claude Code's session-start hook will already have told you that setup is incomplete. `/workspace-init` sees that the workspace is initialized and runs as a **join**: it sets up only what your machine is missing.
+The commands come from the Ulysses plugin, which arrived with the clone and loads once the folder is trusted, so trust it if Claude Code asks. The plugin's session-start hook will already have told you that setup is incomplete. `/workspace-init` sees that the workspace is initialized and runs as a **join**: it sets up only what your machine is missing.
 
 - **Your name**: used for your personal context folder, `workspace-context/team-member/{you}/`, and saved to `.claude/settings.local.json`. If the workspace keeps a team roster (`workspace.team` in `workspace.json`), the suggested name is the entry whose forge login or git email matches your machine. That way a returning teammate gets their existing folder, not a new one named after their OS username.
 - **Project repos**: each repo listed in `workspace.json` is cloned into `repos/`, and registered as a `repo-{name}` remote on the workspace repo so that Claude Code Desktop can match a pull request in it to a chat you start here.
@@ -38,7 +38,7 @@ All three are gitignored or local git config. A join changes nothing your teamma
 If there is a roster and you are not in it yet, add yourself in your first change. The command records your name, forge login and git email, and you commit it like any other change:
 
 ```bash
-node .claude/scripts/team-roster.mjs --add <you> --name "Your Name" --detect --root .
+node .claude/skills/ulysses/scripts/team-roster.mjs --add <you> --name "Your Name" --detect --root .
 ```
 
 Until you do, the session-start hook reminds you at each launch. It also warns when your machine's name, git email or forge login belongs to someone else in the roster, and when your git email isn't one of the emails your entry records — the usual sign of a machine set to the wrong address, which would put your commits under an identity that isn't yours.
@@ -64,7 +64,7 @@ If you would rather not use the skill, the join is five commands:
 git clone <remote> repos/<name>          # once per repo in workspace.json
 mkdir -p .claude workspace-context/team-member/<you>
 echo '{"workspace":{"user":"<you>"}}' > .claude/settings.local.json
-node .claude/scripts/generate-claude-local.mjs
+node .claude/skills/ulysses/scripts/generate-claude-local.mjs
 claude
 ```
 
@@ -81,6 +81,8 @@ Take a minute to look around. You do not need to memorize everything — it will
 **`workspace-context/team-member/{you}/`** is yours. Personal braindumps and handoffs written as files land here. Once they are tracked, they load only into your sessions. The ones you capture during a task go to that chat's drawer first, and completion asks what should move here.
 
 **`.claude/rules/`** contains the behavioural rules Claude follows — git conventions, how to revise documents, when to push back. They apply automatically.
+
+**`.claude/skills/ulysses/`** is the Ulysses plugin. It holds every command you run, with the hooks and the agents behind them. It is the template's, and `/workspace-update` keeps it current.
 
 ## Step 4: Start Your First Task
 

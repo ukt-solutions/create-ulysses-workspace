@@ -89,7 +89,7 @@ updated: 2026-04-06
 # Project Status
 
 ## What It Is
-A marketplace for local artisans. Frontend is Next.js, backend is Python/FastAPI, infra is AWS CDK.
+An online shop for local artisans. Frontend is Next.js, backend is Python/FastAPI, infra is AWS CDK.
 
 ## What's Built
 User auth, product listings, search. Checkout is in progress.
@@ -119,7 +119,7 @@ Keep these files concise. The target for all of `workspace-context/shared/locked
 Claude does not read the folder directly. It reads a generated catalog, `workspace-context/canonical.md`, which CLAUDE.md imports. So after you edit the locked files by hand, regenerate the catalog and commit the result:
 
 ```bash
-node .claude/scripts/build-workspace-context.mjs --write --root .
+node .claude/skills/ulysses/scripts/build-workspace-context.mjs --write --root .
 ```
 
 ## Step 5: Review the Optional Rules
@@ -163,7 +163,7 @@ Before your team clones the workspace, make sure:
 1. **workspace.json has all repos** with correct remotes and default branches.
 2. **Locked context has team truths** — at minimum, project status and key architectural decisions.
 3. **The optional rules fit your team** — activated where your team needs them.
-4. **The team roster has you in it** (`workspace.json` → `workspace.team`). `/workspace-init` offers to start it. Add teammates now if you already made a `team-member/` folder for one, say by extracting their context: `node .claude/scripts/team-roster.mjs --add <folder> --name "Their Name" --forge <login> --email <email> --root .`. The folder name is the key, so their machine joins as that name instead of making a second folder.
+4. **The team roster has you in it** (`workspace.json` → `workspace.team`). `/workspace-init` offers to start it. Add teammates now if you already made a `team-member/` folder for one, say by extracting their context: `node .claude/skills/ulysses/scripts/team-roster.mjs --add <folder> --name "Their Name" --forge <login> --email <email> --root .`. The folder name is the key, so their machine joins as that name instead of making a second folder.
 5. **Everything is committed** — the init branch was merged, and your later changes are on the default branch.
 
 If `/workspace-init` did not push for you, push the workspace now so your team can clone it:
@@ -180,7 +180,7 @@ Send your team the workspace repo URL and point them to the [New Team Member Gui
 
 Each person gets their own personal directory (`workspace-context/team-member/{their-name}/`), and adds themselves to the roster in their first change. Their work is independent — no coordination needed for parallel work.
 
-When one person ends up with two folders anyway, list the second name in their entry's `aliases`. `/maintenance` then reports the split and merges the folders with `git mv`, so the history stays with the files: `node .claude/scripts/team-roster.mjs --merge-alias <alias> --apply --root .`. A teammate whose machine still uses the alias gets a session-start warning carrying the one command that switches it: `--set-user <name>`.
+When one person ends up with two folders anyway, list the second name in their entry's `aliases`. `/maintenance` then reports the split and merges the folders with `git mv`, so the history stays with the files: `node .claude/skills/ulysses/scripts/team-roster.mjs --merge-alias <alias> --apply --root .`. A teammate whose machine still uses the alias gets a session-start warning carrying the one command that switches it: `--set-user <name>`.
 
 When it is time to release, `/release` cuts a versioned release of one repo: it bumps the version, merges the bump through a PR, tags it, and publishes a forge release whose notes are generated from the merged PRs.
 

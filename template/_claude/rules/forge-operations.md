@@ -1,7 +1,6 @@
 ---
 paths:
   - "**/.claude/skills/**"
-  - "**/.claude/scripts/**"
 ---
 
 Activate this rule if the workspace creates PRs, watches CI runs, or interacts with releases from skills. Sibling to `work-item-tracking.md` (which covers issues); together they cover everything a workspace does against a code-hosting forge.
@@ -9,8 +8,8 @@ Activate this rule if the workspace creates PRs, watches CI runs, or interacts w
 # Forge Operations
 
 **Skills never call `gh` (or `glab`, or any forge CLI) inline for pull-request, release, or
-workflow-run operations.** They go through the adapter at `.claude/scripts/forges/{type}.mjs`,
-reached via `createForge()` from `.claude/scripts/forges/interface.mjs`.
+workflow-run operations.** They go through the adapter at `.claude/skills/ulysses/scripts/forges/{type}.mjs`,
+reached via `createForge()` from `.claude/skills/ulysses/scripts/forges/interface.mjs`.
 
 The interface module is the source of truth for the available methods and their shapes —
 read it when you need the API. The callers that ship — `task-pr.mjs`, which `/complete-work`

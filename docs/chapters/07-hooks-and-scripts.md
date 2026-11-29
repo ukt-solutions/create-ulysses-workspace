@@ -2,19 +2,19 @@
 
 Hooks and scripts are the automation layer of the workspace. Hooks fire automatically in response to Claude Code events — a conversation starting, context being compacted, a subagent launching. Scripts consolidate mechanical git sequences that skills need to run. Together, they handle the work that should happen without you thinking about it.
 
-This chapter explains what hooks and scripts do, when they fire, and how they work.
+This chapter explains what hooks and scripts do, when they fire, and how they work. Both ship inside the `ulysses` plugin, at `.claude/skills/ulysses/`: the hooks in its `hooks/` folder and the scripts in its `scripts/` folder.
 
 ---
 
 ## What Hooks Are
 
-A hook is a Node.js script in `.claude/hooks/` that runs automatically when Claude Code emits an event. You do not invoke hooks — they fire on their own. Their job is to inject context, enforce constraints, or record state at key moments in the conversation lifecycle.
+A hook is a Node.js script in the `ulysses` plugin's `hooks/` folder — `.claude/skills/ulysses/hooks/` in a workspace — that runs automatically when Claude Code emits an event. You do not invoke hooks — they fire on their own. Their job is to inject context, enforce constraints, or record state at key moments in the conversation lifecycle.
 
 Hooks communicate with Claude through a simple mechanism: they can return an `additionalContext` string that gets injected into Claude's context for the current turn. This is how hooks influence behavior without requiring user action. A hook can say "this workspace still has sessions to drain" or "you are about to write to a repo outside a worktree" and Claude will see that information and act on it.
 
-The workspace ships with nine hook scripts. `.claude/settings.json` registers them across six Claude Code events; one of them, `workspace-update-check`, is registered on two:
+The workspace ships with nine hook scripts. The plugin registers them in its own `hooks/hooks.json` across six Claude Code events; one of them, `workspace-update-check`, is registered on two:
 
-| Event | Hooks under `.claude/hooks/` |
+| Event | Hooks |
 |---|---|
 | `SessionStart` | `workspace-update-check.mjs`, `session-start.mjs`, `version-freshness-check.mjs` |
 | `SubagentStart` | `subagent-start.mjs` |
@@ -23,9 +23,63 @@ The workspace ships with nine hook scripts. `.claude/settings.json` registers th
 | `PreToolUse` | `workspace-update-check.mjs`, `repo-write-detection.mjs`, `bash-output-advisory.mjs` |
 | `SessionEnd` | `session-end.mjs` |
 
+### Where hooks are registered
+
+The folder is a plugin because it carries a manifest, `.claude/skills/ulysses/.claude-plugin/plugin.json`, and from a trusted workspace Claude Code reads the plugin's `hooks/hooks.json` for what to run. [Chapter 10](10-installation-and-upgrades.md#the-ulysses-plugin) covers the manifest and the trust step. For hooks, three things about the registration matter.
+
+Each hook is registered in **exec form**: the program and its arguments are separate fields, and no shell reads them.
+
+```json
+{
+  "hooks": {
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/pre-compact.mjs"],
+            "timeout": 5,
+            "statusMessage": "Checking for uncaptured context..."
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+- **`"command": "node"` with an `args` array.** Claude Code starts `node` and hands it the arguments as they are. There is no command line to quote, so nothing in the registration depends on the platform. The registrations the template used to write in `settings.json` were one shell command line per hook, with a fork in each for Git Bash on Windows; the exec form needs neither.
+- **`${CLAUDE_PLUGIN_ROOT}`** is replaced with the plugin's own folder when a hook runs, so the one registration finds the script in every workspace, wherever it lives. Claude Code substitutes it in a plugin's hook registration and in a plugin skill's own `SKILL.md`. It is not substituted in text read as a file — a rule, CLAUDE.md, a recipe, a supporting file — which arrives as written, and it is not exported to the shell. That is why everything else names a script by its workspace path, `.claude/skills/ulysses/scripts/<name>.mjs`.
+- **`timeout` is in seconds.** Each hook gets 5, except `session-start`, which gets 30, and `session-end`, which gets 15.
+
+All the events sit under one `hooks` key, and beside it only a `description` is allowed. An event written at the top level of the file is not read: `claude plugin validate` rejects a file shaped that way, and the plugin loads with no hooks.
+
+The workspace's own `.claude/settings.json` registers none of these hooks. It did before 0.30, when each hook sat in `.claude/hooks/` and was registered there; the plugin's registration replaced those entries. A workspace should not add one back, because the hook would then fire twice.
+
+### Disabling a hook
+
+The plugin registers the hooks, and a workspace cannot unregister what a plugin provides. The switch is a list in the workspace's own `workspace.json`, under `workspace.disabledHooks`:
+
+```json
+{
+  "workspace": {
+    "disabledHooks": ["bash-output-advisory"]
+  }
+}
+```
+
+An entry is a hook's name: its script's file name without `.mjs`. The nine are `bash-output-advisory`, `post-compact`, `pre-compact`, `repo-write-detection`, `session-end`, `session-start`, `subagent-start`, `version-freshness-check` and `workspace-update-check`. Because the switch works by name, one entry covers every event the hook is registered on: `workspace-update-check` is off for `SessionStart` and `PreToolUse` alike.
+
+Three edges of the list are worth knowing:
+
+- **It silences the plugin's copy only.** The list takes effect when the plugin is what runs the hook. A registration the workspace wrote itself in `settings.json` is its own, and it keeps running.
+- **Invalid input disables nothing.** No `workspace.json`, one that does not parse, or a `disabledHooks` that is not an array all mean every hook runs. A broken file must never silence the guards.
+- **A name that is not one of the nine matches nothing.** `/maintenance` reports each such entry as an info finding, because it reads as though a guard were off while nothing is.
+
 ## Hook Inventory
 
-The hooks below follow that table, so each entry can be checked against `settings.json`. `workspace-update-check` has one entry although it is registered on two events.
+The hooks below follow that table, so each entry can be checked against `hooks.json`. `workspace-update-check` has one entry although it is registered on two events.
 
 ### workspace-update-check
 
@@ -83,9 +137,9 @@ The full conversation is still available when this hook fires — it is the last
 
 **Fires:** On every tool call (`PreToolUse`). It acts only on Bash, Edit and Write.
 
-**Does:** Enforces write restrictions when running from the workspace root (the launcher, on its default branch). Only `workspace-scratchpad/`, `local-only-*` files and the task model's worktrees (`repos/{repo}/.claude/worktrees/{slug}/` and `.claude/worktrees/{slug}/`) are writable from the root. Attempts to write to the source clones in `repos/`, to `workspace-context/`, or to the template files under `.claude/` trigger a warning telling Claude that work belongs in a worktree. So do attempts to write under `work-sessions/`, where a workspace may still hold folders from the session lifecycle of earlier versions. A Bash command that starts with `git`, `ls`, `cat` or another utility from a short list of read-only ones passes without a warning, and so does a `node` invocation of a script under `.claude/scripts/`.
+**Does:** Enforces write restrictions when running from the workspace root (the launcher, on its default branch). Only `workspace-scratchpad/`, `local-only-*` files and the task model's worktrees (`repos/{repo}/.claude/worktrees/{slug}/` and `.claude/worktrees/{slug}/`) are writable from the root. Attempts to write to the source clones in `repos/`, to `workspace-context/`, or to the template files under `.claude/` trigger a warning telling Claude that work belongs in a worktree. So do attempts to write under `work-sessions/`, where a workspace may still hold folders from the session lifecycle of earlier versions. A Bash command that starts with `git`, `ls`, `cat` or another utility from a short list of read-only ones passes without a warning, and so does a `node` invocation of a script under the plugin's `scripts/` folder, `.claude/skills/ulysses/scripts/`.
 
-The hook runs from wherever its copy of `.claude/` sits, so inside a worktree that the old session lifecycle left behind the worktree is its root, and the same warning fires. There the warning carries one line more: this checkout is a leftover session worktree, and `/migrate-sessions`, run from the workspace root, is what to do with it. The hook finds that root from the folder layout alone, and only looks when a warning is due, so the common path pays nothing for it.
+The hook takes the workspace from the directory the chat runs in — the one Claude Code names for the session — and never from its own location, so it needs no copy of `.claude/` beside it. Inside a worktree that the old session lifecycle left behind, the worktree is therefore its root, and the same warning fires. There the warning carries one line more: this checkout is a leftover session worktree, and `/migrate-sessions`, run from the workspace root, is what to do with it. The hook finds that root from the folder layout alone, and only looks when a warning is due, so the common path pays nothing for it.
 
 ### bash-output-advisory
 
@@ -101,11 +155,13 @@ The hook runs from wherever its copy of `.claude/` sits, so inside a worktree th
 
 ## What Scripts Are
 
-Scripts are Node.js files in `.claude/scripts/` that consolidate mechanical git sequences. Skills call them — you do not call them directly. They exist to reduce the number of individual shell commands that skills need to issue, which reduces token overhead and error surface.
+Scripts are Node.js files in the plugin's `scripts/` folder, `.claude/skills/ulysses/scripts/`, that consolidate mechanical git sequences. Skills call them — you do not call them directly. They exist to reduce the number of individual shell commands that skills need to issue, which reduces token overhead and error surface.
+
+A script is named by its workspace path, `.claude/skills/ulysses/scripts/<name>.mjs`, which reads the same from a rule, from CLAUDE.md and from a file read with the Read tool. In a plugin skill's own `SKILL.md` the same script is written with `${CLAUDE_PLUGIN_ROOT}` in place of `.claude/skills/ulysses`, which Claude Code substitutes when it loads the skill.
 
 The command scripts take explicit arguments, fail loudly on errors, and print a JSON result for the calling skill to parse. Those that the task lifecycle and the maintenance skills use are listed below.
 
-Two of these files are adapter layers rather than command sequences: `.claude/scripts/forges/interface.mjs` and `.claude/scripts/trackers/interface.mjs`. Skills never call `gh` or `glab` directly for pull-request, release, workflow-run, or issue operations — they call `createForge()` / `createTracker()`, which dispatch to a `github` or `gitlab` module behind a single method surface. The adapter choice lives in `workspace.json` (`workspace.forge.type`, with `workspace.forge.host` naming a self-managed GitLab), and when no type is set, each repo's own origin host picks its adapter — so one workspace can mix GitHub and GitLab repos.
+Two of these files are adapter layers rather than command sequences: `.claude/skills/ulysses/scripts/forges/interface.mjs` and `.claude/skills/ulysses/scripts/trackers/interface.mjs`. Skills never call `gh` or `glab` directly for pull-request, release, workflow-run, or issue operations — they call `createForge()` / `createTracker()`, which dispatch to a `github` or `gitlab` module behind a single method surface. The adapter choice lives in `workspace.json` (`workspace.forge.type`, with `workspace.forge.host` naming a self-managed GitLab), and when no type is set, each repo's own origin host picks its adapter — so one workspace can mix GitHub and GitLab repos.
 
 The tracker adapters also share an epic surface — `listEpics()`, `getEpic()`, `createEpic()`, `setIssueEpic()`, `listEpicIssues()` — the same method surface on both backends. By default an epic is the label `epic:{name}` carried by every issue in it (the prefix is configurable via `workspace.tracker.epicLabelPrefix`); GitLab Premium instances can instead set `workspace.tracker.epics: "native"` to use group epics — and when those endpoints answer 403/404 (no Premium licence, no group access), the adapter throws an error pointing back at label mode rather than silently downgrading. `/start-work` reads the epic list before creating a new issue and offers an epic picker once any epic exists.
 
@@ -114,8 +170,8 @@ The tracker adapters also share an epic surface — `listEpics()`, `getEpic()`, 
 Creates, removes and detects the worktrees of the task lifecycle, where a task is one issue, one branch and one worktree per repo it touches. `--create` makes a worktree at `repos/{repo}/.claude/worktrees/{slug}/` — the same location Claude Code's own worktree feature uses — or at `.claude/worktrees/{slug}/` for the workspace repo itself, which is addressed as `.`. `--remove` tears one down. `--detect` works out which task the chat is working on; because a task's chat stays at the workspace root rather than inside a worktree, it consults the chat record as well as the current directory, and reports `task` or `none`. [Chapter 2](02-work-sessions.md#the-chat-record-and-the-drawer) covers the record.
 
 ```bash
-node .claude/scripts/task-worktree.mjs --root . --create --repo "my-app" --branch "bugfix/fix-auth"
-node .claude/scripts/task-worktree.mjs --root . --remove --repo "my-app" --branch "bugfix/fix-auth"
+node .claude/skills/ulysses/scripts/task-worktree.mjs --root . --create --repo "my-app" --branch "bugfix/fix-auth"
+node .claude/skills/ulysses/scripts/task-worktree.mjs --root . --remove --repo "my-app" --branch "bugfix/fix-auth"
 ```
 
 ### chat-record.mjs
@@ -123,8 +179,8 @@ node .claude/scripts/task-worktree.mjs --root . --remove --repo "my-app" --branc
 Reads and updates the chat record at `workspace-scratchpad/chats/{chat}.json`: the tasks a chat has open, each with its work item, branch and repos. `--add-task` and `--remove-task` change that list, `--whoami` recovers the chat's own name, and `--owner` names the chat that owns a work item's open task.
 
 ```bash
-node .claude/scripts/chat-record.mjs --root . --add-task --chat "fix-login" --work-item "gh:42" --branch "bugfix/fix-auth" --repo "my-app"
-node .claude/scripts/chat-record.mjs --root . --owner "gh:42"
+node .claude/skills/ulysses/scripts/chat-record.mjs --root . --add-task --chat "fix-login" --work-item "gh:42" --branch "bugfix/fix-auth" --repo "my-app"
+node .claude/skills/ulysses/scripts/chat-record.mjs --root . --owner "gh:42"
 ```
 
 ### task-pr.mjs
@@ -134,13 +190,13 @@ The task lifecycle's pull-request step, in three commands. `--create` pushes eac
 Each repo's branch is normally checked out in its task worktree, which `--create` derives from the branch name. `--worktree {repo}={path}` names a different checkout, repeatable once per repo — a repo named twice is refused while the arguments are read: `/migrate-sessions` finishes a legacy session whose branch is checked out at `work-sessions/{name}/workspace/` for the workspace repo and at `work-sessions/{name}/workspace/repos/{repo}/` for each project repo. A relative path is taken from the current directory. The path has to be the root of a git worktree of the same repository as the repo's source clone, checked out on `--branch`; anything else is refused before anything is pushed, and a repo whose source clone is missing or is not a repository is named as that rather than as a different one. Every entry in the JSON carries its checkout as `worktree`, which is all `--checks` and `--merge` need: they act on the entries as the file records them. The flag is `--create`'s alone — with either of the other two it is an error.
 
 ```bash
-node .claude/scripts/task-pr.mjs --create --root . --branch "bugfix/fix-auth" --repo "." --repo "my-app" \
+node .claude/skills/ulysses/scripts/task-pr.mjs --create --root . --branch "bugfix/fix-auth" --repo "." --repo "my-app" \
   --worktree ".=work-sessions/fix-auth/workspace" \
   --worktree "my-app=work-sessions/fix-auth/workspace/repos/my-app" \
   --body-file ".=workspace-scratchpad/migrate-pr-fix-auth-workspace.md" \
   --body-file "my-app=workspace-scratchpad/migrate-pr-fix-auth-my-app.md" \
   --out "workspace-scratchpad/migrate-prs-fix-auth.json"
-node .claude/scripts/task-pr.mjs --checks --root . --prs "workspace-scratchpad/chats/fix-login/prs-bugfix-fix-auth.json"
+node .claude/skills/ulysses/scripts/task-pr.mjs --checks --root . --prs "workspace-scratchpad/chats/fix-login/prs-bugfix-fix-auth.json"
 ```
 
 ### team-roster.mjs
@@ -148,12 +204,12 @@ node .claude/scripts/task-pr.mjs --checks --root . --prs "workspace-scratchpad/c
 Reads and maintains the team roster in `workspace.json` → `workspace.team`. The roster is keyed by `team-member/` folder name, and each entry may carry a display `name`, a `forge` login (or a list of them), `gitEmails` and `aliases`. All fields are optional, and a workspace without a roster has every identity check off. The script also manages the machine-local `workspace.user` that points into the roster. `/workspace-init` and `/maintenance` call it, as do the session-start hook and the maintenance audit; you run it yourself mainly to add your entry.
 
 ```bash
-node .claude/scripts/team-roster.mjs --suggest                      # default name for this machine
-node .claude/scripts/team-roster.mjs --whoami                       # who this machine is, and its @handle
-node .claude/scripts/team-roster.mjs --check                        # roster, folders and this machine
-node .claude/scripts/team-roster.mjs --add alice --name "Alice" --detect   # record this machine's login and email
-node .claude/scripts/team-roster.mjs --set-user alice               # point this machine at a member
-node .claude/scripts/team-roster.mjs --merge-alias alicew [--apply] # merge an alias's folder into its owner's
+node .claude/skills/ulysses/scripts/team-roster.mjs --suggest                      # default name for this machine
+node .claude/skills/ulysses/scripts/team-roster.mjs --whoami                       # who this machine is, and its @handle
+node .claude/skills/ulysses/scripts/team-roster.mjs --check                        # roster, folders and this machine
+node .claude/skills/ulysses/scripts/team-roster.mjs --add alice --name "Alice" --detect   # record this machine's login and email
+node .claude/skills/ulysses/scripts/team-roster.mjs --set-user alice               # point this machine at a member
+node .claude/skills/ulysses/scripts/team-roster.mjs --merge-alias alicew [--apply] # merge an alias's folder into its owner's
 ```
 
 `--add` edits `workspace.json` (a tracked change) and refuses a result that would give one login or email to two people. `--merge-alias` is a dry run until `--apply`. It moves tracked files with `git mv`, so history follows them, and moves symlinks as links without following them. It stops before moving anything if a path exists in both folders, even if only the case differs, or if a tracked file is missing from disk. A merge that fails part-way can be finished by running it again.
@@ -163,9 +219,9 @@ node .claude/scripts/team-roster.mjs --merge-alias alicew [--apply] # merge an a
 Gives the workspace repo one remote per project clone, named `repo-{name}` and carrying the clone's origin. Claude Code Desktop decides whether a pull request belongs to a chat by comparing the PR's `owner/name` with every git remote of the chat's folders. A chat runs at the workspace root, whose own remote is the workspace repo, so without these a pull request opened in a project repo is not matched to the chat.
 
 ```bash
-node .claude/scripts/repo-remotes.mjs --root .               # bring the remotes in step with repos/
-node .claude/scripts/repo-remotes.mjs --root . --json        # the same, printing what changed as JSON
-node .claude/scripts/repo-remotes.mjs --root . --remove-all  # take the remotes away again
+node .claude/skills/ulysses/scripts/repo-remotes.mjs --root .               # bring the remotes in step with repos/
+node .claude/skills/ulysses/scripts/repo-remotes.mjs --root . --json        # the same, printing what changed as JSON
+node .claude/skills/ulysses/scripts/repo-remotes.mjs --root . --remove-all  # take the remotes away again
 ```
 
 Such a remote exists to be matched, nothing more. Its push URL is the sentinel `no-push`, which no push can resolve. `git fetch --all` and `git remote update` skip it. It has no fetch refspec, so a fetch by name writes `FETCH_HEAD` alone and no `refs/remotes/repo-*` branch ever appears. It therefore holds no remote-tracking branches: the ones a hand-made remote had already fetched are deleted when it is adopted, and deleted whenever a managed remote is removed, because `git remote remove` leaves behind every ref that does not match a refspec. `origin` and every other remote of the workspace repo are never touched, their tracking branches included.
@@ -191,8 +247,9 @@ This separation means hooks are simple (detect and report), skills are expressiv
 ## Key Takeaways
 
 - Hooks fire automatically on Claude Code events. You do not invoke them.
-- The workspace ships nine hook scripts across six events; `.claude/settings.json` is the list to check them against.
+- The workspace ships nine hook scripts across six events. The `ulysses` plugin registers them in `hooks/hooks.json`, each in exec form, and `settings.json` registers none.
+- To switch a hook off, list its name in `workspace.json` → `workspace.disabledHooks`.
 - Hooks influence behavior through `additionalContext` injection — adding information to Claude's context at key moments.
 - The subagent-start hook is critical — it carries the locked context to every subagent, inlining the short files and pointing to the long ones.
-- Scripts consolidate mechanical git sequences that skills invoke. They take explicit arguments and return JSON.
+- Scripts consolidate mechanical git sequences that skills invoke. They live in the plugin's `scripts/` folder, take explicit arguments and return JSON.
 - The pattern: hooks detect, skills decide, scripts execute.
