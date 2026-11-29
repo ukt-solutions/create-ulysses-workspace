@@ -482,6 +482,46 @@ export function checkNoLegacyPaths(root = REPO_ROOT) {
   return violations;
 }
 
+// A node invocation that runs a program given on its command line: -e/--eval
+// or -p/--print, after any other options, and --input-type, which only
+// matters for such a program.
+const INLINE_NODE = /\bnode(?:\s+--?[\w-]+(?:=\S+)?)*?\s+(?:-e|--eval|-p|--print)(?=[\s"'`]|$)|--input-type\b/;
+
+/**
+ * No command in the text a session reads runs an inline node program
+ * (gh:231). Such a program breaks on Windows: cmd.exe and PowerShell 5.1 do
+ * not pass its quoting through intact, and a `C:\…` path substituted into it
+ * becomes broken JavaScript escapes. A step that needs code calls a shipped
+ * script with flags instead.
+ *
+ * Covers the same files as checkNoLegacyPaths. A command is a line inside a
+ * fenced block, or an inline code span that opens with `node `; prose may
+ * still name the pattern it is warning against.
+ */
+export function checkNoInlineNode(root = REPO_ROOT) {
+  const violations = [];
+  for (const file of scannedMarkdown(root)) {
+    let text;
+    try {
+      text = readFileSync(join(root, file), 'utf8');
+    } catch {
+      continue; // absent or unreadable: nothing to read
+    }
+    const lines = text.split(/\r?\n/);
+    const inFence = fenceStates(lines);
+    lines.forEach((line, index) => {
+      const commands = inFence[index] ? [line] : inlineCommands(line).map(([start, end]) => line.slice(start, end));
+      if (commands.some((command) => INLINE_NODE.test(command))) {
+        violations.push({
+          kind: 'inline-node',
+          details: `${file}:${index + 1}: runs an inline node program — it breaks on Windows; call a shipped script with flags instead`,
+        });
+      }
+    });
+  }
+  return violations;
+}
+
 // The hooks the plugin ships, by file name: the .mjs files in hooks/ that are
 // neither helpers (_*.mjs) nor tests.
 function shippedHookFiles(root) {

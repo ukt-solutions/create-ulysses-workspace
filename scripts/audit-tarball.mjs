@@ -18,7 +18,7 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, extname, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanShellExecFiles } from './shell-exec-scan.mjs';
-import { checkPluginManifest, checkHooksExecForm, checkHooksRegistered, checkSettingsHasNoHooks, checkNoLegacyPaths } from './plugin-audit.mjs';
+import { checkPluginManifest, checkHooksExecForm, checkHooksRegistered, checkSettingsHasNoHooks, checkNoLegacyPaths, checkNoInlineNode } from './plugin-audit.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -508,6 +508,7 @@ function main() {
     ...checkHooksExecForm(),
     ...checkHooksRegistered(),
     ...checkNoLegacyPaths(),
+    ...checkNoInlineNode(),
     ...checkSizeBound(result.size),
     ...checkReadmeCounts(),
     ...checkCLAUDEMdTmpl(),

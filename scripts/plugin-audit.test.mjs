@@ -9,7 +9,7 @@
 // the checks against the code this repo actually ships. The fixtures live only
 // in this test — scripts/ is not part of the published package.
 
-import { checkPluginManifest, checkHooksExecForm, checkHooksRegistered, checkSettingsHasNoHooks, checkNoLegacyPaths } from './plugin-audit.mjs';
+import { checkPluginManifest, checkHooksExecForm, checkHooksRegistered, checkSettingsHasNoHooks, checkNoLegacyPaths, checkNoInlineNode } from './plugin-audit.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -835,6 +835,51 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
   rmSync(fine, { recursive: true, force: true });
 }
 
+console.log('# checkNoInlineNode');
+
+{
+  const root = makeMarkdownRoot();
+  check('markdown with no inline node program reports nothing', JSON.stringify(checkNoInlineNode(root)) === '[]',
+    JSON.stringify(checkNoInlineNode(root), null, 1));
+  rmSync(root, { recursive: true, force: true });
+}
+
+{
+  // An inline program in a command is flagged at its line, wherever the
+  // command sits: a fenced block in a skill or a rule, or an inline span.
+  const fenced = (command) => '```bash\n' + command + '\n```';
+  const cases = [
+    [SKILL, fenced('node --input-type=module -e "console.log(1)"'), 'node --input-type=module', 'a fenced --input-type program in a skill'],
+    [RULE, fenced("node -e 'console.log(1)'"), "node -e", 'a fenced node -e in a rule'],
+    [RULE_SKIP, fenced('node --no-warnings --eval "1"'), 'node --no-warnings --eval', 'node --eval after another option, in an optional rule'],
+    [AGENT, 'Run `node -p 1+1` to check.', 'node -p', 'an inline node -p span in an agent'],
+    [TMPL, fenced('NODE_OPTIONS=x node -e "1"'), 'node -e', 'node -e after an environment assignment'],
+  ];
+  for (const [file, sentence, needle, label] of cases) {
+    const content = inPlaceOf(file, sentence);
+    const root = makeMarkdownRoot({ [file]: content });
+    const violations = checkNoInlineNode(root);
+    check(`${label} is flagged, at its line`, at(violations, 'inline-node', file, content, needle), JSON.stringify(violations, null, 1));
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+{
+  // A script call, even one whose own flags look alike, and prose naming the
+  // pattern it warns against, are not inline programs.
+  const fenced = (command) => '```bash\n' + command + '\n```';
+  for (const [sentence, label] of [
+    [fenced('node "${CLAUDE_PLUGIN_ROOT}/scripts/tracker-setup.mjs" --root . --epic \'auth\' -e'), 'a script call with an -e argument of its own'],
+    [fenced('node scripts/run.mjs --eval-mode fast'), 'a script flag that starts with --eval'],
+    ['Never write a node -e one-liner in a skill.', 'prose naming node -e outside a command'],
+  ]) {
+    const root = makeMarkdownRoot({ [SKILL]: inPlaceOf(SKILL, sentence) });
+    const violations = checkNoInlineNode(root);
+    check(`${label} is not flagged`, violations.length === 0, JSON.stringify(violations, null, 1));
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 console.log('# checkHooksRegistered');
 
 // A plugin hooks/ directory: two shipped hooks, both registered, beside a
@@ -953,7 +998,7 @@ console.log('# the plugin this repo ships');
     JSON.stringify([...new Set(registered)].sort()) === JSON.stringify(shipped.sort()), `shipped ${shipped}; registered ${registered}`);
 
   // Every check passes against the real tree.
-  for (const [name, fn] of [['checkPluginManifest', checkPluginManifest], ['checkHooksExecForm', checkHooksExecForm], ['checkHooksRegistered', checkHooksRegistered], ['checkSettingsHasNoHooks', checkSettingsHasNoHooks], ['checkNoLegacyPaths', checkNoLegacyPaths]]) {
+  for (const [name, fn] of [['checkPluginManifest', checkPluginManifest], ['checkHooksExecForm', checkHooksExecForm], ['checkHooksRegistered', checkHooksRegistered], ['checkSettingsHasNoHooks', checkSettingsHasNoHooks], ['checkNoLegacyPaths', checkNoLegacyPaths], ['checkNoInlineNode', checkNoInlineNode]]) {
     const violations = fn(REPO_ROOT);
     check(`${name} passes on this repository`, violations.length === 0, JSON.stringify(violations, null, 1));
   }
