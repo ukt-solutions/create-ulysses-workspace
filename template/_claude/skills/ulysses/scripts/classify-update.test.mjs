@@ -338,6 +338,41 @@ console.log('# classify-update');
   rmSync(root, { recursive: true, force: true });
 }
 
+// 7d2. a registration spelled with backslashes, as a Windows operator may
+//      write it, still links the removed hook it runs (gh:233) — both as a
+//      workspace-only event key and as a workspace-only element of an event
+//      both sides carry, with the separators mixed in one of them.
+{
+  const sha = (s) => createHash('sha256').update(s).digest('hex');
+  const root = setupWorkspace();
+  const payload = setupPayload(root);
+  writeFileSync(join(root, '.claude', 'hooks', 'worktree-create.mjs'), '// template v1\n');
+  writeFileSync(join(payload, '.claude', 'settings.json'), JSON.stringify({
+    hooks: {
+      PreToolUse: [{ matcher: 'Edit', hooks: [{ type: 'command', command: 'node .claude/hooks/guard.mjs' }] }],
+    },
+  }) + '\n');
+  writeFileSync(join(root, '.claude', 'settings.json'), JSON.stringify({
+    hooks: {
+      WorktreeCreate: [{ type: 'command', command: 'node .claude\\hooks\\worktree-create.mjs' }],
+      PreToolUse: [
+        { matcher: 'Edit', hooks: [{ type: 'command', command: 'node .claude/hooks/guard.mjs' }] },
+        { matcher: 'Bash', hooks: [{ type: 'command', command: 'node .claude\\hooks/worktree-create.mjs' }] },
+      ],
+    },
+  }) + '\n');
+  writeFileSync(join(root, '.claude', '.template-baseline.json'), JSON.stringify({
+    templateVersion: '0.20.0',
+    files: { '.claude/hooks/worktree-create.mjs': sha('// template v1\n') },
+  }) + '\n');
+
+  const result = classifyUpdate({ root });
+  assertEq(result.removed, [
+    { file: '.claude/hooks/worktree-create.mjs', referencedBy: ['settings.json hooks.PreToolUse', 'settings.json hooks.WorktreeCreate'] },
+  ], 'a backslash-spelled registration links the removed hook it runs');
+  rmSync(root, { recursive: true, force: true });
+}
+
 // 7e. without a baseline nothing can be inferred: every removal stays a
 //     plain path, never a userOwned claim (test 7's case, made explicit).
 {

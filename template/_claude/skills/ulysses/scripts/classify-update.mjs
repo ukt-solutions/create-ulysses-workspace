@@ -1207,19 +1207,23 @@ function linkRemovedHooks(result, absRoot) {
   } catch {
     return; // the config entry already flagged it unparseable
   }
+  // A registration may spell the path with backslashes (`.claude\hooks\x.mjs`,
+  // `\\` once serialized), so separators are made `/` before matching the
+  // `/`-spelled removed path (gh:233).
+  const mentions = (value, rel) => JSON.stringify(value).replace(/\\\\/g, '/').includes(rel);
   for (let i = 0; i < result.removed.length; i++) {
     const rel = result.removed[i];
     if (typeof rel !== 'string' || !rel.startsWith('.claude/hooks/')) continue;
     const referencedBy = [];
     for (const arr of settings.arrays) {
-      if (arr.path.startsWith('hooks/') && arr.workspaceOnly.some((el) => JSON.stringify(el).includes(rel))) {
+      if (arr.path.startsWith('hooks/') && arr.workspaceOnly.some((el) => mentions(el, rel))) {
         referencedBy.push(`settings.json ${arr.path.split('/').join('.')}`);
       }
     }
     for (const path of settings.workspaceOnly) {
       if (!path.startsWith('hooks/')) continue;
       const event = wsHooks && wsHooks[path.split('/')[1]];
-      if (event !== undefined && JSON.stringify(event).includes(rel)) {
+      if (event !== undefined && mentions(event, rel)) {
         referencedBy.push(`settings.json ${path.split('/').join('.')}`);
       }
     }
