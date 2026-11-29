@@ -189,7 +189,15 @@ What is left is what the workspace decides for itself, and each of those files i
    - **`.mcp.json`** — `--init` does not install it; the payload carries it. If no `.mcp.json` exists at the root, ask "Install .mcp.json from the template? [Y/n]" and copy the payload's. If one exists and matches the payload, skip silently. If one exists with different content, it is the workspace's own config: never replace it wholesale, which would drop its own MCP servers. Show the servers on each side and ask "Add the template's servers to your .mcp.json, or leave it as it is? [Y/n]" — add the ones it lacks and keep everything already there, or leave the file untouched.
    - **`.gitignore`** — Merge: add lines from payload not already present.
    - **`CLAUDE.md`** — Generate from `.workspace-update/CLAUDE.md.tmpl`, substituting `{{project-name}}` with the workspace name. If the existing CLAUDE.md has user-added content beyond the bootstrap template, preserve it.
-   - **`CODEBASE.md` (optional)** — Ask: "Generate CODEBASE.md? This produces a lightweight file-tree map that helps Claude navigate the codebase without exhaustive exploration. [Y/n]". If yes: scaffold `CODEBASE.md` from `.workspace-update/CODEBASE.md.tmpl`, substitute `{{project-name}}`, then pre-populate `## Top-level layout` by listing the top-level entries of each `repos/{repo}/` directory using `fs.readdirSync` (Node.js, no network calls). If no: skip — `CODEBASE.md` can always be created manually later by copying and filling the template.
+   - **The code map, `CODEBASE.md` (optional)** — A map is read on every turn, so it is offered only for a repo large enough to pay for that. Check:
+     ```bash
+     node .claude/skills/ulysses/scripts/codebase-map.mjs --root . --check
+     ```
+     If no entry in `repos` has `qualifies: true` (300 or more tracked files), say "No repo is large enough to need a code map" and move on. Otherwise ask: "Generate a code map for {the qualifying repos}? It adds about {bytes} bytes to every session. [Y/n]". On yes, run `--write`. It writes `CODEBASE.md` from `git ls-files` and adds `@CODEBASE.md` to CLAUDE.md, so report the bytes it prints. On no, run `--decline`, which records the refusal so `/workspace-update` doesn't ask again:
+     ```bash
+     node .claude/skills/ulysses/scripts/codebase-map.mjs --root . --write
+     node .claude/skills/ulysses/scripts/codebase-map.mjs --root . --decline
+     ```
 
 **Per-repo CLAUDE.md stubs:** For each repo in `workspace.json`, check if `repos/{repo}/CLAUDE.md` exists. If not, ask "Scaffold a CLAUDE.md for {repo}? [Y/n]". If yes, write a blank stub from `.workspace-update/repo-claude.md.tmpl`, substituting `{{repo-name}}` with the repo name. The stub body is comment text only — no workspace-specific content — and its `## Commands` section is where you will add repo-specific test, lint, and build commands.
 

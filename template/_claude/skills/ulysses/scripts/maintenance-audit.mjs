@@ -578,7 +578,7 @@ export async function runAudit({
         // the update caused (gh:190).
         add('cross-reference', 'info', 'CLAUDE.md', `@${posix} is absent — machine-local, expected on other machines`, { noFromUpdate: true });
       } else if (posix === 'CODEBASE.md') {
-        add('cross-reference', 'info', 'CLAUDE.md', '@CODEBASE.md is absent — optional stub, /workspace-init generates it on request');
+        add('cross-reference', 'info', 'CLAUDE.md', '@CODEBASE.md is absent — the next /workspace-update drops the include, or codebase-map.mjs --write regenerates the map');
       } else if (isAutoFileRel(posix, wcDir)) {
         continue; // section 5 owns the auto-generated artifacts
       } else {

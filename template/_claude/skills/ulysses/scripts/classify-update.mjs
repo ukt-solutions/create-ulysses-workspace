@@ -1278,6 +1278,12 @@ function leftoverCopy(absRoot, rel, baseline) {
 // lifecycle is removed: kept, they would advertise a skill that no longer
 // exists and a layout nothing writes to.
 const RETIRED_INCLUDES = ['workspace.json'];
+// Retired only where its target is absent: the code map (gh:235). The
+// template stopped shipping `@CODEBASE.md`; codebase-map.mjs --write adds it
+// beside the map it writes. A workspace that has the map keeps the line as
+// its own. One that does not would carry an include of nothing, so the line
+// is dropped and named like any retired include.
+const RETIRED_WHEN_ABSENT = ['CODEBASE.md'];
 // Retired word for word: the Quick Reference bullet that placed all work in
 // session worktrees. Kept, it would contradict its replacement from the end
 // of the section in every workspace that upgrades.
@@ -1341,11 +1347,12 @@ function hasLine(text, line) {
  * wording of it is what gets dropped and named, once however often it
  * appears.
  */
-function stripRetired(currentText, nextText) {
+function stripRetired(currentText, nextText, absRoot) {
   const droppedIncludes = [];
   const droppedLines = [];
   let stripped = currentText;
-  for (const name of RETIRED_INCLUDES) {
+  const absent = RETIRED_WHEN_ABSENT.filter((name) => !existsSync(resolve(absRoot, name)));
+  for (const name of [...RETIRED_INCLUDES, ...absent]) {
     if (!hasIncludeLine(currentText, name)) continue;
     if (hasIncludeLine(nextText, name)) continue; // this payload still ships it
     droppedIncludes.push(name);
@@ -2126,7 +2133,7 @@ function mergeClaudeMdMode(args) {
   const next = readFileSync(tmplPath, 'utf8').replace(/\{\{project-name\}\}/g, name);
   const claudeMdPath = join(absRoot, 'CLAUDE.md');
   const current = existsSync(claudeMdPath) ? readFileSync(claudeMdPath, 'utf8') : '';
-  const { stripped, droppedIncludes, droppedLines } = stripRetired(current, next);
+  const { stripped, droppedIncludes, droppedLines } = stripRetired(current, next, absRoot);
   const claudeMd = mergeClaudeMd(stripped, next);
   // The gained-@include check is deterministic, not something to eyeball in
   // the diff: every include line whose target is absent here is reported so

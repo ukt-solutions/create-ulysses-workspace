@@ -36,7 +36,6 @@ Config lives in `workspace.json` — read it when a skill needs a value.
 @local-only-template-freshness.md
 
 ## Team Knowledge
-@CODEBASE.md
 @workspace-context/canonical.md
 @workspace-context/index.md
 
@@ -80,7 +79,7 @@ Each section has a purpose:
 
 **Workspace Config** once imported `workspace.json` here; the import is gone. Most of that file exists for scripts (repo remotes, budgets, directory locations), and paying for all of it on every turn buys nothing. Instead, the SessionStart hook injects a one-line summary at the start of every chat — tracker, forge, and the repo names — and skills read `workspace.json` itself when they need the details (the section keeps a plain pointer line, because ACP clients don't surface hook output). The summary leaves out `sessionModel` on purpose: nothing routes on it, and an older workspace's file still says `"session"`, which echoed back would read as the lifecycle in use. Beside the pointer, the section imports the machine-local template-freshness banner, `@local-only-template-freshness.md`, which the version-freshness-check hook keeps up to date.
 
-**Team Knowledge** imports three files. `@workspace-context/canonical.md` carries the canonical truths verbatim: every file in `workspace-context/shared/locked/`, read on every turn. `@workspace-context/index.md` lists every file under `workspace-context/shared/`, one line each — the canonical files first, then the team-visible working documents — so Claude knows what exists. The working documents are never loaded as content; they are read on demand. `@CODEBASE.md` is an optional file-tree map that `/workspace-init` offers to generate, to help Claude navigate the code without exhaustive exploration. The two catalogs are generated from the files on disk — [Chapter 3](03-workspace-context.md) explains how.
+**Team Knowledge** imports two files. `@workspace-context/canonical.md` carries the canonical truths verbatim: every file in `workspace-context/shared/locked/`, read on every turn. `@workspace-context/index.md` lists every file under `workspace-context/shared/`, one line each — the canonical files first, then the team-visible working documents — so Claude knows what exists. The working documents are never loaded as content; they are read on demand. Both are generated from the files on disk — [Chapter 3](03-workspace-context.md) explains how. A workspace with a large repo may have a third line here, `@CODEBASE.md`, the code map described below.
 
 **Skills** lists the available workflow commands — all fifteen the template ships, each with a one-line summary. They are the `ulysses` plugin's skills, listed by their bare names; each also answers to its namespaced name, as in `/ulysses:start-work` ([Chapter 6](06-skills.md)). This serves as both documentation for you and a reference for Claude to know what skills exist.
 
@@ -93,6 +92,18 @@ The `@` prefix tells Claude Code to include the contents of a file or a director
 This is how CLAUDE.md connects team knowledge into the context without duplicating content. Workspace config used to be pulled in the same way, via `@workspace.json` — but almost all of that file exists for scripts, so the import was replaced by a SessionStart hook line that summarizes it (tracker, forge, repos) and by skills reading the file on demand.
 
 You can add your own @-references. If your project has a critical architecture document that Claude should always see, add `@docs/architecture.md` to CLAUDE.md. If you have a local-only file with temporary context that you want front-of-mind, import it by name, as the template does with `@local-only-template-freshness.md`. It has to be by name: the generated catalogs skip gitignored files, so a `local-only-` note is never loaded just because of where it sits.
+
+## The Code Map
+
+`CODEBASE.md` is a map of the workspace's large repos, read on every turn so that a session finds its way around without exploring the tree from scratch. It costs every session its bytes, so it exists only where it pays for that: a repo with 300 or more tracked files.
+
+The template doesn't ship it, and `CLAUDE.md.tmpl` has no `@CODEBASE.md` line. `.claude/skills/ulysses/scripts/codebase-map.mjs` writes the two together:
+- `--check` reports each repo's tracked-file count and whether it qualifies, and says whether a map exists, is included, has gone stale, or was declined. It also gives the size a map would add.
+- `--write` generates the map from `git ls-files` and adds `@CODEBASE.md` under `## Team Knowledge`. Each repo gets a section with its file count, its folders sorted by size (one level deeper for any folder holding a quarter of the files), and the entry points its manifests name.
+
+The map is generated, the same tree always gives the same file, and a hand edit is overwritten when it is regenerated. Notes that should last belong in `repos/{repo}/CLAUDE.md` or `workspace-context/`.
+
+`/workspace-init` offers a map when a repo qualifies, stating the bytes it adds. `/workspace-update` offers to regenerate a stale map, and to generate one where a repo qualifies and none exists. A "no" is recorded as `workspace.codebaseMap: false`, so later updates stop asking. Generating a map later clears it. A workspace whose `CODEBASE.md` is gone loses the include at its next update instead of keeping a line that points at nothing.
 
 ## Context Window Cost
 

@@ -222,7 +222,6 @@ function checkRequiredFiles(files) {
     'lib/init.mjs',
     'lib/upgrade.mjs',
     'template/CLAUDE.md.tmpl',
-    'template/CODEBASE.md.tmpl',
     'template/repo-claude.md.tmpl',
     'template/_gitignore',
     'template/.claudeignore',
