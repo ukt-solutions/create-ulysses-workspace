@@ -69,7 +69,9 @@ function fakeTracker() {
   }, 'parseArgs pairs each --description with the item before it');
 }
 
-assertThrows(() => parseArgs(argv('--description', 'x')), /must follow/, 'a --description with nothing before it is refused');
+assertThrows(() => parseArgs(argv('--description', 'x')), /right after/, 'a --description with nothing before it is refused');
+assertThrows(() => parseArgs(argv('--epic', 'a', '--labels', '--description', 'x')), /right after/, 'a --description after another flag is refused, not given to the epic');
+assertThrows(() => parseArgs(argv('--milestone', 'A', '--root', '.', '--description', 'd')), /right after/, 'a --description after --root is refused, not given to the milestone');
 assertThrows(() => parseArgs(argv('--epic', 'a', '--description', 'x', '--description', 'y')), /twice/, 'a second --description for one item is refused');
 assertThrows(() => parseArgs(argv('--milestone')), /needs a value/, 'a flag without its value is refused');
 assertThrows(() => parseArgs(argv('--milestone', '--labels')), /needs a value/, 'a flag cannot take the next flag as its value');

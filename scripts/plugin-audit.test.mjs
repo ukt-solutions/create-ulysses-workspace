@@ -854,6 +854,14 @@ console.log('# checkNoInlineNode');
     [RULE_SKIP, fenced('node --no-warnings --eval "1"'), 'node --no-warnings --eval', 'node --eval after another option, in an optional rule'],
     [AGENT, 'Run `node -p 1+1` to check.', 'node -p', 'an inline node -p span in an agent'],
     [TMPL, fenced('NODE_OPTIONS=x node -e "1"'), 'node -e', 'node -e after an environment assignment'],
+    [SKILL, fenced('node -pe "1+1"'), 'node -pe', 'combined -pe'],
+    [SKILL, fenced('node --eval="1"'), 'node --eval=', '--eval= with its program joined'],
+    [SKILL, fenced('node -r ./setup.js -e "1"'), 'node -r', 'an option with a separate value before -e'],
+    [SKILL, fenced('node.exe -e "1"'), 'node.exe', 'the Windows spelling node.exe'],
+    [SKILL, fenced('"node" -e "1"'), '"node"', 'a quoted node'],
+    [SKILL, fenced("node --input-type=module - <<'EOF'\nconsole.log(1)\nEOF"), 'node --input-type=module -', 'an --input-type heredoc'],
+    [SKILL, fenced('node \\\n  --no-warnings \\\n  -e "1"'), 'node \\', 'a command continued over lines, reported at its first'],
+    [AGENT, 'Run `cd x && node -e "1"` there.', 'cd x', 'an inline span where node is not first'],
   ];
   for (const [file, sentence, needle, label] of cases) {
     const content = inPlaceOf(file, sentence);
@@ -872,6 +880,10 @@ console.log('# checkNoInlineNode');
     [fenced('node "${CLAUDE_PLUGIN_ROOT}/scripts/tracker-setup.mjs" --root . --epic \'auth\' -e'), 'a script call with an -e argument of its own'],
     [fenced('node scripts/run.mjs --eval-mode fast'), 'a script flag that starts with --eval'],
     ['Never write a node -e one-liner in a skill.', 'prose naming node -e outside a command'],
+    ['Never write a `node -e` one-liner in a skill.', 'a backticked node -e with no program'],
+    ['`node --input-type=module` breaks on Windows.', 'a backticked --input-type with nothing after it'],
+    [fenced('ts-node -e "1"'), 'another tool whose name ends in node'],
+    [fenced('node scripts/x.mjs --input-type foo'), 'a script flag named --input-type'],
   ]) {
     const root = makeMarkdownRoot({ [SKILL]: inPlaceOf(SKILL, sentence) });
     const violations = checkNoInlineNode(root);

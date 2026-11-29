@@ -482,10 +482,24 @@ export function checkNoLegacyPaths(root = REPO_ROOT) {
   return violations;
 }
 
-// A node invocation that runs a program given on its command line: -e/--eval
-// or -p/--print, after any other options, and --input-type, which only
-// matters for such a program.
-const INLINE_NODE = /\bnode(?:\s+--?[\w-]+(?:=\S+)?)*?\s+(?:-e|--eval|-p|--print)(?=[\s"'`]|$)|--input-type\b/;
+// A node invocation that runs a program given on its command line (gh:231).
+// `node` may be spelled `node.exe` or quoted, but not be part of a longer
+// name (`ts-node`). Options before the program are skipped, including the
+// ones that take a separate value (`-r ./x.js`). The program is -e/--eval or
+// -p/--print, alone or combined (`-pe`), followed by an argument — or
+// --input-type with something after it, such as `-` for a heredoc. Requiring
+// that argument is what lets prose name the pattern: "`node -e` breaks on
+// Windows" carries no program.
+const NODE = String.raw`(?<![\w.-])["']?node(?:\.exe)?["']?`;
+const VALUED_OPTION = String.raw`(?:-r|--require|--import|--loader|--experimental-loader|--env-file|-C|--conditions)`;
+const OPTION = String.raw`\s+(?:${VALUED_OPTION}(?:=\S+|\s+\S+)|--?[\w-]+(?:=\S+)?)`;
+const EVAL = String.raw`\s+(?:-[pe]{1,2}|--eval|--print)(?:=|\s+|(?=["'\x60]))(?=\S)`;
+const INPUT_TYPE = String.raw`\s+--input-type(?:=\S+|\s+\S+)\s+\S`;
+const INLINE_NODE = new RegExp(`${NODE}(?:${OPTION})*?(?:${EVAL}|${INPUT_TYPE})`);
+
+// A fenced line that ends in a continuation — `\` (sh), a backtick
+// (PowerShell) or `^` (cmd) — goes on in the next line.
+const CONTINUES = /[\\\x60^]\s*$/;
 
 /**
  * No command in the text a session reads runs an inline node program
@@ -494,9 +508,10 @@ const INLINE_NODE = /\bnode(?:\s+--?[\w-]+(?:=\S+)?)*?\s+(?:-e|--eval|-p|--print
  * becomes broken JavaScript escapes. A step that needs code calls a shipped
  * script with flags instead.
  *
- * Covers the same files as checkNoLegacyPaths. A command is a line inside a
- * fenced block, or an inline code span that opens with `node `; prose may
- * still name the pattern it is warning against.
+ * Covers the same files as checkNoLegacyPaths. A command is a fenced line —
+ * joined with the lines it continues onto, and reported at its first — or
+ * any inline code span. Prose, and a span that names the pattern without a
+ * program, are not flagged.
  */
 export function checkNoInlineNode(root = REPO_ROOT) {
   const violations = [];
@@ -509,15 +524,25 @@ export function checkNoInlineNode(root = REPO_ROOT) {
     }
     const lines = text.split(/\r?\n/);
     const inFence = fenceStates(lines);
-    lines.forEach((line, index) => {
-      const commands = inFence[index] ? [line] : inlineCommands(line).map(([start, end]) => line.slice(start, end));
-      if (commands.some((command) => INLINE_NODE.test(command))) {
-        violations.push({
-          kind: 'inline-node',
-          details: `${file}:${index + 1}: runs an inline node program — it breaks on Windows; call a shipped script with flags instead`,
-        });
-      }
+    const flag = (index) => violations.push({
+      kind: 'inline-node',
+      details: `${file}:${index + 1}: runs an inline node program — it breaks on Windows; call a shipped script with flags instead`,
     });
+    for (let index = 0; index < lines.length; index++) {
+      if (inFence[index]) {
+        let command = lines[index];
+        let last = index;
+        while (CONTINUES.test(lines[last]) && inFence[last + 1]) {
+          last++;
+          command = `${command.replace(CONTINUES, '')} ${lines[last]}`;
+        }
+        if (INLINE_NODE.test(command)) flag(index);
+        index = last;
+      } else {
+        const spans = [...lines[index].matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+        if (spans.some((span) => INLINE_NODE.test(span))) flag(index);
+      }
+    }
   }
   return violations;
 }

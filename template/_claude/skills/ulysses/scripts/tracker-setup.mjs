@@ -20,6 +20,10 @@
 // twice. The tracker comes from workspace.json → workspace.tracker. Output is
 // one JSON object: { labels, milestones, epics, epicNames? }. Exit 1 on a
 // usage error or a failed adapter call, with the message on stderr.
+//
+// --root only locates workspace.json. A tracker with `repo: "auto"` resolves
+// its repo from the git remote of the current directory, so run it from the
+// launcher, as the skill does.
 
 import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -36,6 +40,9 @@ export function parseArgs(argv) {
   };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
+    // Any flag but --description ends the item before it, so a description
+    // given after another flag is refused rather than attached to it.
+    if (a !== '--description' && a !== '--milestone' && a !== '--epic') last = null;
     if (a === '--root') args.root = value(++i, a);
     else if (a === '--labels') args.labels = true;
     else if (a === '--list-epics') args.listEpics = true;
@@ -46,7 +53,7 @@ export function parseArgs(argv) {
       last = { name: value(++i, a) };
       args.epics.push(last);
     } else if (a === '--description') {
-      if (last === null) throw new Error('--description must follow a --milestone or --epic');
+      if (last === null) throw new Error('--description must come right after its --milestone or --epic');
       if (last.description !== undefined) throw new Error('--description given twice for one --milestone or --epic');
       last.description = value(++i, a);
     } else throw new Error(`unknown argument: ${a}`);
@@ -84,8 +91,8 @@ function trackerConfig(root) {
   let ws;
   try {
     ws = JSON.parse(readFileSync(path, 'utf-8'));
-  } catch {
-    throw new Error(`cannot read ${path} — is --root the launcher?`);
+  } catch (err) {
+    throw new Error(`cannot read ${path} (${err.message}) — is --root the launcher?`);
   }
   const config = ws?.workspace?.tracker;
   if (!config) throw new Error(`${path} configures no tracker (workspace.tracker)`);
