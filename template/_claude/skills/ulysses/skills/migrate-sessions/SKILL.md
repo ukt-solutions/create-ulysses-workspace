@@ -19,25 +19,32 @@ Rules that hold throughout:
 
 ## 1. Restore the drain script
 
-The scripted drain, `migrate-sessions.mjs`, shipped with the template through v0.31.0-beta.0 and was then taken out of the package: only a workspace that still holds sessions needs it, and such a workspace has it in its own git history. Restore it from there, in a read-only checkout beside the launcher, so everything it imports comes with it.
+The scripted drain, `migrate-sessions.mjs`, shipped with the template through v0.31.0-beta.0 and was then taken out of the package: only a workspace that still holds sessions needs it, and such a workspace usually has it in its own git history. Restore it from there, in a read-only checkout beside the launcher, so everything it imports comes with it.
 
-1. **Find the last commit of this workspace that had it** (renames count, so the commit that moved it into the plugin is found too):
+1. **Clear a leftover checkout.** If `workspace-scratchpad/drain-tooling` is still registered from an interrupted run (`git worktree list` names it), remove it first with `git worktree remove --force 'workspace-scratchpad/drain-tooling'`. It is a read-only checkout of history; nothing of the operator's lives there.
+2. **Find the last commit of this workspace that had it.** Renames count, so the commit that moved it into the plugin is found too:
    ```bash
-   git log -1 --format=%H --diff-filter=AMR -- ':(glob)**/migrate-sessions.mjs'
+   git log -1 --format=%H --diff-filter=AMR -- ':(glob).claude/**/migrate-sessions.mjs'
    ```
-2. **If that printed a commit**, check it out detached under the scratchpad (gitignored) and find the script in it:
+3. **If that printed a commit**, check it out detached under the scratchpad (gitignored) and find the script in it:
    ```bash
    git worktree add --detach 'workspace-scratchpad/drain-tooling' '{commit}'
-   git -C 'workspace-scratchpad/drain-tooling' ls-files -- ':(glob)**/migrate-sessions.mjs'
+   git -C 'workspace-scratchpad/drain-tooling' ls-files -- ':(glob).claude/**/scripts/migrate-sessions.mjs'
    ```
    `{drain}` below is `workspace-scratchpad/drain-tooling/` followed by the path that printed.
-3. **If the history has none** — the workspace upgraded past the versions that shipped it without ever installing it — ask the operator before downloading anything, then fetch the last package that carries it:
+4. **Check that it is recent enough.** The steps below rely on gates the script gained by v0.23.3: the refusal to archive unbacked commits, `--allow-unbacked`, `--remove-shell`, and the refusal to push backups where the push URL differs from the fetch URL. A workspace that went from an early version straight to a late one holds an older script in its history. Both flags must appear in it, so each of these must print a count above 0:
+   ```bash
+   grep -c -e '--remove-shell' '{drain}'
+   grep -c -e '--allow-unbacked' '{drain}'
+   ```
+   When either prints 0, the script predates those gates: remove the checkout (`git worktree remove 'workspace-scratchpad/drain-tooling'`) and take the next step instead.
+5. **If the history has none, or only an old one**, ask the operator before downloading anything, then fetch the last package that carries it:
    ```bash
    npm pack '@ulysses-ai/create-workspace@0.31.0-beta.0' --pack-destination 'workspace-scratchpad'
    tar -xzf 'workspace-scratchpad/ulysses-ai-create-workspace-0.31.0-beta.0.tgz' -C 'workspace-scratchpad'
    ```
    `{drain}` is then `workspace-scratchpad/package/template/_claude/skills/ulysses/scripts/migrate-sessions.mjs`.
-4. **When neither is possible**, drain by hand: read the script at its last release, `template/_claude/skills/ulysses/scripts/migrate-sessions.mjs` at tag `v0.31.0-beta.0` of `ukt-solutions/create-ulysses-workspace`, to learn what each mode checks, and carry those checks out with git. Show the operator every command that changes anything before running it.
+6. **When neither is possible**, drain by hand: read the script at its last release, `template/_claude/skills/ulysses/scripts/migrate-sessions.mjs` at tag `v0.31.0-beta.0` of `ukt-solutions/create-ulysses-workspace`, to learn what each mode checks, and carry those checks out with git. Every rule above still holds, and every command that changes anything is shown to the operator before it runs.
 
 Read the comment block at the top of `{drain}` before the first run: it documents the modes and flags of the version you restored, and it is the reference for the steps below. Run every mode from the launcher with `--root .` — the script acts on the root it is given, never on the checkout it sits in.
 
@@ -77,16 +84,16 @@ Typical for MERGEABLE, and the default offer for READY_TO_COMPLETE. The session'
      --out 'workspace-scratchpad/migrate-prs-{session}.json'
    ```
    One `--repo`, `--worktree` and `--body-file` per project repo; omit `--work-item` when the session has none. A rejected non-fast-forward push asks before `--force-with-lease`.
-5. **Merge under the approval policy:** `task-pr.mjs --checks`, then `--merge` with the same `--prs` file (and `--work-item`, which closes the issue). Under `mergeApproval: "ask"` ask once; under `"operator"` report the links and stop.
+5. **Merge under the approval policy:** `task-pr.mjs --checks`, then `--merge` with the same `--prs` file (and `--work-item`, which closes the issue). Under `mergeApproval: "ask"` ask once; under `"operator"` report the links and stop. When every repo came back `empty` there is nothing to merge: say so, leave the issue for the operator to decide, and go to step 6. A declined or failed merge leaves the session exactly as it is.
 6. **Archive** once every PR has merged, or every repo came back `empty`: `node '{drain}' --archive --session '{session}' --root .`. A squash merge leaves the branch's own commits on no remote, so the archive reports them unbacked; their content is on the default branch, and `--allow-unbacked` is then an accurate record — passed only on the operator's yes naming the session.
 
 ### Archive — take it out of the way, destroying nothing
 
 Typical for ABANDONED, an orphan shell that still holds files, or a session the operator gives up on.
 
-1. **Clear uncommitted work.** The archive refuses while a worktree has uncommitted or untracked changes. Commit them to the session branch, discard them explicitly, or — on an explicit yes — pass `--allow-uncommitted`. Commit before the backup, which covers committed tips only.
-2. **Offer a backup.** `node '{drain}' --backup --session '{session}' --root .` tags the tips locally and pushes nothing. `--remote` lists, per repo, the tag and the exact push URL it would use, and pushes only with `--remote-allow '{repo}={remote}'` per repo the operator confirms they own. Declining is fine, but explicit.
-3. **Archive on an explicit yes naming the session:** `node '{drain}' --archive --session '{session}' --root .`, adding `--allow-unbacked` only as the recorded decline of step 2. The folder moves to `{sessions}/.archived/{session}--{timestamp}/` with every commit, file and worktree link intact. Relay every refusal and warning it prints, and say plainly when commits now exist only on this machine. The archived worktrees keep the session's branches checked out, so those names stay taken until the archive is deleted.
+1. **Clear uncommitted work.** The archive refuses while a worktree has uncommitted or untracked changes. Commit them to the session branch, discard them explicitly, or — on an explicit yes — pass `--allow-uncommitted`. Commit before the backup: it covers committed tips only, so anything archived with `--allow-uncommitted` is in no backup — say so before the operator chooses it.
+2. **Offer a backup.** `node '{drain}' --backup --session '{session}' --root .` tags the tips locally and pushes nothing; for a repo whose only remote is not the operator's, that local tag is the backup. `--remote` lists, per repo, the tag and the exact push URL it would use, and pushes only with `--remote-allow '{repo}={remote}'` per repo the operator confirms they own — approve against the push URL, not the fetch URL. `--remote-allow-all` only when every listed URL is theirs. Declining is fine, but explicit.
+3. **Archive on an explicit yes naming the session:** `node '{drain}' --archive --session '{session}' --root .`, adding `--allow-unbacked` only as the recorded decline of step 2, after showing the operator the unbacked counts its refusal prints. A refusal for a submodule checkout or a worktree of a repository outside this workspace has two ways out: Finish, which moves nothing, or a reconciliation by hand. The folder moves to `{sessions}/.archived/{session}--{timestamp}/` with every commit, file and worktree link intact. Relay every refusal and warning it prints, and say plainly when commits now exist only on this machine. The archived worktrees keep the session's branches checked out, so those names stay taken until the archive is deleted.
 
 ### Remove — an empty orphan shell
 

@@ -80,7 +80,7 @@ const SAFE_PERMISSIONS = new Set(['Bash(git:*)', 'Bash(ls:*)']);
 // release. The same change trimmed what no supported upgrade needs: the
 // pre-v0.15 migrators, and the 110 kB migrate-sessions.mjs, which
 // /migrate-sessions now restores from the workspace's own git history. That
-// took the package from 404.6 kB to 359.5 kB, leaving room for the rc
+// took the package from 404.6 kB to 360.0 kB, leaving room for the rc
 // fix rounds. Going over the budget means trimming, or a deliberate decision
 // recorded in the PR that raises it — never a silent bump.
 //
