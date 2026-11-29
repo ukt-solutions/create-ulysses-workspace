@@ -76,12 +76,19 @@ const SAFE_PERMISSIONS = new Set(['Bash(git:*)', 'Bash(ls:*)']);
 // Windows autocrlf checkout packs about 2.4 kB larger — 409,882 bytes on
 // Node 24 — though the published tarball is built on Linux with LF).
 //
+// The 1.0 budget is 450 kB, set once in gh:189 and not raised release by
+// release. The same change trimmed what no supported upgrade needs: the
+// pre-v0.15 migrators, and the 110 kB migrate-sessions.mjs, which
+// /migrate-sessions now restores from the workspace's own git history. That
+// took the package from 404.6 kB to 360.0 kB, leaving room for the rc
+// fix rounds. Going over the budget means trimming, or a deliberate decision
+// recorded in the PR that raises it — never a silent bump.
+//
 // No test file ships. The CLI's own tests (lib/**/*.test.mjs) are excluded
 // through a "files" negation in package.json, and checkForbiddenFiles asserts
 // they stay out. The template's tests (template/**/*.test.mjs) are excluded by
-// template/.npmignore, so installed workspaces never receive them. Further
-// trimming is gh:189.
-const SIZE_LIMIT_BYTES = 410 * 1024;
+// template/.npmignore, so installed workspaces never receive them.
+const SIZE_LIMIT_BYTES = 450 * 1024;
 
 function runDryRun() {
   const raw = execSync('npm pack --dry-run --json', {
@@ -266,10 +273,6 @@ function checkRequiredFiles(files) {
     // verification in /workspace-update (gh:180). Without it both skills fall
     // back to hand-walking seven sections of prose checks per run.
     'template/_claude/skills/ulysses/scripts/maintenance-audit.mjs',
-    // The per-workspace session→task migration (gh:147). Without it
-    // /migrate-sessions cannot inventory, back up, or drain the sessions
-    // that earlier template versions left behind.
-    'template/_claude/skills/ulysses/scripts/migrate-sessions.mjs',
     'LICENSE',
   ];
   const present = new Set(files.map((f) => f.path));

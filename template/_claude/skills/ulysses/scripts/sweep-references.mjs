@@ -63,11 +63,9 @@ const SKIP_PATH_FRAGMENTS = [
 ];
 
 // Scripts whose contents intentionally contain the literal "before" strings as
-// part of their behavior (the migrator's constants, test fixtures verifying
-// rule firing). Skipping by basename keeps the sweeper from mangling them.
+// part of their behavior (test fixtures verifying rule firing). Skipping by
+// basename keeps the sweeper from mangling them.
 const SKIP_BASENAMES = new Set([
-  'migrate-to-workspace-context.mjs',
-  'migrate-to-workspace-context.test.mjs',
   'sweep-references.test.mjs',
 ]);
 
