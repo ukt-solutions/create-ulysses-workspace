@@ -66,32 +66,17 @@ For (5): exit — no changes.
    git commit -m 'chore: configure github-issues tracker on {slug}'
    ```
 
-5. **Initialize labels** by calling the adapter's `ensureLabels()` from a shell one-liner:
+5. **Initialize labels** through the adapter configured in `workspace.json`:
    ```bash
-   node --input-type=module -e "
-     import { createTracker } from './.claude/skills/ulysses/scripts/trackers/interface.mjs';
-     import { readFileSync } from 'node:fs';
-     const ws = JSON.parse(readFileSync('workspace.json', 'utf-8'));
-     const t = createTracker(ws.workspace.tracker);
-     await t.ensureLabels();
-     console.log('Labels initialized.');
-   "
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/tracker-setup.mjs" --root . --labels
    ```
    Creates the six standard labels: `bug`, `feat`, `chore`, `P1`, `P2`, `P3`.
 
-6. **Optional: create milestones.** Ask if the user wants a starter milestone list (e.g., `Backlog`, `v0.1 — Alpha`, `v1.0 — Launch`). If yes, call the adapter for each — idempotent, so re-running setup won't duplicate:
+6. **Optional: create milestones.** Ask if the user wants a starter milestone list (e.g., `Backlog`, `v0.1 — Alpha`, `v1.0 — Launch`). If yes, create them in one call, one `--milestone` per title; a `--description` belongs to the `--milestone` before it. Creation is idempotent, so re-running setup duplicates nothing:
    ```bash
-   node --input-type=module -e "
-     import { createTracker } from './.claude/skills/ulysses/scripts/trackers/interface.mjs';
-     import { readFileSync } from 'node:fs';
-     const ws = JSON.parse(readFileSync('workspace.json', 'utf-8'));
-     const t = createTracker(ws.workspace.tracker);
-     await t.ensureMilestone({ title: 'Backlog', description: 'Triage later' });
-     await t.ensureMilestone({ title: 'v0.1 — Alpha' });
-     await t.ensureMilestone({ title: 'v1.0 — Launch' });
-   "
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/tracker-setup.mjs" --root . --milestone 'Backlog' --description 'Triage later' --milestone 'v0.1 — Alpha' --milestone 'v1.0 — Launch'
    ```
-   Skip if the user declines — milestones can be added anytime by calling `tracker.ensureMilestone(...)` or via the GitHub UI.
+   Skip if the user declines — milestones can be added anytime with the same command, or in the forge's UI.
 
 7. **Verify:**
    ```bash
@@ -125,7 +110,7 @@ For (5): exit — no changes.
    git commit -m 'chore: configure gitlab-issues tracker on {group/sub/project}'
    ```
 
-4. **Initialize labels and (optionally) milestones** exactly as in Step 3 — the one-liners go through `createTracker`, so the same commands work against GitLab.
+4. **Initialize labels and (optionally) milestones** exactly as in Step 3 — `tracker-setup.mjs` goes through the adapter `workspace.json` names, so the same commands work against GitLab.
 
 5. **Verify:**
    ```bash
@@ -139,17 +124,10 @@ Epics group related issues across a release or theme. Two modes, both through th
 - **Label mode** — the default, works on any plan, both backends. An epic is the label `epic:{name}` carried by every issue in it. Nothing to configure unless the team already uses that prefix for something else: `epicLabelPrefix` renames it (e.g. `"E:"` — any delimiter-terminated prefix works; a trailing alphanumeric is rejected), and existing labels under the chosen prefix become epics as they are. On GitLab, `epicLabelPrefix: "epic::"` makes epics **scoped labels** — GitLab itself then enforces one epic per issue.
 - **Native mode** — GitLab only, `"epics": "native"`: real group epics with ids and URLs, living at the project's parent group. Needs Premium/Ultimate on that instance. Without it every epic call fails with a clear error pointing back at label mode — the adapter never silently falls back, so a native-configured team finds out at the first call instead of discovering epics split across two representations. GitHub has no native epic object: `"native"` on `github-issues` throws from every epic method (sub-issues may back one later).
 
-Ask: "Group work into epics? [label/skip]" — plus `native` as a third choice when the backend is gitlab-issues. Default skip. For label or native, write the key into the `workspace.tracker` block (`{"epics": "label"}` or `{"epics": "native"}`; plain label mode needs no key at all). If the user wants starter epics, create them through the adapter — idempotent, so re-running setup duplicates nothing:
+Ask: "Group work into epics? [label/skip]" — plus `native` as a third choice when the backend is gitlab-issues. Default skip. For label or native, write the key into the `workspace.tracker` block (`{"epics": "label"}` or `{"epics": "native"}`; plain label mode needs no key at all). If the user wants starter epics, create them through the adapter, one `--epic` per name, each optionally followed by its `--description`. Creation is idempotent, so re-running setup duplicates nothing, and `--list-epics` prints the epics that now exist:
 
 ```bash
-node --input-type=module -e "
-  import { createTracker } from './.claude/skills/ulysses/scripts/trackers/interface.mjs';
-  import { readFileSync } from 'node:fs';
-  const ws = JSON.parse(readFileSync('workspace.json', 'utf-8'));
-  const t = createTracker(ws.workspace.tracker);
-  await t.createEpic({ name: 'auth', description: 'Authentication work' });
-  console.log((await t.listEpics()).map((e) => e.name).join(', '));
-"
+node "${CLAUDE_PLUGIN_ROOT}/scripts/tracker-setup.mjs" --root . --epic '{name}' --description '{description}' --list-epics
 ```
 
 `/start-work` reads the epic list before creating a new issue and offers an epic picker once at least one epic exists; a workspace with none sees no change.
