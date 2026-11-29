@@ -180,7 +180,7 @@ npx @ulysses-ai/create-workspace@beta --upgrade
 
 The upgrade does not apply changes directly. Instead, it stages a payload:
 
-1. The CLI verifies the workspace is initialized, reads its current template version, and refuses when the template it ships is older than that version — see [Refusing downgrades](#refusing-downgrades).
+1. The CLI verifies the workspace is initialized and reads its current template version. It refuses when the template it ships is older than that version — see [Refusing downgrades](#refusing-downgrades) — and when the workspace predates v0.15.0-beta.0, the oldest it upgrades directly — see [Upgrading a Workspace Older Than v0.15](#upgrading-a-workspace-older-than-v015).
 2. It writes the full new template to `.workspace-update/` with a manifest recording `action`, `fromVersion`, and `templateVersion`.
 3. When the workspace has no usable template baseline (it predates v0.21, or the file is corrupt), the CLI reconstructs one for the installed version and stages it **inside the payload** as `.workspace-update/.template-baseline.reconstructed.json` — never in the launcher. It fetches that version's package tarball from the npm registry (registry fetch with a 15s abort timeout, `npm pack` fallback with a 30s timeout), hashes the template files that version shipped — handling both the old live-name layout (`.claude/`, `.mcp.json`) and the current inert one (`_claude/`, `_mcp.json`) — and marks the baseline `"reconstructed": true`. Staging it in the payload matters because a workspace with a remote applies updates inside a task worktree that can only see what travels with the payload, and an untracked launcher baseline would dirty the launcher against the incoming PR. The same fetched tarball also stages the installed version's template files at `.workspace-update/.template-base/` — the merge base `/workspace-update` merges locally edited files against (see [Applying Updates](#applying-updates)). If the tarball cannot be fetched (unknown version, no network) the CLI warns and continues without a baseline or merge base; the upgrade never fails because of this.
 4. It installs the payload's `workspace-update` skill, replacing whatever older copy the workspace carries — the skill that processes the payload is always the current one, never a stale installed flow improvising around a format it predates. Where it goes depends on the workspace. One that already has the Ulysses plugin keeps the skill inside it, at `.claude/skills/ulysses/skills/workspace-update/`. One that does not yet — every workspace on a template earlier than 0.30 — gets it at `.claude/skills/workspace-update/`, as a project skill beside where the plugin will go, so the session resolves the name either way. A locally customised `SKILL.md` (matching neither the payload's copy nor the hash of what the installed version shipped) is backed up as `SKILL.md.local-backup` first, and the new tree is staged and swapped in only after the copy succeeded, so a failure leaves the old skill intact.
@@ -217,7 +217,7 @@ The `/workspace-update` skill applies the staged changes interactively:
 
 5. **Verifies.** The context catalogs are rebuilt (`build-workspace-context.mjs --write`) and `--check` must pass clean, then the scripted maintenance audit runs once with the list of files this update touched — findings on those files are labeled `(from this update)` so new drift is distinguishable from pre-existing state.
 
-6. **Points at what is left to drain.** When the sessions directory still holds sessions under the old session lifecycle — counted from the directory alone, with `migrate-sessions.mjs --legacy-sessions` — the report ends with a line pointing at `/migrate-sessions`. New work starts as a task whatever `workspace.json` says, and the sessions already on disk stay exactly where they are until `/migrate-sessions` finishes or archives them.
+6. **Points at what is left to drain.** When the sessions directory still holds sessions under the old session lifecycle — counted by the post-update audit from the directory alone — the report ends with a line pointing at `/migrate-sessions`. New work starts as a task whatever `workspace.json` says, and the sessions already on disk stay exactly where they are until `/migrate-sessions` finishes or archives them.
 
 The two-stage approach (CLI stages, skill applies) means upgrades are never automatic or silent. You see every change before it takes effect.
 
@@ -311,81 +311,17 @@ The hook migration runs first, while the old hook scripts are still in place, an
 
 One window stays open. An update interrupted after the hook step and before the move can leave a kept registration pointing at the plugin's copy of a script the move has not written yet. That hook fails to start until `/workspace-update` is rerun and completes the move.
 
-## Upgrading to v0.10.0 (in-worktree session layout)
+## Upgrading a Workspace Older Than v0.15
 
-v0.10.0 moves session content — the tracker, specs, and plans — inside the workspace worktree. The files now live at the top of each session branch as `session.md`, `design-*.md`, and `plan-*.md`, alongside `CLAUDE.md`. They travel with the branch via `git push` and get removed by `/complete-work` before the final PR so main stays free of session artifacts. The `work-sessions/` folder itself is fully gitignored at the workspace root in v0.10.0 — no more exception pattern for tracked session files.
-
-The upgrade is automated end-to-end via `/workspace-update`. The migrator `migrate-session-layout.mjs` ships in the v0.10.0 payload; `/workspace-update` invokes it when the workspace's previous version predates v0.10.0.
-
-### What the migrator does
-
-For each active session's workspace worktree, the migrator:
-1. Copies the launcher-side `session.md` into the worktree as a top-level `session.md`, and does the same for any `design-*.md` and `plan-*.md` files.
-2. `git rm`'s every cross-session tracker ghost that the session branch inherited from main (v0.8.0 branches commonly carried other sessions' `work-sessions/*/session.md` paths in their tree).
-3. Commits `chore: migrate session content into worktree` on the session branch.
-
-For the launcher on main, the migrator collapses the `.gitignore` "Work sessions" block to a single `work-sessions/` line, runs `git rm --cached` on every launcher-tracked `work-sessions/*/session.md|design-*|plan-*`, bumps `workspace.json`'s `templateVersion` to `0.10.0`, and commits on main.
-
-The migrator is idempotent — running it again on an already-migrated session or workspace is a no-op.
-
-### Manual invocation
-
-If you want to run the migrator directly instead of through `/workspace-update`:
+A direct upgrade migrates from v0.15.0-beta.0 on. The one-shot migrations for older layouts, v0.10's in-worktree sessions and v0.15's rename of `shared-context/` to `workspace-context/`, left the package after v0.31.0-beta.0, the last release that carries them. On an older workspace `--upgrade` refuses before writing anything, and names the route, which takes two hops:
 
 ```bash
-# Migrate every active session at once:
-node .claude/scripts/migrate-session-layout.mjs --all
-
-# Migrate the launcher side (gitignore, rm --cached, version bump):
-node .claude/scripts/migrate-session-layout.mjs --main
+npx @ulysses-ai/create-workspace@0.31.0-beta.0 --upgrade
 ```
 
-Running both in order gets you to v0.10.0 layout. The order matters — session branches are migrated first (so their content moves to the top of each worktree and ghost paths are removed), then the launcher commit cleans up main.
+Run `/workspace-update`, merge its PR, then upgrade again with the current version.
 
-After the upgrade, each active session branch needs a one-time `git rebase main` to pick up the new tooling. The rebase should be conflict-free in principle because both sides deleted the same tracker paths.
-
-## Upgrading to v0.8.0 (one-time manual procedure)
-
-**A record, not a procedure for today.** The skills this section names — `/pause-work`, and `/start-work` starting or resuming a session — belonged to the template of its time, and v0.28 is the last release that ships them. A workspace still on the pre-v0.8.0 layout has to take these steps on its old template before it upgrades past v0.28.
-
-v0.8.0 restructures the on-disk layout so each work session lives in a single self-contained folder at `work-sessions/{name}/`. This replaces the scattered old layout where session state was spread across `repos/{name}___wt-*/`, `.claude-scratchpad/.work-session-*.json`, and `shared-context/{user}/inflight/`. It also eliminates the `repos/` symlink that caused the v0.5.1 destructive gitignore bug.
-
-The paths in this section are the ones a pre-v0.8.0 workspace had. `shared-context/` in particular is historical: it was renamed to `workspace-context/` in v0.15.0, and `/workspace-update` runs that migration on the way through.
-
-The user-facing skill API does not change — `/start-work`, `/complete-work`, `/pause-work` still work the same. The breaking part is the on-disk shape, which existing workspaces upgrade manually. There is no auto-migration. Clean state is required before upgrading.
-
-### Procedure
-
-1. **Drain in-flight work**
-   - For each active or paused session: `/complete-work` if shippable, otherwise `/pause-work` and merge or close out the PR manually
-   - Verify `ls repos/ | grep ___wt-` returns empty
-   - Verify `ls .claude-scratchpad/.work-session-*.json` returns empty
-   - Verify `ls shared-context/{user}/inflight/` returns empty
-   - Commit any pending workspace changes to main
-
-2. **Pull the new template**
-   - `git pull` in the workspace repo to pick up the new template version
-   - Run `/workspace-update` to apply the new template files
-
-3. **Manual cleanup of old layout**
-   - `rm -rf .claude-scratchpad/` — replaced by `workspace-scratchpad/`, which lazy-creates on first use
-   - `rmdir shared-context/{user}/inflight/` — content was already drained in step 1
-   - Commit the deletions
-
-4. **Smoke test** — as v0.8.0 behaved. A template from the task era behaves differently: `/start-work blank` starts a task, creating a worktree under `repos/{repo}/.claude/worktrees/` and no `work-sessions/` folder, and `/complete-work` finishes it from the chat at the workspace root.
-   - `/start-work blank` → name it `test-upgrade` → confirm it creates `work-sessions/test-upgrade/` with the expected internal layout
-   - `cd work-sessions/test-upgrade/workspace/`, make a trivial change, verify `git status` is clean
-   - Tear it down via `/complete-work` and verify the folder vanishes cleanly
-
-5. **Multi-machine workspaces**
-   - Pull on the second machine. The tracked `session.md`, `design-*.md`, and `plan-*.md` files come along automatically. Worktrees are local-only — they get recreated on first `/start-work` resume.
-
-### What can go wrong
-
-- **`/workspace-update` fails partway with merge conflicts in `.claude/`**: resolve manually and finish the update. Conflicts almost always come from template files you had customized.
-- **Stale worktree records in a project repo (orphans from prior misuses)**: `git -C repos/{repo} worktree prune`.
-- **Forgotten in-flight session discovered after the upgrade**: the old marker is gone but the worktree might still exist on disk. `git worktree list` from the project repo will show it. Either `git worktree remove` it manually or recreate the layout under the new convention by hand and resume from there.
-- **Old inflight content in git history**: `git show {old-commit}:shared-context/{user}/inflight/{file}` to pull the content out, then drop it into the appropriate `work-sessions/{name}/session.md` or shared-context location.
+A workspace from before v0.8.0 needs a manual procedure first. It is documented, with the v0.10 migration, in [this chapter as of v0.31.0-beta.0](https://github.com/ukt-solutions/create-ulysses-workspace/blob/v0.31.0-beta.0/docs/chapters/10-installation-and-upgrades.md#upgrading-to-v080-one-time-manual-procedure).
 
 ## Staying Current
 

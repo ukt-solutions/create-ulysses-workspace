@@ -80,8 +80,8 @@ export function respond(additionalContext) {
  *
  * `workSessionsDir` names a directory the template no longer writes: sessions
  * were the work lifecycle earlier versions had. The key stays read because
- * updates never remove keys, and it is what listLegacySessions and
- * migrate-sessions.mjs look under for the sessions a workspace has left.
+ * updates never remove keys, and it is what listLegacySessions, and the
+ * drain /migrate-sessions restores, look under for the sessions left.
  */
 export function getWorkspacePaths(root) {
   const config = readJSON(join(root, 'workspace.json'));
@@ -164,23 +164,6 @@ export function setupHint({ initialized, missingRepos = [], hasUser, hasClaudeLo
   return `Setup incomplete (${gaps.join('; ')}). ${action}.`;
 }
 
-/**
- * The launcher root for a process running at `root`.
- *
- * The session lifecycle — the one earlier template versions had, removed
- * now — wrote a small pointer file at {root}/.claude/.active-session.json
- * inside each of its workspace worktrees, naming the session and the
- * launcher it belonged to. Nothing writes that file any more, and no hook
- * reads it: this is its one remaining reader, kept for
- * migrate-session-layout.mjs (the pre-v0.10 migrator), which can be run from
- * inside one of those worktrees and needs the launcher rather than the
- * worktree. With no pointer, or one without a rootPath, the root is its own
- * launcher.
- */
-export function getMainRoot(root) {
-  const pointer = readJSON(join(root, '.claude', '.active-session.json'));
-  return pointer?.rootPath || root;
-}
 
 /**
  * The sessions a workspace still holds under the legacy session lifecycle:

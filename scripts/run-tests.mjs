@@ -38,10 +38,9 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // Where test files live, relative to the repository root.
 const TEST_ROOTS = ['lib', 'scripts', 'template'];
 
-// How long one test file may run before it is killed. The slowest file,
-// migrate-sessions, spawns git hundreds of times: about 90 s on macOS and
-// close to 300 s on a Windows runner, where process spawns are slow. Ten
-// minutes leaves room for that while still ending a hang.
+// How long one test file may run before it is killed. The slowest files
+// spawn git many times, and process spawns are slow on a Windows runner.
+// Ten minutes leaves room for that while still ending a hang.
 const DEFAULT_TIMEOUT_SECONDS = 600;
 const envTimeout = Number(process.env.RUN_TESTS_TIMEOUT_SECONDS);
 const FILE_TIMEOUT_MS = (Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : DEFAULT_TIMEOUT_SECONDS) * 1000;

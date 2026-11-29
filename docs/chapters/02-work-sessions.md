@@ -144,7 +144,9 @@ An **orphan shell** is removed only after a scripted second check finds nothing 
 
 A session still being worked is left for a later run. Nothing resumes it as a session, so it leaves through Finish or Archive when the operator is ready for either.
 
-The skill can also write `workspace.sessionModel: "task"` on a branch — merged through a PR when the workspace repo has a forge remote, or fast-forwarded locally when it has none — never as a direct edit on the launcher's tracked `workspace.json`. The template no longer carries the key. The write only keeps an older file from still saying `"session"`, and it routes nothing.
+The scripted drain, `migrate-sessions.mjs`, no longer ships in the package: only a workspace that still holds sessions needs it, and such a workspace has it in its own git history. `/migrate-sessions` restores it from the last commit that had it, as a detached checkout under `workspace-scratchpad/`, and runs it from there against the launcher. A workspace whose history never held it fetches the v0.31.0-beta.0 package instead, on the operator's yes. The inventory, backup, archive and removal behave as they did when the script shipped.
+
+An older `workspace.json` may still say `"sessionModel": "session"`. Nothing reads the key, so it can stay; changing it is an ordinary tracked edit, through a workspace task and PR.
 
 The rule that holds it together: a migration only ever touches the workspace it runs in. Never point it at another workspace, and never batch several workspaces through one run — each workspace drains its own sessions from its own root.
 
