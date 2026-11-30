@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SessionStart + PreToolUse hook — detect pending workspace update payload
-import { existsSync } from 'fs';
+import { existsSync, openSync, readSync, closeSync } from 'fs';
 import { join } from 'path';
 import { getWorkspaceRoot, isHookDisabled, readJSON, readStdin, respond } from './_utils.mjs';
 
@@ -25,10 +25,32 @@ const initialized = config?.workspace?.initialized === true || !!config?.workspa
 const action = manifest?.action || (initialized ? 'upgrade' : 'init');
 const version = manifest?.templateVersion || 'unknown';
 
-// Check if payload is stale (older than 5 minutes = likely survived a previous session)
-const stale = manifest?.timestamp
-  ? (Date.now() - new Date(manifest.timestamp).getTime()) > 5 * 60 * 1000
-  : false;
+// When this chat began: the timestamp of its transcript's first record. The
+// transcript can be large, so only its head is read; anything unreadable is
+// "unknown".
+function sessionStartedAt(transcriptPath) {
+  if (typeof transcriptPath !== 'string' || !transcriptPath) return NaN;
+  let fd;
+  try {
+    fd = openSync(transcriptPath, 'r');
+    const buf = Buffer.alloc(65536);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    const first = buf.subarray(0, n).toString('utf8').split('\n')[0];
+    return Date.parse(JSON.parse(first).timestamp);
+  } catch {
+    return NaN;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+// A payload is stale when it was staged before this chat began: it survived
+// a previous session (gh:247). Age alone says nothing — an update this chat
+// is applying is minutes old and in progress, not left over. When either
+// time is unknown, nothing is claimed.
+const staged = Date.parse(manifest?.timestamp ?? '');
+const started = sessionStartedAt(input.transcript_path);
+const stale = Number.isFinite(staged) && Number.isFinite(started) && staged < started;
 const urgency = stale
   ? `URGENT: This update payload has been pending since ${manifest.timestamp}. It was not completed in a previous session. `
   : '';
