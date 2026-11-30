@@ -59,17 +59,35 @@ function readConfig(root) {
   }
 }
 
-// The workspace repo has no workspace.json entry naming its default branch
-// — origin's HEAD is the authority, with "main" as the fallback a fresh
+// The branch origin's HEAD names in a clone — what `git clone` recorded as
+// the remote's default branch — or null when the clone has no origin/HEAD
+// (no origin, or one added after the clone and never set with
+// `git remote set-head origin --auto`).
+function originHeadBranch(dir, gitFn = spawnSync) {
+  const head = gitFn('git', ['-C', dir, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { encoding: 'utf8' });
+  const name = head && head.status === 0 ? String(head.stdout).trim().replace(/^origin\//, '') : '';
+  return name || null;
+}
+
+// The branch a repo's task branches start from, rebase onto and open their
+// PRs against.
+//
+// A project repo takes `repos.{repo}.branch` from workspace.json when it is
+// set: an explicit choice wins, and a local-mode repo has no origin to ask.
+// Without it, the clone's origin/HEAD decides, and "main" is the last
+// fallback (gh:255). A configured value that disagrees with origin/HEAD is
+// still honoured; the maintenance audit reports the disagreement.
+//
+// The workspace repo has no workspace.json entry naming its default branch,
+// so origin's HEAD is the authority, with "main" as the fallback a fresh
 // clone would get. A launcher with no origin never gets an origin/HEAD at
 // all, and no push will ever name its default branch either, so it keeps
 // the branch it sits on when that is main/master rather than being told it
-// is on the wrong branch. Project repos keep their configured branch.
+// is on the wrong branch.
 function defaultBranchFor(root, repo, gitFn = spawnSync) {
+  const rootDir = resolve(root);
   if (isWorkspaceRepo(repo)) {
-    const rootDir = resolve(root);
-    const head = gitFn('git', ['-C', rootDir, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { encoding: 'utf8' });
-    const name = head && head.status === 0 ? String(head.stdout).trim().replace(/^origin\//, '') : '';
+    const name = originHeadBranch(rootDir, gitFn);
     if (name) return name;
     if (run(gitFn, rootDir, ['remote', 'get-url', 'origin']).status !== 0) {
       const on = gitFn('git', ['-C', rootDir, 'branch', '--show-current'], { encoding: 'utf8' });
@@ -79,7 +97,9 @@ function defaultBranchFor(root, repo, gitFn = spawnSync) {
     return 'main';
   }
   const branch = readConfig(root)?.repos?.[repo]?.branch;
-  return typeof branch === 'string' && branch ? branch : 'main';
+  if (typeof branch === 'string' && branch) return branch;
+  const repoDir = join(rootDir, 'repos', repo);
+  return (existsSync(repoDir) && originHeadBranch(repoDir, gitFn)) || 'main';
 }
 
 // gitFn is injectable so callers (or tests) can observe or fake git; the

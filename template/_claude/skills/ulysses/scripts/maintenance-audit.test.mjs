@@ -510,6 +510,47 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
   cleanup(root);
 }
 
+// 5b. section 4 — repos.{repo}.branch against the clone's origin/HEAD (gh:255)
+{
+  const root = makeWorkspace();
+  const bare = mkdtempSync(join(tmpdir(), 'audit-origin-'));
+  const app = join(root, 'repos', 'app');
+  mkdirSync(app, { recursive: true });
+  git(bare, ['init', '-q', '--bare', '-b', 'trunk']);
+  git(app, ['init', '-q', '-b', 'trunk']);
+  git(app, ['config', 'user.email', 'fixture@example.com']);
+  git(app, ['config', 'user.name', 'Fixture']);
+  writeFileSync(join(app, 'README.md'), '# app\n');
+  git(app, ['add', '-A']);
+  git(app, ['commit', '-q', '-m', 'init']);
+  git(app, ['remote', 'add', 'origin', bare]);
+  git(app, ['push', '-q', 'origin', 'trunk']);
+  git(app, ['remote', 'set-head', 'origin', 'trunk']);
+  const setRepos = (repos) => writeFileSync(join(root, 'workspace.json'), JSON.stringify({
+    workspace: { name: 'fixture', templateVersion: '0.1.0', alwaysLoadedBudgetBytes: 65536 },
+    repos,
+  }, null, 2) + '\n');
+  const drift = async () => bySection(await audit(root), 'git')
+    .filter((f) => f.message.startsWith('repos.app.branch'));
+
+  setRepos({ app: { branch: 'main' } });
+  const stale = await drift();
+  assertEq(stale.length, 1, 'a configured branch that differs from origin HEAD is reported');
+  assertTrue(stale[0].severity === 'info' && stale[0].file === 'workspace.json'
+    && stale[0].message.includes("'main'") && stale[0].message.includes("'trunk'"),
+    'the finding is info (an integration branch can be deliberate), names both branches and points at workspace.json');
+
+  setRepos({ app: { branch: 'trunk' } });
+  assertEq((await drift()).length, 0, 'a configured branch equal to origin HEAD is quiet');
+  setRepos({ app: {} });
+  assertEq((await drift()).length, 0, 'an unset branch follows origin HEAD and is quiet');
+  setRepos({ app: { branch: 'main' } });
+  git(app, ['remote', 'set-head', 'origin', '-d']);
+  assertEq((await drift()).length, 0, 'no origin HEAD means nothing to compare against');
+  cleanup(root);
+  cleanup(bare);
+}
+
 // 6. section 5 — auto-file drift
 {
   const root = makeWorkspace({}, (r) => {

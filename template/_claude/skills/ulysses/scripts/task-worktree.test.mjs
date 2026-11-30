@@ -492,6 +492,35 @@ console.log('# workspace repo: default branch from origin HEAD, main fallback');
   } finally { clean(root); clean(bare); }
 }
 
+console.log('# project repo: configured branch, then origin HEAD, then main (gh:255)');
+{
+  const { root, app } = makeRoot();
+  const bare = makeOrigin(app);
+  try {
+    git(app, 'checkout -q -b trunk');
+    writeFileSync(join(app, 'trunk.txt'), 'from trunk\n');
+    git(app, 'add -A');
+    git(app, 'commit -q -m trunk-advance');
+    git(app, 'push -q origin trunk');
+    git(app, 'checkout -q main');
+    git(app, 'remote set-head origin trunk');
+    const config = (repos) => writeFileSync(join(root, 'workspace.json'),
+      JSON.stringify({ workspace: { name: 'fixture' }, repos }, null, 2));
+
+    assertEq(defaultBranchFor(root, 'app'), 'main', 'a configured branch wins over origin HEAD');
+
+    config({ app: { remote: 'none' } });
+    assertEq(defaultBranchFor(root, 'app'), 'trunk', 'without a configured branch, the clone\'s origin HEAD decides');
+    const res = createTaskWorktree(root, { repo: 'app', branch: 'feature/on-trunk' });
+    assertEq(git(res.path, 'log -1 --format=%s').trim(), 'trunk-advance', 'the task branch starts from origin/trunk');
+
+    git(app, 'remote set-head origin -d');
+    assertEq(defaultBranchFor(root, 'app'), 'main', 'no configured branch and no origin HEAD falls back to main');
+    config({ ghost: {} });
+    assertEq(defaultBranchFor(root, 'ghost'), 'main', 'an uncloned repo falls back to main');
+  } finally { clean(root); clean(bare); }
+}
+
 console.log('# workspace repo: an origin-less launcher keeps its own main/master');
 {
   const root = mkdtempSync(join(tmpdir(), 'task-worktree-'));

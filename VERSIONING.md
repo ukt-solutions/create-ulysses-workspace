@@ -99,7 +99,7 @@ The fields under `workspace`, and what they mean. An absent field behaves as its
 | `scratchpadDir`, `workspaceContextDir` | Where the scratchpad and workspace context live: `workspace-scratchpad` and `workspace-context` by default. |
 | `workSessionsDir` | No longer shipped. It named the sessions directory of the session lifecycle, `work-sessions` by default, and is still read by the one thing that counts leftover sessions, so an older workspace's own value keeps pointing there. |
 
-`repos` has one entry per project repository, keyed by its directory under `repos/`. An entry carries `remote` and `branch`, the default branch that worktrees start from and PRs target (`main` when absent). It may also carry `primary: true`, which makes it the repo that `/start-work` and `/release` default to, and `merge`, `mergeApproval` and `release`, which mean what they mean under `workspace` but for that repository alone.
+`repos` has one entry per project repository, keyed by its directory under `repos/`. An entry carries `remote` and `branch`, the default branch that worktrees start from and PRs target. When `branch` is absent, the clone's origin HEAD decides, and `main` when the clone has none. It may also carry `primary: true`, which makes it the repo that `/start-work` and `/release` default to, and `merge`, `mergeApproval` and `release`, which mean what they mean under `workspace` but for that repository alone.
 
 `workspace.user`, the name of the person using this machine, is not in this file. It lives in `.claude/settings.local.json`, which is gitignored.
 

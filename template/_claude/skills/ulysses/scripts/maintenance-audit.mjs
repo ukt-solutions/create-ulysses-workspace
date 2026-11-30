@@ -768,6 +768,28 @@ export async function runAudit({
       add('git', 'info', '.', `${untracked.length} untracked path(s) — gitignored content is not counted`);
     }
 
+    // A project repo's task branches start from repos.{repo}.branch when it
+    // is set, and a stale value fails silently: every task branch starts from
+    // the wrong base. When the clone's origin/HEAD names another branch, say
+    // so (gh:255). It is info, not a warning, because an integration branch
+    // such as develop is a documented, deliberate choice. An unset value
+    // already follows origin/HEAD, and a clone with no origin/HEAD has nothing
+    // to compare against.
+    for (const [name, entry] of Object.entries(reposManifest)) {
+      const configured = entry && typeof entry.branch === 'string' ? entry.branch : '';
+      const repoDir = join(reposRoot, 'repos', name);
+      if (!configured || !existsSync(repoDir)) continue;
+      // The same lookup task-worktree.mjs's defaultBranchFor makes, inlined so
+      // the audit's imports stay the small set a staged payload carries.
+      const head = spawnSync('git', ['-C', repoDir, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { encoding: 'utf8' });
+      const originDefault = head.status === 0 ? String(head.stdout).trim().replace(/^origin\//, '') : '';
+      if (originDefault && originDefault !== configured) {
+        add('git', 'info', 'workspace.json',
+          `repos.${name}.branch is '${configured}' but origin's default branch is '${originDefault}' — `
+          + `task branches in ${name} start from '${configured}'; unless that is deliberate, set it to '${originDefault}' or remove it to follow origin`);
+      }
+    }
+
     // Claude Code agent worktrees (gh:205): a subagent with worktree
     // isolation gets {repo}/.claude/worktrees/agent-{id}/ on a
     // worktree-agent-{id} branch, in the workspace repo and each project
