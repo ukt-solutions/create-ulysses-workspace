@@ -197,10 +197,103 @@ try {
     const w = runHook(hook, { tool_name: 'Bash', tool_input: { command: `node "${inWindowsSpelling(script)}" --root .` } }, fx);
     check(String(w.stdout).includes(WARN), false, `a helper script at ${relative(fx, script)} spelled with backslashes does not warn`, 'judged on the .claude token');
   }
+  // Running a file is not writing it (gh:245): a node command that runs
+  // any file under .claude/ is not judged — what a script writes cannot be
+  // read off its words — while one that redirects into .claude/ still warns.
   for (const other of [join(fx, '.claude', 'skills', 'some-skill', 'run.mjs')].flatMap((p) => [p, inWindowsSpelling(p)])) {
-    const notAScript = runHook(hook, { tool_name: 'Bash', tool_input: { command: `node "${other}"` } }, fx);
-    check(String(notAScript.stdout).includes(WARN), true, 'a node command reaching any other file under .claude/ still warns', 'not a scripts directory');
+    const runs = runHook(hook, { tool_name: 'Bash', tool_input: { command: `node "${other}"` } }, fx);
+    check(String(runs.stdout).includes(WARN), false, 'running a file under .claude/ is not a write', 'judged by writes, not mentions');
+    const redirects = runHook(hook, { tool_name: 'Bash', tool_input: { command: `node "${other}" > .claude/out.json` } }, fx);
+    check(String(redirects.stdout).includes(WARN), true, 'redirecting into .claude/ warns', 'the redirect target is a write');
   }
+
+  // === Spawn-level: judged by writes, not by mentions (gh:245) ===
+  // The commands that warned in the 0.32 dogfood, as Claude Code hands them
+  // to hooks: a leading \`cd <cwd> &&\` is stripped, so they start with
+  // assignments. Neither writes the launcher.
+  const sanctioned = [
+    'R=repos/app; S=.claude/skills/ulysses/scripts; git -C $R pull --ff-only -q; node -e "import(\'x\')"; git -C $R log --oneline -1',
+    `S=.claude/skills/ulysses/scripts; node $S/task-worktree.mjs --root . --create --repo app --branch 'release/x' && cd "${wt}" && npm version 1.0.0 --no-git-tag-version && git commit -qam 'chore: release'`,
+    "SP=/tmp/sp && cat > $SP/issue.md <<'EOF'\nThe launcher's repos/app and .claude/rules/x.md are named here, in data.\nEOF\ngh issue create --body-file $SP/issue.md",
+    'gh pr checks 170 --repo acme/app | sort | uniq -c',
+    'git checkout -- .claude/skills/ulysses/skills/workspace-update && git clean -f -- .claude/skills/ulysses/skills/workspace-update && git pull --ff-only -q',
+    'ls repos/ .claude/ && cat workspace-context/index.md | head -3',
+  ];
+  for (const command of sanctioned) {
+    const r = runHook(hook, { tool_name: 'Bash', tool_input: { command } }, fx);
+    check(String(r.stdout).includes(WARN), false, `no warning for a command that writes nothing at the launcher: ${command.slice(0, 60)}`, 'judged by writes');
+  }
+  // Writes the old prefix check let through, and writes behind a variable,
+  // a cd or a Windows spelling, all warn.
+  const writes = [
+    'git status && rm -rf repos/app/src',
+    'echo hi > .claude/settings.json',
+    'R=repos/app; rm -rf $R/src',
+    'cd repos/app && touch new.txt',
+    'git -C repos/app commit -m x',
+    'git -C repos/app checkout -b feature/x',
+    'rm -rf .claude\\rules\\x.md',
+    "sed -i '' 's/a/b/' workspace-context/shared/x.md",
+  ];
+  for (const command of writes) {
+    const r = runHook(hook, { tool_name: 'Bash', tool_input: { command } }, fx);
+    check(String(r.stdout).includes(WARN), true, `a launcher write warns: ${command}`, 'judged by writes');
+  }
+  // Review of #171: what the reading must not trip on, and must not miss.
+  mkdirSync(join(fx, '.claude', 'kept'), { recursive: true });
+  writeFileSync(join(fx, '.claude', 'kept', 'x.md'), 'x\n');
+  const quiet = [
+    'WT=$(node s.mjs); git -C "$WT" commit -m x',
+    'tmp=$(mktemp -d); cd $tmp; git init; git add .; git commit -m x; rm -rf .claude',
+    'git -C repos/app stash list && git -C repos/app stash push -u -m start-work-x && git -C repos/app stash drop stash@{0}',
+    'git -C repos/app apply --check fix.patch',
+    'git checkout .claude/kept/x.md',
+    'cd ~ && rm -rf .claude/settings.json',
+    "tee /tmp/x <<< hi",
+  ];
+  for (const command of quiet) {
+    const r = runHook(hook, { tool_name: 'Bash', tool_input: { command } }, fx);
+    check(String(r.stdout).includes(WARN), false, `no warning: ${command.slice(0, 70)}`, 'unresolved, discarded or outside the launcher');
+  }
+  const caught = [
+    'if [ -d repos/app/x ]; then rm -rf repos/app/x; fi',
+    '{ rm .claude/y; }',
+    '( cd .claude && rm y )',
+    'git -C repos/app \\\n  commit -m x',
+    'tee /tmp/x <<< hi\nrm .claude/y',
+    'git commit -m "fix <<EOF handling" -q || true\nrm .claude/x',
+    'find .claude/rules -name "*.md" -delete',
+    'chmod -x .claude/hooks.sh',
+    'cp -t .claude/rules notes.md',
+  ];
+  for (const command of caught) {
+    const r = runHook(hook, { tool_name: 'Bash', tool_input: { command } }, fx);
+    check(String(r.stdout).includes(WARN), true, `a launcher write warns: ${command.replace(/\n/g, '⏎').slice(0, 70)}`, 'judged by writes');
+  }
+
+  // Git writes at the launcher warn only on its default branch with an
+  // origin: /workspace-init commits on chore/workspace-init, and a workspace
+  // with no origin commits its updates in place.
+  {
+    const gfx = makeFixture();
+    const g = (...a) => spawnSync('git', ['-C', gfx, ...a], { encoding: 'utf8' });
+    g('init', '-q', '-b', 'main');
+    const commitHere = () => runHook(hookAt(gfx), { tool_name: 'Bash', tool_input: { command: 'git commit -am "x"' } }, gfx);
+    const inSubdir = () => runHook(hookAt(gfx), { tool_name: 'Bash', tool_input: { command: 'cd workspace-context && git commit -am "x"' } }, gfx);
+    check(String(commitHere().stdout).includes(WARN), false, 'with no origin a launcher commit is the sanctioned in-place update', 'no origin');
+    g('remote', 'add', 'origin', 'https://example.invalid/ws.git');
+    g('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    check(String(commitHere().stdout).includes(WARN), true, 'on main with an origin a launcher commit warns', 'committing on main');
+    check(String(inSubdir().stdout).includes(WARN), true, 'and so does one run from a launcher subfolder', 'the launcher repo, not only its root');
+    g('checkout', '-q', '-b', 'chore/workspace-init');
+    check(String(commitHere().stdout).includes(WARN), false, 'on another branch, as /workspace-init commits, it does not', 'not on the default branch');
+    rmSync(gfx, { recursive: true, force: true });
+  }
+
+  // A cd into a task worktree makes what follows a worktree write, and the
+  // hook starts from the cwd Claude Code passes in.
+  const inWt = runHook(hook, { tool_name: 'Bash', cwd: wt, tool_input: { command: 'touch new.txt && git commit -qam x' } }, fx);
+  check(String(inWt.stdout).includes(WARN), false, 'a command run from a task worktree cwd does not warn', 'cwd from the hook input');
 
   // === Spawn-level: switched off from workspace.json ===
   // workspace.disabledHooks counts for the registration the Ulysses plugin
@@ -287,7 +380,7 @@ try {
   check(/inside work-sessions\/\./.test(contextOf(inSession)), true, 'and the sessions directory the checkout sits in', 'the default name');
 
   const inTask = runHook(taskHook, edit(join(taskWt, 'repos', 'app', 'src', 'a.ts')), taskWt);
-  check(stillWarns(inTask) && pointerLines(inTask).length === 0, true, 'from a task worktree the warning has no such line', 'a task worktree is not inside the sessions directory');
+  check(!stillWarns(inTask) && pointerLines(inTask).length === 0, true, 'a chat rooted in a task worktree gets no warning and no pointer line', 'its writes are the task\'s (gh:245)');
 
   const atLauncher = runHook(launcherHook, edit(join(fx2, 'repos', 'app', 'src', 'a.ts')), fx2);
   check(stillWarns(atLauncher) && pointerLines(atLauncher).length === 0, true, 'nor from the launcher', 'the launcher is where /migrate-sessions runs from');

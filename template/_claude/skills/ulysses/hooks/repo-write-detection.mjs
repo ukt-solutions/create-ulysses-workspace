@@ -20,6 +20,8 @@ import {
   readJSON,
   getWorkspacePaths,
 } from './_utils.mjs';
+import { bashWrites } from './_bash-writes.mjs';
+import { launcherOnDefaultBranch } from './_launcher-branch.mjs';
 
 // .native resolves Windows 8.3 short names; the plain fallback covers
 // filesystems where the native binding is unavailable.
@@ -94,6 +96,57 @@ export function isTaskWorktreeWrite(root, filePath) {
   return parts.length >= 4 && parts[1] === '.claude' && parts[2] === 'worktrees';
 }
 
+// The folders of the launcher that work does not belong in: the source
+// clones, team knowledge, the template's own files, and leftover sessions.
+const GUARDED = ['repos', 'workspace-context', '.claude', 'work-sessions'];
+
+/**
+ * True when writing `filePath` would change the launcher where work does not
+ * belong: inside one of the GUARDED folders of `root`, and not in a task
+ * worktree, the scratchpad, a staged update payload or a local-only file.
+ * A path outside the workspace is not the launcher's to guard.
+ */
+export function isLauncherWrite(root, filePath, scratchpadDir = join(root, 'workspace-scratchpad')) {
+  if (!root || !filePath) return false;
+  const rootReal = realPath(resolve(root));
+  const fileReal = realPathDeepest(resolve(filePath));
+  const rel = relative(rootReal, fileReal);
+  if (!isDescent(rel)) return false;
+  if (basename(fileReal).startsWith('local-only-')) return false;
+  if (isTaskWorktreeWrite(root, filePath)) return false;
+  const scratch = relative(rootReal, realPathDeepest(resolve(scratchpadDir)));
+  if (rel === scratch || rel.startsWith(scratch + sep)) return false;
+  const top = rel.split(sep)[0];
+  if (top === '.workspace-update') return false;
+  return GUARDED.includes(top);
+}
+
+// True when `root` is itself a task worktree: a chat launched inside one on
+// purpose, for isolated repo-only work. Its writes are the task's.
+function rootIsTaskWorktree(root) {
+  return realPath(resolve(root)).split(sep).some((part, i, all) => part === 'worktrees' && all[i - 1] === '.claude' && i < all.length - 1);
+}
+
+/**
+ * True when a git command changing `repoDir` changes a checkout that stays
+ * on its default branch: a source clone under repos/, or the launcher —
+ * any folder of the workspace repo that is not a task worktree, the
+ * scratchpad or a staged update — when the launcher is on its default branch
+ * with an origin. Anything outside the workspace is fine.
+ */
+export function isLauncherRepo(root, repoDir, scratchpadDir = join(root, 'workspace-scratchpad')) {
+  const rootReal = realPath(resolve(root));
+  const repoReal = realPathDeepest(resolve(repoDir));
+  const rel = relative(rootReal, repoReal);
+  if (repoReal !== rootReal && !isDescent(rel)) return false;
+  if (isTaskWorktreeWrite(root, join(repoDir, '.probe'))) return false;
+  const top = rel.split(sep)[0];
+  const scratch = relative(rootReal, realPathDeepest(resolve(scratchpadDir)));
+  if (rel !== '' && (rel === scratch || rel.startsWith(scratch + sep) || top === '.workspace-update')) return false;
+  if (top === 'repos') return rel.split(sep).length >= 2;
+  return launcherOnDefaultBranch(root);
+}
+
 /**
  * The launcher of a leftover session worktree, or null when {root} is not
  * one. A worktree that the session lifecycle of earlier template versions
@@ -136,75 +189,24 @@ async function main() {
   }
 
   const toolInput = input.tool_input || {};
-  const paths = [toolInput.file_path, toolInput.command, toolInput.path]
-    .filter(Boolean)
-    .join(' ')
-    .replace(/\\/g, '/');
-
-  // We're at the main workspace root — restrict writes
-
   const { scratchpadDir } = getWorkspacePaths(root);
-  const scratchpadName = scratchpadDir.slice(root.length + 1); // "workspace-scratchpad"
 
-  // Allow writes to the workspace scratchpad
-  if (paths.includes(scratchpadName)) {
-    respond();
-    process.exit(0);
+  // Edit and Write are judged by the file they write. A Bash command by what
+  // it writes and which repositories its git commands change (gh:245) —
+  // never by the paths it merely mentions, which warned on reads, heredoc
+  // text and script paths once these warnings reached the model.
+  let warn;
+  if (rootIsTaskWorktree(root)) {
+    warn = false;
+  } else if (toolName === 'Bash') {
+    const { paths, repos } = bashWrites(toolInput.command || '', input.cwd || root);
+    warn = paths.some((p) => isLauncherWrite(root, p, scratchpadDir)) || repos.some((r) => isLauncherRepo(root, r, scratchpadDir));
+  } else {
+    warn = [toolInput.file_path, toolInput.path].filter(Boolean)
+      .some((p) => isLauncherWrite(root, resolve(input.cwd || root, p), scratchpadDir));
   }
 
-  // Allow writes to local-only-* files
-  const filePathArg = toolInput.file_path || '';
-  if (basename(filePathArg).startsWith('local-only-')) {
-    respond();
-    process.exit(0);
-  }
-
-  // Task-model writes: repos/{repo}/.claude/worktrees/{slug}/ is the task
-  // model's work area at the root (gh:132). Those tokens are stripped from
-  // what the warning checks judge — an Edit/Write inside a worktree leaves
-  // nothing to judge and is exempt, while a Bash command that ALSO touches
-  // the source clone or template files is judged on, and warned about,
-  // everything else it names.
-  const taskTokens = toolName === 'Bash'
-    ? String(toolInput.command || '').split(/\s+/).map((t) => t.replace(/^["']+|["']+$/g, ''))
-    : [toolInput.file_path, toolInput.path].filter(Boolean);
-  const judged = taskTokens
-    .filter((t) => !isTaskWorktreeWrite(root, t))
-    .join(' ')
-    .replace(/\\/g, '/');
-
-  // For Bash commands, check if the command targets allowed paths
-  if (toolName === 'Bash') {
-    const cmd = toolInput.command || '';
-    if (/^\s*(git|ls|cat|head|tail|grep|rg|find|echo|pwd|cd|which|node\s+-c)\b/.test(cmd)) {
-      respond();
-      process.exit(0);
-    }
-    if (cmd.includes(scratchpadName) || cmd.includes('local-only-')) {
-      respond();
-      process.exit(0);
-    }
-    // Allow helper script invocations from the workspace root: the Ulysses
-    // plugin's scripts — under .claude/skills/ulysses/scripts/, or the copy
-    // an update stages inside .workspace-update/ — and the scripts directory
-    // of a workspace that keeps its own. The path is read with either
-    // separator, as it is for the warning below: a command on Windows names
-    // it with backslashes.
-    if (/node\s+.*\.claude\/(?:skills\/ulysses\/)?scripts\//.test(cmd.replace(/\\/g, '/'))) {
-      respond();
-      process.exit(0);
-    }
-  }
-
-  // Check if this write targets repos/, workspace-context/, or template files.
-  // work-sessions/ counts as a repo write too: nothing writes there any more,
-  // and a workspace may still hold folders left over from the session
-  // lifecycle earlier template versions had.
-  const isRepoWrite = /(?:^|[\s/])repos\//.test(judged) || judged.includes('work-sessions/');
-  const isContextWrite = judged.includes('workspace-context/') && !basename(filePathArg).startsWith('local-only-');
-  const isTemplateWrite = judged.includes('.claude/') && !judged.includes(scratchpadName);
-
-  if (isRepoWrite || isContextWrite || isTemplateWrite) {
+  if (warn) {
     let warning = "You're on main. All work should happen in a task worktree — repos/{repo}/.claude/worktrees/{slug}/, or .claude/worktrees/{slug}/ for the workspace repo itself. Run /start-work to start a task.";
     // A chat opened inside a worktree the old session lifecycle left behind
     // has no task for /start-work to resume or /complete-work to finish from
