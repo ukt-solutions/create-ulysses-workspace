@@ -514,10 +514,18 @@ console.log('# project repo: configured branch, then origin HEAD, then main (gh:
     const res = createTaskWorktree(root, { repo: 'app', branch: 'feature/on-trunk' });
     assertEq(git(res.path, 'log -1 --format=%s').trim(), 'trunk-advance', 'the task branch starts from origin/trunk');
 
+    // A stale origin HEAD: the branch it names was pruned from origin (an
+    // upstream rename that fetch never reflects in origin/HEAD).
+    git(app, 'push -q origin :trunk');
+    git(app, 'fetch -q --prune origin');
+    assertEq(defaultBranchFor(root, 'app'), 'main', 'an origin HEAD naming a pruned branch is ignored');
+
     git(app, 'remote set-head origin -d');
     assertEq(defaultBranchFor(root, 'app'), 'main', 'no configured branch and no origin HEAD falls back to main');
     config({ ghost: {} });
     assertEq(defaultBranchFor(root, 'ghost'), 'main', 'an uncloned repo falls back to main');
+    mkdirSync(join(root, 'repos', 'ghost'), { recursive: true });
+    assertEq(defaultBranchFor(root, 'ghost'), 'main', 'a plain directory is not asked for an origin HEAD');
   } finally { clean(root); clean(bare); }
 }
 

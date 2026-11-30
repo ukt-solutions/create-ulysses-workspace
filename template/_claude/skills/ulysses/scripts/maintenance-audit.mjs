@@ -778,11 +778,15 @@ export async function runAudit({
     for (const [name, entry] of Object.entries(reposManifest)) {
       const configured = entry && typeof entry.branch === 'string' ? entry.branch : '';
       const repoDir = join(reposRoot, 'repos', name);
-      if (!configured || !existsSync(repoDir)) continue;
+      if (!configured || !existsSync(join(repoDir, '.git'))) continue;
       // The same lookup task-worktree.mjs's defaultBranchFor makes, inlined so
-      // the audit's imports stay the small set a staged payload carries.
+      // the audit's imports stay the small set a staged payload carries: an
+      // origin/HEAD whose branch no longer exists on origin is stale, not a
+      // default to compare against.
       const head = spawnSync('git', ['-C', repoDir, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { encoding: 'utf8' });
-      const originDefault = head.status === 0 ? String(head.stdout).trim().replace(/^origin\//, '') : '';
+      const named = head.status === 0 ? String(head.stdout).trim().replace(/^origin\//, '') : '';
+      const live = named && spawnSync('git', ['-C', repoDir, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${named}`], { encoding: 'utf8' }).status === 0;
+      const originDefault = live ? named : '';
       if (originDefault && originDefault !== configured) {
         add('git', 'info', 'workspace.json',
           `repos.${name}.branch is '${configured}' but origin's default branch is '${originDefault}' — `

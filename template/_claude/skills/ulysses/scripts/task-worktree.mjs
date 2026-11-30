@@ -75,8 +75,14 @@ function originHeadBranch(dir, gitFn = spawnSync) {
 // A project repo takes `repos.{repo}.branch` from workspace.json when it is
 // set: an explicit choice wins, and a local-mode repo has no origin to ask.
 // Without it, the clone's origin/HEAD decides, and "main" is the last
-// fallback (gh:255). A configured value that disagrees with origin/HEAD is
-// still honoured; the maintenance audit reports the disagreement.
+// fallback (gh:255). origin/HEAD counts only when it is trustworthy: the
+// directory must be a clone of its own (git -C on a plain directory climbs
+// to the workspace repo and would answer for it), and the branch it names
+// must still exist as origin/<name> — `git fetch` never updates
+// origin/HEAD, so after an upstream renames its default branch the clone's
+// origin/HEAD keeps naming the pruned one. A configured value that
+// disagrees with origin/HEAD is still honoured; the maintenance audit
+// reports the disagreement.
 //
 // The workspace repo has no workspace.json entry naming its default branch,
 // so origin's HEAD is the authority, with "main" as the fallback a fresh
@@ -99,7 +105,9 @@ function defaultBranchFor(root, repo, gitFn = spawnSync) {
   const branch = readConfig(root)?.repos?.[repo]?.branch;
   if (typeof branch === 'string' && branch) return branch;
   const repoDir = join(rootDir, 'repos', repo);
-  return (existsSync(repoDir) && originHeadBranch(repoDir, gitFn)) || 'main';
+  if (!existsSync(join(repoDir, '.git'))) return 'main';
+  const name = originHeadBranch(repoDir, gitFn);
+  return name && refExists(gitFn, repoDir, `refs/remotes/origin/${name}`) ? name : 'main';
 }
 
 // gitFn is injectable so callers (or tests) can observe or fake git; the
