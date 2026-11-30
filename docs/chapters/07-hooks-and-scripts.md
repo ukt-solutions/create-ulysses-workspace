@@ -127,11 +127,13 @@ This is one of the most important hooks in the workspace. Without it, subagents 
 
 The full conversation is still available when this hook fires — it is the last chance to capture before compaction removes older messages.
 
+**Known gap:** the reminder doesn't reach Claude today. PreCompact has no context channel in Claude Code's hooks documentation, so the hook's output goes unread. Giving it one the docs support is ukt-solutions/ulysses-workspace#241.
+
 ### post-compact
 
 **Fires:** After context compaction completes.
 
-**Does:** Injects a short reminder that earlier context was compacted and that discussion details from before that point may be incomplete. It suggests `/braindump` or `/handoff` for any decision or progress not yet captured, to be run now, while they are still remembered.
+**Does:** Is meant to inject a short reminder that earlier context was compacted and that discussion details from before that point may be incomplete, suggesting `/braindump` or `/handoff` for any decision or progress not yet captured. **Known gap:** like pre-compact, it reaches no one today, since PostCompact has no context channel in the hooks documentation (ukt-solutions/ulysses-workspace#241).
 
 ### repo-write-detection
 
@@ -236,7 +238,7 @@ The layers interact in a clear pattern:
 
 **Hooks detect conditions.** session-start names this chat's record and the workspace root, and counts the sessions left over from the old lifecycle. repo-write-detection detects writes that belong in a worktree.
 
-**Skills make decisions.** When Claude receives a hook's context injection, it uses skill knowledge to decide what to do. "This workspace still has work sessions under the old session model" leads to suggesting `/migrate-sessions`. "Context is about to be compacted" leads to suggesting capture.
+**Skills make decisions.** When Claude receives a hook's context injection, it uses skill knowledge to decide what to do. "This workspace still has work sessions under the old session model" leads to suggesting `/migrate-sessions`. "You are about to write to the launcher" leads to doing the work in a task worktree instead.
 
 **Scripts execute mechanics.** `/start-work` calls task-worktree.mjs for each worktree and records the task with chat-record.mjs. `/complete-work` hands the push, PR and merge sequence to task-pr.mjs, as `/migrate-sessions` does when it finishes a leftover session. The skill handles the judgment; the script handles the git operations.
 
