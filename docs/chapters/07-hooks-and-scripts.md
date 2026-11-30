@@ -85,7 +85,7 @@ The hooks below follow that table, so each entry can be checked against `hooks.j
 
 **Fires:** When a Claude Code conversation begins, and then on every tool call (`SessionStart` and `PreToolUse`).
 
-**Does:** Checks whether a `.workspace-update/` directory exists. That directory means the CLI has staged a template payload — a first-time init or an upgrade — that has not been applied yet. If there is none, the hook exits without saying anything. If there is, it reads the payload's manifest and injects a message marked `MANDATORY`: read the staged skill's `SKILL.md` (`workspace-init` for an init payload, `workspace-update` for an upgrade) and follow it before doing anything else. An upgrade message names both versions, and a payload staged more than five minutes ago is called out as one that survived a previous session. [Chapter 10](10-installation-and-upgrades.md) covers the upgrade flow.
+**Does:** Checks whether a `.workspace-update/` directory exists. That directory means the CLI has staged a template payload — a first-time init or an upgrade — that has not been applied yet. If there is none, the hook exits without saying anything. If there is, it reads the payload's manifest and injects a message marked `MANDATORY`: read the staged skill's `SKILL.md` (`workspace-init` for an init payload, `workspace-update` for an upgrade) and follow it before doing anything else. An upgrade message names both versions. A payload staged before the current chat began is called out as one that survived a previous session; the chat's start is the first record of its transcript. One that this chat staged and is applying is not, however long the update takes. [Chapter 10](10-installation-and-upgrades.md) covers the upgrade flow.
 
 ### session-start
 

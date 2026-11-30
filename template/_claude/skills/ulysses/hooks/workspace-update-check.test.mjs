@@ -13,7 +13,7 @@
 // about the init branch: that the hook names the plugin path, that the file
 // exists in the staged payload, and that the file's commands resolve.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -61,9 +61,9 @@ async function quietly(fn) {
 }
 
 // The hook for a chat at `root`: its exit status and its additionalContext.
-function runHook(root, event = 'SessionStart') {
+function runHook(root, event = 'SessionStart', extra = {}) {
   const r = spawnSync(process.execPath, [join(HERE, 'workspace-update-check.mjs')], {
-    input: JSON.stringify({ session_id: 's1', hook_event_name: event }),
+    input: JSON.stringify({ session_id: 's1', hook_event_name: event, ...extra }),
     encoding: 'utf-8',
     env: { ...process.env, CLAUDE_PROJECT_DIR: root },
   });
@@ -170,6 +170,31 @@ const scriptPaths = (text) => [...text.matchAll(/node (\.claude\/skills\/ulysses
   const root = emptyRoot('quiet');
   const run = runHook(root);
   check('no payload: exit 0 and an empty response', run.status === 0 && run.stdout.trim() === '{}', JSON.stringify(run.stdout));
+  rmSync(root, { recursive: true, force: true });
+}
+
+// ---- staleness: staged before this chat began, not merely old (gh:247) ----
+{
+  const root = mkdtempSync(join(tmpdir(), 'wuc-stale-'));
+  writeFileSync(join(root, 'workspace.json'), JSON.stringify({ workspace: { name: 'x', initialized: true, templateVersion: '0.1.0' } }));
+  mkdirSync(join(root, '.workspace-update'), { recursive: true });
+  const staged = new Date(Date.now() - 60 * 60000).toISOString(); // an hour ago: "stale" under the old 5-minute rule
+  writeFileSync(join(root, '.workspace-update', '.manifest.json'), JSON.stringify({ action: 'upgrade', fromVersion: '0.1.0', templateVersion: '0.2.0', timestamp: staged }));
+  const transcript = (startedMsAgo) => {
+    const p = join(root, `t-${startedMsAgo}.jsonl`);
+    writeFileSync(p, JSON.stringify({ type: 'queue-operation', timestamp: new Date(Date.now() - startedMsAgo).toISOString() }) + '\n{"type":"user"}\n');
+    return p;
+  };
+  const inProgress = runHook(root, 'PreToolUse', { transcript_path: transcript(3 * 60 * 60000) });
+  check('a payload this chat staged an hour ago is pending, not "a previous session"',
+    inProgress.context.startsWith('MANDATORY:') && !inProgress.context.includes('previous session') && !inProgress.context.includes('URGENT'),
+    inProgress.context.slice(0, 160));
+  const leftOver = runHook(root, 'SessionStart', { transcript_path: transcript(5 * 60000) });
+  check('a payload staged before this chat began is called out as left over',
+    leftOver.context.includes('URGENT') && leftOver.context.includes('previous session'), leftOver.context.slice(0, 160));
+  const unknown = runHook(root, 'PreToolUse', { transcript_path: join(root, 'missing.jsonl') });
+  check('with no readable transcript nothing is claimed about a previous session',
+    unknown.context.startsWith('MANDATORY:') && !unknown.context.includes('previous session'), unknown.context.slice(0, 160));
   rmSync(root, { recursive: true, force: true });
 }
 
