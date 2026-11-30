@@ -197,7 +197,7 @@ Any other suffix fails the publish before anything is published. `-alpha.1` is r
 
 `latest` is what a bare `npx @ulysses-ai/create-workspace` installs. Until 1.0.0, `latest` is not maintained and may point to an older beta, so install with `@beta`. An installed workspace reads its channel from its own version (`1.0.0-rc.2` is on `rc`) and checks for a newer template against its own channel's dist-tag and `latest`, taking the higher of the two. That is why each pre-release publishes under its own identifier.
 
-The path to 1.0 is betas, then `1.0.0-rc.N` under `rc`, then `1.0.0` on `latest`.
+The path to 1.0 is betas, then `1.0.0-rc.N` under `rc`, then `1.0.0` on `latest`. Each rc is also given the `beta` tag by hand after it publishes, so `beta` always names the newest pre-release: the install hints say `@beta` until 1.0.0, and a beta workspace's freshness check sees the rc as the newer template.
 
 ## Deprecation (after 1.0)
 

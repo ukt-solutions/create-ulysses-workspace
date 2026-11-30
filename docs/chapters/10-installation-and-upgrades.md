@@ -16,7 +16,7 @@ The CLI installs the Ulysses plugin at `.claude/skills/ulysses/` as one unit —
 
 `--init` writes files and does nothing else. It does not create a git repository, which is what lets it turn an existing project directory into a workspace. In a fresh directory, run `git init` yourself before `/workspace-init`: that skill does all of its work on a branch, so it needs a repository to branch in.
 
-Until 1.0.0, install with `@beta`: `latest` is not maintained, and a bare `npx @ulysses-ai/create-workspace` may run an older beta.
+Until 1.0.0, install with `@beta`: it always names the newest pre-release, a release candidate included. `latest` is not maintained, and a bare `npx @ulysses-ai/create-workspace` may run an older beta.
 
 One detail of the template's layout is invisible in the installed workspace: the package stores `_gitignore`, `_claude/`, and `_mcp.json` under these inert names because Claude Code treats `.claude/` directories and `.mcp.json` files as protected paths that headless workers cannot edit — the live names inside `template/` would block automated maintenance of the template itself. Both `--init` and `--upgrade` write the live names out where the installed skills expect them, and the staged `.workspace-update/` payload always carries `.claude/` and `.mcp.json` under their live names, keeping the layout that older workspaces' already-installed skills read.
 

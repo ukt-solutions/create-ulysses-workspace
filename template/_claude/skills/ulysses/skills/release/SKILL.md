@@ -122,7 +122,10 @@ Tag the merge and push the tag:
 ```bash
 git -C repos/{repo} tag 'v{version}'
 git -C repos/{repo} push origin 'v{version}'
+git -C repos/{repo} ls-remote --exit-code origin 'refs/tags/v{version}'
 ```
+
+The `ls-remote` confirms the tag reached origin. A push can fail without saying so where you'd notice, and with no tag on origin no publish runs: look for one only after it exits 0. When it does not, show the push's full output and stop.
 
 Who creates the release depends on the repo, and the CI check is per-forge:
 
@@ -146,6 +149,14 @@ await forge.releaseCreate({ tag: 'v{version}', repo, generateNotes: false,
 ```
 
 If a `publish.yml` (or a publish job) without release creation exists, still find and watch its run the same way.
+
+**Keep a lower pre-release tag on the newest pre-release.** A pre-release publishes under its own channel's dist-tag, so an rc leaves `beta` where it was, behind it, and `@beta` installs the older build. When the project keeps `beta` as "the newest pre-release" and this release went out under a channel above it, give the operator the command that moves it:
+
+```bash
+npm dist-tag add '{package}@{version}' beta
+```
+
+Never run it yourself. A dist-tag change needs the operator's npm credentials, which trusted publishing does not cover, and it changes what everyone installs. Confirm afterwards with `npm view '{package}' dist-tags --prefer-online`; the registry can take a minute to show a change.
 
 **Step 7: Tear down and report**
 
