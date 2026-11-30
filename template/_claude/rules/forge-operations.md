@@ -51,6 +51,34 @@ not GitHub's — treat it as opaque rather than comparing GitHub strings. `prMer
 glab's auto-merge (which queues the merge behind a passing pipeline and still exits 0) and
 verifies the MR actually landed, throwing `MergeRejected` otherwise.
 
+### Writing under another identity
+
+By default every write runs as whoever is logged in to `gh` or `glab`. On a repo whose default
+branch requires an approving review, a PR opened under a person's account is one they cannot
+approve. `writeIdentity` on `workspace.forge` and/or `workspace.tracker` names a command that
+prints a token for another identity (a GitHub App installation token, a bot account's token),
+and the adapter operations to run under it:
+
+```json
+"writeIdentity": { "tokenCommand": ["node", "tools/mint-token.mjs"], "operations": ["prCreate"] }
+```
+
+- `tokenCommand` is an argv array run without a shell, so on Windows a `.cmd` shim needs its
+  interpreter (`["node", "script.mjs"]`). It runs from the workspace root, the nearest folder
+  holding `workspace.json`. It must print only the token, and finish within 30 seconds. Give it
+  secrets through its environment or a file, not its arguments. It is an execution surface at
+  the trust level of a hook.
+- A fresh token is minted per operation and reaches `gh` or `glab` only in its environment
+  (`GH_TOKEN` and `GH_ENTERPRISE_TOKEN`, or `GITLAB_TOKEN`), never in argv, a log or a file.
+- `operations` defaults to `prCreate` for a forge and to `createIssue`, `comment` and
+  `closeIssue` for a tracker. `prMerge` stays with the person unless it is listed. `claim` is
+  refused, because it assigns the issue to whoever the CLI runs as.
+- It fails closed. A command that fails, times out or prints nothing stops the operation with
+  its error. `task-pr.mjs` mints a token before its first push (`--create`) and before its
+  first merge (`--merge`), so a broken command stops a task before it is half-done. Never work
+  around a refusal by running the operation as yourself. Fix the command, or ask the person.
+- A malformed block stops every operation of that adapter, and `/maintenance` reports it.
+
 ## Deliberate exceptions — do not "fix" these
 
 These stay as direct `gh` calls. Wrapping them would create a leaky abstraction, so leave them

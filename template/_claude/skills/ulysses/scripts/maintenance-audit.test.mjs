@@ -483,6 +483,26 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
   }
 }
 
+// 4c. section 3 — a malformed writeIdentity is an issue naming the problem
+//     (gh:254); a well-formed one, or none, says nothing.
+{
+  const withIdentity = (forge) => (r) => {
+    const p = join(r, 'workspace.json');
+    const cfg = JSON.parse(readFileSync(p, 'utf8'));
+    cfg.workspace.forge = forge;
+    writeFileSync(p, JSON.stringify(cfg, null, 2) + '\n');
+  };
+  const bad = makeWorkspace({}, withIdentity({ type: 'github', writeIdentity: { tokenCommand: 'node mint.mjs' } }));
+  const badFindings = bySection(await audit(bad), 'structure').filter((f) => f.message.includes('writeIdentity'));
+  assertTrue(badFindings.length === 1 && badFindings[0].severity === 'issue'
+    && badFindings[0].message.includes('every forge operation refuses'), 'a string tokenCommand is an issue');
+  cleanup(bad);
+  const good = makeWorkspace({}, withIdentity({ type: 'github', writeIdentity: { tokenCommand: ['node', 'mint.mjs'] } }));
+  assertEq(bySection(await audit(good), 'structure').filter((f) => f.message.includes('writeIdentity')).length, 0,
+    'a well-formed writeIdentity is quiet');
+  cleanup(good);
+}
+
 // 5. section 4 — git state
 {
   const root = makeWorkspace({ git: false });
@@ -922,7 +942,7 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
   const nestedScripts = join(payloadClaude, 'scripts');
   mkdirSync(nestedScripts, { recursive: true });
   // plugin-move.mjs comes along for template-baseline.mjs, which imports it.
-  for (const f of ['maintenance-audit.mjs', 'context-footprint.mjs', 'build-workspace-context.mjs', 'template-baseline.mjs', 'template-modifications.mjs', 'plugin-move.mjs']) {
+  for (const f of ['maintenance-audit.mjs', 'context-footprint.mjs', 'build-workspace-context.mjs', 'template-baseline.mjs', 'template-modifications.mjs', 'plugin-move.mjs', 'write-identity.mjs']) {
     writeFileSync(join(nestedScripts, f), readFileSync(join(here, f), 'utf8'));
   }
   mkdirSync(join(payloadClaude, 'lib'), { recursive: true });

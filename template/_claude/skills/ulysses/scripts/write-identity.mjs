@@ -1,0 +1,203 @@
+// Forge writes under a configured identity (gh:254).
+//
+// Every forge and tracker write runs `gh` or `glab` as whoever is logged in.
+// On a repo whose default branch requires an approving review, that defeats
+// the review: nobody may approve a PR they authored, and history credits a
+// person with changes an AI wrote. `writeIdentity`, set on workspace.forge
+// and/or workspace.tracker, names a command that prints a token for another
+// identity — a GitHub App installation token, a bot account's token — and
+// the adapter operations to run under it:
+//
+//   "writeIdentity": {
+//     "tokenCommand": ["node", "tools/mint-token.mjs"],
+//     "operations": ["prCreate"]
+//   }
+//
+// tokenCommand is an argv array, run without a shell (the same on Windows
+// and macOS), from the workspace root. Its stdout, trimmed, is the token. A
+// fresh token is minted for every operation, so a short-lived one never
+// expires partway through a task, and it is handed to the child only in its
+// environment: GH_TOKEN and GH_ENTERPRISE_TOKEN for gh, GITLAB_TOKEN for
+// glab. It never reaches argv, a log or a file.
+//
+// It fails closed. A command that cannot start, exits non-zero or prints
+// nothing stops the operation with an IdentityError carrying the command's
+// stderr, and never falls back to the logged-in account: a silent fallback
+// would switch the review control off without anyone noticing.
+//
+// operations default to the writes that author content: prCreate for a
+// forge, createIssue, comment and closeIssue for a tracker. prMerge stays
+// with the person unless it is listed, because merging is their decision.
+// claim is never allowed: it assigns the issue to whoever the CLI is logged
+// in as, which under another identity would be that identity, not the person.
+//
+// tokenCommand is an execution surface, at the trust level of a settings.json
+// hook: whoever can change workspace.json can make it run. Secrets the
+// command needs belong in its environment or a file, not in its arguments —
+// errors name the command, never its arguments.
+
+import { spawnSync as nodeSpawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+
+// How long a token command may run before it counts as failed: long enough
+// for a network round trip to mint a token, short enough that a hung helper
+// doesn't stall /complete-work.
+export const TOKEN_TIMEOUT_MS = 30_000;
+
+export const FORGE_WRITE_OPERATIONS = ['prCreate', 'prMerge', 'releaseCreate'];
+export const TRACKER_WRITE_OPERATIONS = [
+  'createIssue', 'comment', 'closeIssue', 'ensureLabels', 'ensureMilestone', 'createEpic', 'setIssueEpic',
+];
+const DEFAULT_OPERATIONS = {
+  forge: ['prCreate'],
+  tracker: ['createIssue', 'comment', 'closeIssue'],
+};
+const KNOWN_OPERATIONS = { forge: FORGE_WRITE_OPERATIONS, tracker: TRACKER_WRITE_OPERATIONS };
+
+// The environment variables each CLI reads its token from. gh reads
+// GH_ENTERPRISE_TOKEN instead of GH_TOKEN for a GitHub Enterprise host, so
+// both carry it.
+export const TOKEN_VARS = {
+  gh: ['GH_TOKEN', 'GH_ENTERPRISE_TOKEN'],
+  glab: ['GITLAB_TOKEN'],
+};
+
+export class IdentityError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'IdentityError';
+    this.code = 'IDENTITY_FAILED';
+  }
+}
+
+/**
+ * Validate a writeIdentity block. kind is 'forge' or 'tracker'. Returns
+ * null when the block is absent, else { tokenCommand, operations }; throws
+ * an IdentityError naming the problem for anything malformed, so a typo in
+ * an operation name never silently leaves a write under the person.
+ */
+export function parseWriteIdentity(block, kind) {
+  if (block === undefined || block === null) return null;
+  const where = `workspace.${kind}.writeIdentity`;
+  if (typeof block !== 'object' || Array.isArray(block)) {
+    throw new IdentityError(`${where} must be an object with tokenCommand and operations`);
+  }
+  const { tokenCommand, operations } = block;
+  if (!Array.isArray(tokenCommand) || tokenCommand.length === 0
+    || !tokenCommand.every((a) => typeof a === 'string' && a.length > 0)) {
+    throw new IdentityError(`${where}.tokenCommand must be a non-empty array of strings, the command and its arguments (no shell)`);
+  }
+  const known = KNOWN_OPERATIONS[kind];
+  let ops = DEFAULT_OPERATIONS[kind];
+  if (operations !== undefined) {
+    if (!Array.isArray(operations) || operations.length === 0 || !operations.every((o) => typeof o === 'string')) {
+      throw new IdentityError(`${where}.operations must be a non-empty array of operation names`);
+    }
+    if (operations.includes('claim')) {
+      throw new IdentityError(`${where}.operations cannot include claim: it assigns the issue to "@me", which must stay the person`);
+    }
+    const unknown = operations.filter((o) => !known.includes(o));
+    if (unknown.length > 0) {
+      throw new IdentityError(`${where}.operations has unknown operation(s) ${unknown.join(', ')}; known: ${known.join(', ')}`);
+    }
+    ops = operations;
+  }
+  return { tokenCommand: [...tokenCommand], operations: [...new Set(ops)] };
+}
+
+// The directory a token command runs from when the caller names none: the
+// nearest folder at or above the current directory that holds
+// workspace.json — the workspace root, where workspace.json's relative
+// paths are written from — or the current directory when there is none.
+export function workspaceRootFrom(start = process.cwd()) {
+  let dir = resolve(start);
+  for (;;) {
+    if (existsSync(join(dir, 'workspace.json'))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return resolve(start);
+    dir = parent;
+  }
+}
+
+/**
+ * Run tokenCommand and return the token. Throws IdentityError when the
+ * command cannot start, times out, exits non-zero, prints nothing, or prints
+ * more than one line (a helper's warning above the token would otherwise
+ * reach gh as part of it). Errors name the command but never its arguments,
+ * its stdout or the token; stderr is included, trimmed, because that is
+ * where a helper says what is wrong.
+ */
+export function mintToken(tokenCommand, { spawnFn = nodeSpawnSync, cwd = workspaceRootFrom() } = {}) {
+  const [cmd, ...args] = tokenCommand;
+  const res = spawnFn(cmd, args, {
+    cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: TOKEN_TIMEOUT_MS, windowsHide: true,
+  });
+  const shown = `'${cmd}'`;
+  if (res.error) {
+    if (res.error.code === 'ETIMEDOUT') {
+      throw new IdentityError(`writeIdentity token command ${shown} did not finish within ${TOKEN_TIMEOUT_MS / 1000}s`);
+    }
+    throw new IdentityError(`writeIdentity token command ${shown} could not start: ${res.error.message}`
+      + ' (it runs without a shell, so a .cmd or .bat shim on Windows needs its interpreter, e.g. ["node", "script.mjs"])');
+  }
+  if (res.status !== 0) {
+    const stderr = String(res.stderr ?? '').trim().slice(-500);
+    throw new IdentityError(`writeIdentity token command ${shown} failed with exit ${res.status}${stderr ? `: ${stderr}` : ''}`);
+  }
+  const token = String(res.stdout ?? '').trim();
+  if (!token) {
+    throw new IdentityError(`writeIdentity token command ${shown} printed no token`);
+  }
+  if (/[\r\n]/.test(token)) {
+    throw new IdentityError(`writeIdentity token command ${shown} printed more than one line; it must print only the token`);
+  }
+  return token;
+}
+
+/**
+ * Mint one token now and discard it when identity covers any of ops, so a
+ * broken token command stops a run before its first irreversible step
+ * (a push, a merge). A null identity, or one covering none of ops, is a
+ * no-op.
+ */
+export function preflightWriteIdentity(identity, ops, options = {}) {
+  if (identity && ops.some((op) => identity.operations.includes(op))) mintToken(identity.tokenCommand, options);
+}
+
+// A spawnFn that runs every gh/glab child with the token in its
+// environment, on top of whatever environment the adapter already passes
+// (the GitLab adapter sets GITLAB_HOST). git and anything else pass through
+// untouched.
+function spawnWithToken(spawnFn, token) {
+  return (cmd, args, opts = {}) => {
+    const vars = TOKEN_VARS[cmd];
+    if (!vars) return spawnFn(cmd, args, opts);
+    const env = { ...(opts.env ?? process.env) };
+    for (const v of vars) env[v] = token;
+    return spawnFn(cmd, args, { ...opts, env });
+  };
+}
+
+/**
+ * Wrap an adapter so each configured operation runs under the identity.
+ * makeAdapter(spawnFn) builds a fresh adapter around a given spawnFn; each
+ * wrapped call mints a token, builds an adapter whose gh/glab children carry
+ * it, and delegates to that adapter's method. Everything else is the
+ * original adapter's, unchanged. With no writeIdentity, the adapter comes
+ * back as it is.
+ */
+export function applyWriteIdentity(adapter, makeAdapter, identity, { spawnFn = nodeSpawnSync, cwd } = {}) {
+  if (!identity) return adapter;
+  const runFrom = cwd ?? workspaceRootFrom();
+  const wrapped = Object.create(Object.getPrototypeOf(adapter), Object.getOwnPropertyDescriptors(adapter));
+  for (const op of identity.operations) {
+    if (typeof adapter[op] !== 'function') continue;
+    wrapped[op] = async (...args) => {
+      const token = mintToken(identity.tokenCommand, { spawnFn, cwd: runFrom });
+      const scoped = makeAdapter(spawnWithToken(spawnFn, token));
+      return scoped[op](...args);
+    };
+  }
+  return wrapped;
+}

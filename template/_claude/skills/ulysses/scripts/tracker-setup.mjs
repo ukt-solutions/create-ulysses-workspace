@@ -111,7 +111,8 @@ function isMainModule(metaUrl) {
 if (isMainModule(import.meta.url)) {
   try {
     const args = parseArgs(process.argv);
-    const summary = await runSetup(createTracker(trackerConfig(args.root)), args);
+    // A writeIdentity token command runs from the workspace root (gh:254).
+    const summary = await runSetup(createTracker(trackerConfig(args.root), { cwd: resolve(args.root) }), args);
     process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
   } catch (err) {
     process.stderr.write(`tracker-setup: ${err.message}\n`);
