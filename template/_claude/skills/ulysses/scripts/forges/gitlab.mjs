@@ -198,6 +198,7 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 
       isDraft: !!raw.draft,
       mergedAt: raw.merged_at,
       createdAt: raw.created_at,
+      updatedAt: raw.updated_at,
       _raw: raw,
     };
   }
