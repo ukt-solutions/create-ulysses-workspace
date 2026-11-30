@@ -49,5 +49,23 @@ assertEq(bashWrites('git -C repos/app checkout -b feature/x', ROOT).repos, [at('
 assertEq(bashWrites('git checkout -- .claude/x && git clean -f -- .claude/x', ROOT), { paths: [], repos: [] }, 'discarding changes is not work');
 assertEq(bashWrites('git pull --ff-only && git fetch && git push origin v1 && git tag v1 && git status', ROOT).repos, [], 'pull, fetch, push, tag and reads change nothing to judge');
 
+// Review of #171.
+assertEq(bashWrites('cd "$(mktemp -d)" && git add . && rm -rf x', ROOT), { paths: [], repos: [] }, 'after an unresolved cd nothing relative is judged');
+assertEq(bashWrites('cd $NOPE; rm /abs/x', ROOT).paths, [resolve('/abs/x')], 'but an absolute path still is');
+assertEq(bashWrites('git -C "$WT" commit -m x', ROOT).repos, [], 'an unresolved -C target is not the launcher');
+assertEq(bashWrites('git -C repos/a \\\n commit -m x', ROOT).repos, [at('repos/a')], 'a backslash-newline continuation is joined');
+assertEq(bashWrites('if true; then rm a; fi', ROOT).paths, [at('a')], 'control-flow words are not the program');
+assertEq(bashWrites('( cd sub && rm y )', ROOT).paths, [at('sub', 'y')], 'a subshell is read');
+assertEq(bashWrites('rm repos/a\\ b', ROOT).paths, [at('repos/a b')], 'an escaped space stays in the word');
+assertEq(stripHeredocs('tee x <<< hi\nrm y'), 'tee x <<< hi\nrm y', 'a <<< here-string is not a heredoc');
+assertEq(stripHeredocs('git commit -m "about <<EOF"\nrm y'), 'git commit -m "about <<EOF"\nrm y', 'a quoted <<EOF is text');
+assertEq(stripHeredocs('cat <<\\EOF\nbody\nEOF\nls'), 'cat <<\\EOF\nls', 'a <<\\EOF heredoc is detected');
+assertEq(bashWrites('find .claude -name x -delete', ROOT).paths, [at('.claude')], 'find -delete writes under its starts');
+assertEq(bashWrites('find . -name "*.tmp" -exec rm {} +', ROOT).paths, [ROOT], 'find -exec rm too');
+assertEq(bashWrites('chmod -x f && chmod 755 g', ROOT).paths, [at('f'), at('g')], 'chmod writes its files, mode either way');
+assertEq(bashWrites('cp -t dest a b', ROOT).paths, [at('dest')], 'cp -t names the destination');
+assertEq(bashWrites('git stash list && git stash push -m x && git stash drop', ROOT).repos, [], 'stash moves work aside, writing nothing to judge');
+assertEq(bashWrites('git apply --check p && git apply p', ROOT).repos, [ROOT], 'apply --check reads, apply writes');
+
 console.log(`${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

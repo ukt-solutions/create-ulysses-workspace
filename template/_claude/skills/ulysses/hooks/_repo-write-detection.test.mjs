@@ -231,7 +231,6 @@ try {
     'R=repos/app; rm -rf $R/src',
     'cd repos/app && touch new.txt',
     'git -C repos/app commit -m x',
-    'git commit -am "on the launcher"',
     'git -C repos/app checkout -b feature/x',
     'rm -rf .claude\\rules\\x.md',
     "sed -i '' 's/a/b/' workspace-context/shared/x.md",
@@ -240,6 +239,57 @@ try {
     const r = runHook(hook, { tool_name: 'Bash', tool_input: { command } }, fx);
     check(String(r.stdout).includes(WARN), true, `a launcher write warns: ${command}`, 'judged by writes');
   }
+  // Review of #171: what the reading must not trip on, and must not miss.
+  mkdirSync(join(fx, '.claude', 'kept'), { recursive: true });
+  writeFileSync(join(fx, '.claude', 'kept', 'x.md'), 'x\n');
+  const quiet = [
+    'WT=$(node s.mjs); git -C "$WT" commit -m x',
+    'tmp=$(mktemp -d); cd $tmp; git init; git add .; git commit -m x; rm -rf .claude',
+    'git -C repos/app stash list && git -C repos/app stash push -u -m start-work-x && git -C repos/app stash drop stash@{0}',
+    'git -C repos/app apply --check fix.patch',
+    'git checkout .claude/kept/x.md',
+    'cd ~ && rm -rf .claude/settings.json',
+    "tee /tmp/x <<< hi",
+  ];
+  for (const command of quiet) {
+    const r = runHook(hook, { tool_name: 'Bash', tool_input: { command } }, fx);
+    check(String(r.stdout).includes(WARN), false, `no warning: ${command.slice(0, 70)}`, 'unresolved, discarded or outside the launcher');
+  }
+  const caught = [
+    'if [ -d repos/app/x ]; then rm -rf repos/app/x; fi',
+    '{ rm .claude/y; }',
+    '( cd .claude && rm y )',
+    'git -C repos/app \\\n  commit -m x',
+    'tee /tmp/x <<< hi\nrm .claude/y',
+    'git commit -m "fix <<EOF handling" -q || true\nrm .claude/x',
+    'find .claude/rules -name "*.md" -delete',
+    'chmod -x .claude/hooks.sh',
+    'cp -t .claude/rules notes.md',
+  ];
+  for (const command of caught) {
+    const r = runHook(hook, { tool_name: 'Bash', tool_input: { command } }, fx);
+    check(String(r.stdout).includes(WARN), true, `a launcher write warns: ${command.replace(/\n/g, '⏎').slice(0, 70)}`, 'judged by writes');
+  }
+
+  // Git writes at the launcher warn only on its default branch with an
+  // origin: /workspace-init commits on chore/workspace-init, and a workspace
+  // with no origin commits its updates in place.
+  {
+    const gfx = makeFixture();
+    const g = (...a) => spawnSync('git', ['-C', gfx, ...a], { encoding: 'utf8' });
+    g('init', '-q', '-b', 'main');
+    const commitHere = () => runHook(hookAt(gfx), { tool_name: 'Bash', tool_input: { command: 'git commit -am "x"' } }, gfx);
+    const inSubdir = () => runHook(hookAt(gfx), { tool_name: 'Bash', tool_input: { command: 'cd workspace-context && git commit -am "x"' } }, gfx);
+    check(String(commitHere().stdout).includes(WARN), false, 'with no origin a launcher commit is the sanctioned in-place update', 'no origin');
+    g('remote', 'add', 'origin', 'https://example.invalid/ws.git');
+    g('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    check(String(commitHere().stdout).includes(WARN), true, 'on main with an origin a launcher commit warns', 'committing on main');
+    check(String(inSubdir().stdout).includes(WARN), true, 'and so does one run from a launcher subfolder', 'the launcher repo, not only its root');
+    g('checkout', '-q', '-b', 'chore/workspace-init');
+    check(String(commitHere().stdout).includes(WARN), false, 'on another branch, as /workspace-init commits, it does not', 'not on the default branch');
+    rmSync(gfx, { recursive: true, force: true });
+  }
+
   // A cd into a task worktree makes what follows a worktree write, and the
   // hook starts from the cwd Claude Code passes in.
   const inWt = runHook(hook, { tool_name: 'Bash', cwd: wt, tool_input: { command: 'touch new.txt && git commit -qam x' } }, fx);
@@ -330,7 +380,7 @@ try {
   check(/inside work-sessions\/\./.test(contextOf(inSession)), true, 'and the sessions directory the checkout sits in', 'the default name');
 
   const inTask = runHook(taskHook, edit(join(taskWt, 'repos', 'app', 'src', 'a.ts')), taskWt);
-  check(stillWarns(inTask) && pointerLines(inTask).length === 0, true, 'from a task worktree the warning has no such line', 'a task worktree is not inside the sessions directory');
+  check(!stillWarns(inTask) && pointerLines(inTask).length === 0, true, 'a chat rooted in a task worktree gets no warning and no pointer line', 'its writes are the task\'s (gh:245)');
 
   const atLauncher = runHook(launcherHook, edit(join(fx2, 'repos', 'app', 'src', 'a.ts')), fx2);
   check(stillWarns(atLauncher) && pointerLines(atLauncher).length === 0, true, 'nor from the launcher', 'the launcher is where /migrate-sessions runs from');

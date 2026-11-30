@@ -21,6 +21,7 @@ import {
   getWorkspacePaths,
 } from './_utils.mjs';
 import { bashWrites } from './_bash-writes.mjs';
+import { launcherOnDefaultBranch } from './_launcher-branch.mjs';
 
 // .native resolves Windows 8.3 short names; the plain fallback covers
 // filesystems where the native binding is unavailable.
@@ -120,18 +121,30 @@ export function isLauncherWrite(root, filePath, scratchpadDir = join(root, 'work
   return GUARDED.includes(top);
 }
 
+// True when `root` is itself a task worktree: a chat launched inside one on
+// purpose, for isolated repo-only work. Its writes are the task's.
+function rootIsTaskWorktree(root) {
+  return realPath(resolve(root)).split(sep).some((part, i, all) => part === 'worktrees' && all[i - 1] === '.claude' && i < all.length - 1);
+}
+
 /**
- * True when a git command changing `repoDir` changes the launcher itself or
- * a source clone — the checkouts that stay on their default branch. A task
- * worktree, and anything outside the workspace, is fine.
+ * True when a git command changing `repoDir` changes a checkout that stays
+ * on its default branch: a source clone under repos/, or the launcher —
+ * any folder of the workspace repo that is not a task worktree, the
+ * scratchpad or a staged update — when the launcher is on its default branch
+ * with an origin. Anything outside the workspace is fine.
  */
-export function isLauncherRepo(root, repoDir) {
+export function isLauncherRepo(root, repoDir, scratchpadDir = join(root, 'workspace-scratchpad')) {
   const rootReal = realPath(resolve(root));
   const repoReal = realPathDeepest(resolve(repoDir));
-  if (repoReal === rootReal) return true;
   const rel = relative(rootReal, repoReal);
-  if (!isDescent(rel) || isTaskWorktreeWrite(root, join(repoDir, '.probe'))) return false;
-  return rel.split(sep)[0] === 'repos';
+  if (repoReal !== rootReal && !isDescent(rel)) return false;
+  if (isTaskWorktreeWrite(root, join(repoDir, '.probe'))) return false;
+  const top = rel.split(sep)[0];
+  const scratch = relative(rootReal, realPathDeepest(resolve(scratchpadDir)));
+  if (rel !== '' && (rel === scratch || rel.startsWith(scratch + sep) || top === '.workspace-update')) return false;
+  if (top === 'repos') return rel.split(sep).length >= 2;
+  return launcherOnDefaultBranch(root);
 }
 
 /**
@@ -183,9 +196,11 @@ async function main() {
   // never by the paths it merely mentions, which warned on reads, heredoc
   // text and script paths once these warnings reached the model.
   let warn;
-  if (toolName === 'Bash') {
+  if (rootIsTaskWorktree(root)) {
+    warn = false;
+  } else if (toolName === 'Bash') {
     const { paths, repos } = bashWrites(toolInput.command || '', input.cwd || root);
-    warn = paths.some((p) => isLauncherWrite(root, p, scratchpadDir)) || repos.some((r) => isLauncherRepo(root, r));
+    warn = paths.some((p) => isLauncherWrite(root, p, scratchpadDir)) || repos.some((r) => isLauncherRepo(root, r, scratchpadDir));
   } else {
     warn = [toolInput.file_path, toolInput.path].filter(Boolean)
       .some((p) => isLauncherWrite(root, resolve(input.cwd || root, p), scratchpadDir));
