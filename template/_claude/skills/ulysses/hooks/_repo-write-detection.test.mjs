@@ -197,10 +197,53 @@ try {
     const w = runHook(hook, { tool_name: 'Bash', tool_input: { command: `node "${inWindowsSpelling(script)}" --root .` } }, fx);
     check(String(w.stdout).includes(WARN), false, `a helper script at ${relative(fx, script)} spelled with backslashes does not warn`, 'judged on the .claude token');
   }
+  // Running a file is not writing it (gh:245): a node command that runs
+  // any file under .claude/ is not judged — what a script writes cannot be
+  // read off its words — while one that redirects into .claude/ still warns.
   for (const other of [join(fx, '.claude', 'skills', 'some-skill', 'run.mjs')].flatMap((p) => [p, inWindowsSpelling(p)])) {
-    const notAScript = runHook(hook, { tool_name: 'Bash', tool_input: { command: `node "${other}"` } }, fx);
-    check(String(notAScript.stdout).includes(WARN), true, 'a node command reaching any other file under .claude/ still warns', 'not a scripts directory');
+    const runs = runHook(hook, { tool_name: 'Bash', tool_input: { command: `node "${other}"` } }, fx);
+    check(String(runs.stdout).includes(WARN), false, 'running a file under .claude/ is not a write', 'judged by writes, not mentions');
+    const redirects = runHook(hook, { tool_name: 'Bash', tool_input: { command: `node "${other}" > .claude/out.json` } }, fx);
+    check(String(redirects.stdout).includes(WARN), true, 'redirecting into .claude/ warns', 'the redirect target is a write');
   }
+
+  // === Spawn-level: judged by writes, not by mentions (gh:245) ===
+  // The commands that warned in the 0.32 dogfood, as Claude Code hands them
+  // to hooks: a leading \`cd <cwd> &&\` is stripped, so they start with
+  // assignments. Neither writes the launcher.
+  const sanctioned = [
+    'R=repos/app; S=.claude/skills/ulysses/scripts; git -C $R pull --ff-only -q; node -e "import(\'x\')"; git -C $R log --oneline -1',
+    `S=.claude/skills/ulysses/scripts; node $S/task-worktree.mjs --root . --create --repo app --branch 'release/x' && cd "${wt}" && npm version 1.0.0 --no-git-tag-version && git commit -qam 'chore: release'`,
+    "SP=/tmp/sp && cat > $SP/issue.md <<'EOF'\nThe launcher's repos/app and .claude/rules/x.md are named here, in data.\nEOF\ngh issue create --body-file $SP/issue.md",
+    'gh pr checks 170 --repo acme/app | sort | uniq -c',
+    'git checkout -- .claude/skills/ulysses/skills/workspace-update && git clean -f -- .claude/skills/ulysses/skills/workspace-update && git pull --ff-only -q',
+    'ls repos/ .claude/ && cat workspace-context/index.md | head -3',
+  ];
+  for (const command of sanctioned) {
+    const r = runHook(hook, { tool_name: 'Bash', tool_input: { command } }, fx);
+    check(String(r.stdout).includes(WARN), false, `no warning for a command that writes nothing at the launcher: ${command.slice(0, 60)}`, 'judged by writes');
+  }
+  // Writes the old prefix check let through, and writes behind a variable,
+  // a cd or a Windows spelling, all warn.
+  const writes = [
+    'git status && rm -rf repos/app/src',
+    'echo hi > .claude/settings.json',
+    'R=repos/app; rm -rf $R/src',
+    'cd repos/app && touch new.txt',
+    'git -C repos/app commit -m x',
+    'git commit -am "on the launcher"',
+    'git -C repos/app checkout -b feature/x',
+    'rm -rf .claude\\rules\\x.md',
+    "sed -i '' 's/a/b/' workspace-context/shared/x.md",
+  ];
+  for (const command of writes) {
+    const r = runHook(hook, { tool_name: 'Bash', tool_input: { command } }, fx);
+    check(String(r.stdout).includes(WARN), true, `a launcher write warns: ${command}`, 'judged by writes');
+  }
+  // A cd into a task worktree makes what follows a worktree write, and the
+  // hook starts from the cwd Claude Code passes in.
+  const inWt = runHook(hook, { tool_name: 'Bash', cwd: wt, tool_input: { command: 'touch new.txt && git commit -qam x' } }, fx);
+  check(String(inWt.stdout).includes(WARN), false, 'a command run from a task worktree cwd does not warn', 'cwd from the hook input');
 
   // === Spawn-level: switched off from workspace.json ===
   // workspace.disabledHooks counts for the registration the Ulysses plugin
