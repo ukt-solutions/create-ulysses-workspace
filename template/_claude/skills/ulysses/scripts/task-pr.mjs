@@ -595,10 +595,13 @@ function entryForge(ws, deps, p) {
 const CHECK_POLL_MS = 20000;
 const CHECK_WAIT_DEFAULT_MIN = 30;
 
-// The settle (gh:201): GitHub's checks and GitLab's pipeline both lag PR
-// creation, so a "no checks yet" from a PR younger than this is re-read
-// before it is believed — every young one per round, one shared pause,
-// at most two rounds.
+// The settle (gh:201, gh:242): GitHub's checks and GitLab's pipeline both
+// lag a PR's creation and every push to it, so a "no checks yet" from a PR
+// created or updated less than this long ago is re-read before it is
+// believed — every young one per round, one shared pause, at most two
+// rounds. Age counts from the last update, not only from creation: a push
+// to an hours-old PR leaves its new head with no checks for a while, and
+// believing that "none" merged a PR whose CI had not started (gh:242).
 const YOUNG_PR_MS = 90000;
 const SETTLE_MS = 30000;
 const SETTLE_TRIES = 2;
@@ -608,11 +611,12 @@ const SETTLE_TRIES = 2;
 // a red PR can never leave its siblings merged behind it.
 //
 // The read runs over every entry at once, in phases. A first pass of
-// prChecks. Then the settle: entries that read 'none' while young are
+// prChecks. Then the settle: entries that read 'none' while young — created
+// or updated within YOUNG_PR_MS — are
 // re-read after a shared pause, twice at most — a fresh 'none' can be a
 // race rather than a verdict, and one pause serves every entry that needs
-// it; an entry of unknown age (prView failed, or the forge reports no
-// createdAt) is taken at its word. Then, under --wait, the poll: each
+// it; an entry of unknown age (prView failed, or the forge reports neither
+// createdAt nor updatedAt) is taken at its word. Then, under --wait, the poll: each
 // round sleeps once and re-reads every entry still pending, under a
 // deadline computed after the settle so its pauses do not eat the wait
 // budget — and when the last pending entry goes terminal, every entry is
@@ -622,7 +626,7 @@ const SETTLE_TRIES = 2;
 // checks finish). Anything not green throws with every entry's state
 // listed. Local entries never reach this — there is no forge to ask — and
 // already-merged PRs are skipped unchecked: their CI question is settled.
-async function preFlightChecks(ws, deps, prs, args, alreadyMerged, createdAtById) {
+async function preFlightChecks(ws, deps, prs, args, alreadyMerged, touchedAtById) {
   if (args.skipChecks) return;
   const entries = prs.filter((p) => modeOfEntry(p) === 'forge' && !alreadyMerged.has(p.id));
   if (entries.length === 0) return;
@@ -636,8 +640,8 @@ async function preFlightChecks(ws, deps, prs, args, alreadyMerged, createdAtById
   // the window.
   let settling = entries.filter((p) => {
     if (states.get(p.id).state !== 'none') return false;
-    const born = Date.parse(createdAtById.get(p.id) ?? '');
-    return Number.isFinite(born) && Date.now() - born < YOUNG_PR_MS;
+    const touched = touchedAtById.get(p.id);
+    return Number.isFinite(touched) && Date.now() - touched < YOUNG_PR_MS;
   });
   for (let round = 0; round < SETTLE_TRIES && settling.length > 0; round += 1) {
     await deps.sleepFn(SETTLE_MS);
@@ -692,17 +696,19 @@ async function mergePrs(args, deps) {
   // A PR the forge reports MERGED is done; anything else is offered to
   // prMerge, which reports its own failure if the PR cannot merge. If the
   // view itself fails, fall through to the merge attempt — that path
-  // produces the honest error when something is genuinely wrong. createdAt
+  // produces the honest error when something is genuinely wrong. The PR's
+  // last touch — the later of createdAt and updatedAt, which a push bumps —
   // rides the same view: it is what the settle uses to tell a genuinely
   // check-less PR from one whose checks have not landed yet.
   const alreadyMerged = new Set();
-  const createdAtById = new Map();
+  const touchedAtById = new Map();
   for (const p of prs) {
     if (modeOfEntry(p) !== 'forge') continue;
     try {
       const view = await entryForge(ws, deps, p).prView({ id: p.id });
       if (view?.state === 'MERGED') alreadyMerged.add(p.id);
-      if (view?.createdAt) createdAtById.set(p.id, view.createdAt);
+      const stamps = [view?.createdAt, view?.updatedAt].map((s) => Date.parse(s ?? '')).filter(Number.isFinite);
+      if (stamps.length > 0) touchedAtById.set(p.id, Math.max(...stamps));
     } catch { /* state unknown — the merge attempt below decides */ }
   }
 
@@ -730,7 +736,7 @@ async function mergePrs(args, deps) {
 
   // The CI gate runs before the first merge, over every PR at once, so a
   // red one leaves nothing merged behind it (gh:201).
-  await preFlightChecks(ws, deps, prs, args, alreadyMerged, createdAtById);
+  await preFlightChecks(ws, deps, prs, args, alreadyMerged, touchedAtById);
 
   // Ordering rule: the project repos merge first — forge PRs and local
   // branches alike, in file order — and the workspace repo last, only when

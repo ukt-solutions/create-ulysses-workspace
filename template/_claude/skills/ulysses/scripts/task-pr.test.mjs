@@ -132,12 +132,12 @@ const pushNonFF = {
 // A forge factory that records every call and can be told to fail merges,
 // report PRs as already merged, hold pre-existing open PRs, fail PR
 // creation per repo, answer prChecks per id (a function value answers
-// per call — a poll that flips states), or report a PR's createdAt per id
-// (what the young-'none' settle keys on). The per-repo config (type, host,
+// per call — a poll that flips states), or report a PR's createdAt and
+// updatedAt per id (the young-'none' settle keys on the later of the two). The per-repo config (type, host,
 // repo) is logged so adapter selection is observable.
 function fakeForgeFactory(log, {
   failMergeIds = [], mergedIds = [], openPrsFor = null, failCreateRepos = [], checks = {},
-  createdAtFor = {},
+  createdAtFor = {}, updatedAtFor = {},
 } = {}) {
   let n = 0;
   const cfg = (config) => ({ type: config.type, host: config.host, repo: config.repo });
@@ -161,7 +161,7 @@ function fakeForgeFactory(log, {
     },
     async prView({ id }) {
       log.push({ op: 'prView', ...cfg(config), id });
-      return { id, state: mergedIds.includes(id) ? 'MERGED' : 'OPEN', number: Number(String(id).split('#')[1]), createdAt: createdAtFor[id] ?? null };
+      return { id, state: mergedIds.includes(id) ? 'MERGED' : 'OPEN', number: Number(String(id).split('#')[1]), createdAt: createdAtFor[id] ?? null, updatedAt: updatedAtFor[id] ?? null };
     },
     async prChecks({ id }) {
       // Default 'none' — no CI configured — so the gate stays transparent
@@ -1882,6 +1882,37 @@ console.log('# a young PR reporting no checks is re-read before "none" is accept
     assertEq(out3.merged.map((m) => m.repo), ['app'], 'an old none merges at once');
     assertEq(old.filter((s) => String(s).startsWith('sleep:')), [], 'no settle for a PR old enough to know its own mind');
     assertEq(old.filter((e) => e.op === 'prChecks').length, 1, 'a single read');
+
+    // gh:242: an hours-old PR just pushed to. Its new head has no checks
+    // registered yet, and an immediate second read still finds none — what
+    // let #167 merge with its CI pending. That "none" is a race, not a
+    // verdict: the settle waits, finds the CI pending, and --wait holds the
+    // merge until it is green.
+    const pushed = [];
+    let pushedReads = 0;
+    const out3b = await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', prsFile(root, [
+      { repo: 'app', owner: 'acme', name: 'app', number: 6, id: 'acme/app#6', url: 'u6', isWorkspace: false },
+    ]), '--wait'], {
+      gitFn: gitWith(),
+      forgeFactory: fakeForgeFactory(pushed, {
+        createdAtFor: { 'acme/app#6': new Date(Date.now() - 3 * 3600000).toISOString() },
+        updatedAtFor: { 'acme/app#6': new Date(Date.now() - 5000).toISOString() },
+        checks: { 'acme/app#6': () => {
+          pushedReads += 1;
+          if (pushedReads <= 2) return { state: 'none', url: 'https://ci.example/6', failing: [] };
+          if (pushedReads <= 4) return { state: 'pending', url: 'https://ci.example/6', failing: [] };
+          return { state: 'success', url: 'https://ci.example/6', failing: [] };
+        } },
+      }),
+      trackerFactory: fakeTrackerFactory(pushed),
+      sleepFn: (ms) => { pushed.push(`sleep:${ms}`); },
+    });
+    assertEq(out3b.merged.map((m) => m.repo), ['app'], 'after a fresh push the PR merges only once CI is green');
+    assertEq(pushed.filter((s) => String(s).startsWith('sleep:'))[0], 'sleep:30000', 'the fresh push earns a settle pause before none is believed');
+    assertEq(pushedReads >= 5, true, 'the CI that appeared after the push was waited out to green');
+    const mergeAt = pushed.findIndex((e) => e.op === 'prMerge');
+    const lastRead = pushed.map((e) => e.op).lastIndexOf('prChecks');
+    assertEq(mergeAt > lastRead, true, 'the merge comes after the green read');
 
     // Two young 'none's settle together — one pause per round serves both,
     // and an entry that stops reading 'none' stops being re-read.

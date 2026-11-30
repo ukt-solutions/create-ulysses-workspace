@@ -16,7 +16,7 @@ import {
   MergeRejected,
 } from './interface.mjs';
 
-const PR_VIEW_FIELDS = 'number,url,state,title,mergeable,mergeStateStatus,reviewDecision,headRefName,baseRefName,isDraft,mergedAt,createdAt';
+const PR_VIEW_FIELDS = 'number,url,state,title,mergeable,mergeStateStatus,reviewDecision,headRefName,baseRefName,isDraft,mergedAt,createdAt,updatedAt';
 
 export function createGithubAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
   const defaultRepo = resolveRepo(config, spawnFn);
@@ -107,6 +107,7 @@ export function createGithubAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
       isDraft: raw.isDraft,
       mergedAt: raw.mergedAt,
       createdAt: raw.createdAt,
+      updatedAt: raw.updatedAt,
       _raw: raw,
     };
   }

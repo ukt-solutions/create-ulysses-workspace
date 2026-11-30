@@ -132,12 +132,12 @@ console.log('# prView');
 {
   const spawnFn = buildSpawn({
     'remote get-url origin': GH_ORIGIN,
-    'pr view 42 --repo foo/bar --json number,url,state,title,mergeable,mergeStateStatus,reviewDecision,headRefName,baseRefName,isDraft,mergedAt,createdAt':
+    'pr view 42 --repo foo/bar --json number,url,state,title,mergeable,mergeStateStatus,reviewDecision,headRefName,baseRefName,isDraft,mergedAt,createdAt,updatedAt':
       JSON.stringify({
         number: 42, url: 'https://github.com/foo/bar/pull/42', state: 'OPEN',
         title: 'PR title', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
         reviewDecision: '', headRefName: 'feature/x', baseRefName: 'main',
-        isDraft: false, mergedAt: null, createdAt: '2026-09-01T00:00:00Z',
+        isDraft: false, mergedAt: null, createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-02T00:00:00Z',
       }),
   });
   const forge = createForge({ type: 'github' }, { spawnFn });
@@ -147,13 +147,15 @@ console.log('# prView');
   else fail(`prView wrong: ${JSON.stringify(view)}`);
   if (view.createdAt === '2026-09-01T00:00:00Z') ok();
   else fail(`prView createdAt wrong: ${view.createdAt}`);
+  if (view.updatedAt === '2026-09-02T00:00:00Z') ok();
+  else fail(`prView updatedAt wrong: ${view.updatedAt}`);
 }
 
 // not-found surfaces as PrNotFound.
 {
   const spawnFn = buildSpawn({
     'remote get-url origin': GH_ORIGIN,
-    'pr view 999 --repo foo/bar --json number,url,state,title,mergeable,mergeStateStatus,reviewDecision,headRefName,baseRefName,isDraft,mergedAt,createdAt':
+    'pr view 999 --repo foo/bar --json number,url,state,title,mergeable,mergeStateStatus,reviewDecision,headRefName,baseRefName,isDraft,mergedAt,createdAt,updatedAt':
       () => ({ status: 1, stdout: '', stderr: 'pull request not found' }),
   });
   const forge = createForge({ type: 'github' }, { spawnFn });
