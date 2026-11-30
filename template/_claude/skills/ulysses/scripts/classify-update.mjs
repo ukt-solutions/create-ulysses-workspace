@@ -809,13 +809,15 @@ export function classifyUpdate({ root, payload, baseline: baselineArg = null }) 
     // not a removed one.
     if (rel.startsWith('.claude/rules/') && rel.endsWith('.md') && skipSet.has(`${rel}.skip`)) continue;
     if (gitignored.has(rel)) continue;
+    // A file the workspace claims in localFiles is its own, whatever its kind:
+    // never a removal and never a stale test (gh:256).
+    if (isOwnedByWorkspace(rel, localFiles)) continue;
     // Test files never come from the npm tarball; the payload not carrying one
     // means the template's test suite moved on without this copy.
     if (rel.endsWith('.test.mjs')) {
       result.staleTests.push(rel);
       continue;
     }
-    if (isOwnedByWorkspace(rel, localFiles)) continue;
     // No baseline record means the template never shipped the file here —
     // the workspace's own, not a template removal. Marked so the skill
     // offers a workspace.localFiles entry instead of deletion; only a real
