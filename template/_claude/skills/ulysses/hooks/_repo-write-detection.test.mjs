@@ -274,7 +274,7 @@ try {
   const launcherHook = hookAt(fx2);
   // The hook answers with JSON; the warning is its additionalContext, a
   // string of lines.
-  const contextOf = (r) => { try { return JSON.parse(r.stdout).additionalContext || ''; } catch { return ''; } };
+  const contextOf = (r) => { try { return JSON.parse(r.stdout).hookSpecificOutput?.additionalContext || ''; } catch { return ''; } };
   const pointerLines = (r) => contextOf(r).split('\n').filter((l) => l.includes('/migrate-sessions'));
   const stillWarns = (r) => contextOf(r).includes(WARN);
   const edit = (file_path) => ({ tool_name: 'Edit', tool_input: { file_path } });

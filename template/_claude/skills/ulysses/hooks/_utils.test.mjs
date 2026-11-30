@@ -10,6 +10,7 @@ import { join, resolve } from 'path';
 import {
   configSummary,
   getWorkspaceRoot,
+  hookOutput,
   isHookDisabled,
   listLegacySessions,
 } from './_utils.mjs';
@@ -204,6 +205,21 @@ function assertEq(actual, expected, msg) {
   } finally {
     for (const root of roots) rmSync(root, { recursive: true, force: true });
   }
+}
+
+// hookOutput: the shape Claude Code reads context in (gh:239). The events
+// that take context get it under hookSpecificOutput with their own name;
+// nothing to say is {}; any other event keeps the top-level field.
+{
+  for (const event of ['SessionStart', 'PreToolUse', 'SubagentStart']) {
+    assertEq(JSON.stringify(hookOutput('note', event)),
+      JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: 'note' } }),
+      `${event} context is nested under hookSpecificOutput, naming the event`);
+  }
+  assertEq(JSON.stringify(hookOutput('', 'PreToolUse')), '{}', 'nothing to say is an empty object');
+  assertEq(JSON.stringify(hookOutput(undefined, 'SessionStart')), '{}', 'and so is no argument');
+  assertEq(JSON.stringify(hookOutput('note', 'PreCompact')), JSON.stringify({ additionalContext: 'note' }),
+    'an event without a documented context channel keeps the top-level field');
 }
 
 console.log(`Passed: ${passed}, Failed: ${failed}`);

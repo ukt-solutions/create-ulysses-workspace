@@ -61,14 +61,14 @@ async function quietly(fn) {
 }
 
 // The hook for a chat at `root`: its exit status and its additionalContext.
-function runHook(root) {
+function runHook(root, event = 'SessionStart') {
   const r = spawnSync(process.execPath, [join(HERE, 'workspace-update-check.mjs')], {
-    input: JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart' }),
+    input: JSON.stringify({ session_id: 's1', hook_event_name: event }),
     encoding: 'utf-8',
     env: { ...process.env, CLAUDE_PROJECT_DIR: root },
   });
   let context = null;
-  try { context = JSON.parse(r.stdout).additionalContext ?? ''; } catch { /* no JSON: the case says so */ }
+  try { context = JSON.parse(r.stdout).hookSpecificOutput?.additionalContext ?? ''; } catch { /* no JSON: the case says so */ }
   return { status: r.status, context, stdout: r.stdout, stderr: r.stderr };
 }
 
@@ -99,6 +99,16 @@ const scriptPaths = (text) => [...text.matchAll(/node (\.claude\/skills\/ulysses
     typeof run.context === 'string' && run.context.startsWith('MANDATORY:') && run.context.includes('workspace init payload'),
     JSON.stringify(run.context));
   check('it says not to proceed until initialization is complete', run.context.includes('until initialization is complete'));
+
+  // The same hook runs before every tool call (gh:239): there its context must
+  // name PreToolUse, or Claude Code does not read it.
+  const pre = runHook(root, 'PreToolUse');
+  const preOut = (() => { try { return JSON.parse(pre.stdout); } catch { return {}; } })();
+  check('on PreToolUse the context is nested under hookSpecificOutput naming PreToolUse',
+    preOut.hookSpecificOutput?.hookEventName === 'PreToolUse' && preOut.hookSpecificOutput.additionalContext.startsWith('MANDATORY:'),
+    pre.stdout.slice(0, 200));
+  const startOut = (() => { try { return JSON.parse(run.stdout); } catch { return {}; } })();
+  check('on SessionStart it names SessionStart', startOut.hookSpecificOutput?.hookEventName === 'SessionStart', run.stdout.slice(0, 200));
 
   // The path the hook names exists in the staged payload.
   const skills = namedSkills(root, run.context ?? '');
