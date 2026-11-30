@@ -1,6 +1,6 @@
 {
   "name": "@ulysses-ai/create-workspace",
-  "version": "1.0.0-rc.2",
+  "version": "1.0.0-rc.3",
   "description": "A workspace convention for Claude Code: tasks from issue to pull request, with handoffs and shared context as files in git",
   "keywords": [
     "claude",
