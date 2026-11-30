@@ -113,7 +113,7 @@ function writeCatalogs(root) {
 }
 
 function cleanup(root) {
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 const CURRENT = async () => ({ ok: true, json: async () => ({ latest: '0.1.0' }) });
@@ -291,13 +291,13 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
   // The directories every workspace has under .claude/ are rules and skills.
   // A workspace with no scripts directory of its own gets no warning: the
   // scripts, hooks and agents ship inside the Ulysses plugin, under skills/.
-  const pluginOnly = makeWorkspace({}, (r) => rmSync(join(r, '.claude', 'scripts'), { recursive: true, force: true }));
+  const pluginOnly = makeWorkspace({}, (r) => rmSync(join(r, '.claude', 'scripts'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const result = await audit(pluginOnly);
   assertEq(bySection(result, 'structure'), [], 'a workspace with no .claude/scripts/ of its own has no structure finding');
   assertEq(result.summary.warnings, 0, 'and no warning');
   cleanup(pluginOnly);
 
-  const noRules = makeWorkspace({}, (r) => rmSync(join(r, '.claude', 'rules'), { recursive: true, force: true }));
+  const noRules = makeWorkspace({}, (r) => rmSync(join(r, '.claude', 'rules'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   assertTrue(bySection(await audit(noRules), 'structure').some((f) => f.file === '.claude/rules'), 'a missing rules directory still warns');
   cleanup(noRules);
 }

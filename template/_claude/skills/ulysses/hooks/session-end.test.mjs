@@ -124,7 +124,7 @@ function snapshot(fx) {
 function withFixture(opts, fn) {
   const fx = makeWorkspace(opts);
   try { fn(fx); }
-  finally { try { rmSync(fx.base, { recursive: true, force: true, maxRetries: 3 }); } catch {} }
+  finally { try { rmSync(fx.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {} }
 }
 
 // === One end is one line, carrying what the hook was given ===
@@ -181,7 +181,7 @@ withFixture({ withUser: false }, (fx) => {
 
 // === A workspace that is not a git repository still gets its line ===
 withFixture({}, (fx) => {
-  rmSync(join(fx.ws, '.git'), { recursive: true, force: true });
+  rmSync(join(fx.ws, '.git'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   const r = runHook(fx, { session_id: 's1', reason: 'exit' });
   assertEq(r.status, 0, `the hook exits 0 outside a repository (stderr: ${r.stderr.trim().slice(0, 200)})`);
   assertEq(readLog(fx)[0]?.workspace_branch, 'unknown', 'with no branch to read, the field is "unknown"');

@@ -281,7 +281,7 @@ if (gitForHook.error || gitForHook.status !== 0) {
     try {
       fn(fx);
     } finally {
-      try { rmSync(fx.base, { recursive: true, force: true, maxRetries: 3 }); } catch {}
+      try { rmSync(fx.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
     }
   }
 

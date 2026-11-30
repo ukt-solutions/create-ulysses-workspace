@@ -120,7 +120,7 @@ assertEq(dropInclude(addInclude(CLAUDE_MD.replace(/\n/g, '\r\n'))), CLAUDE_MD.re
   write(root);
   writeFileSync(join(root, 'CODEBASE.md'), `${readFileSync(join(root, 'CODEBASE.md'), 'utf8')}\nMy note.\n`);
   assertEq(check(root).stale, true, 'a hand edit reads as stale, because regenerating overwrites it');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // write names a small repo explicitly; an unknown or uncloned one is refused
@@ -132,17 +132,17 @@ assertEq(dropInclude(addInclude(CLAUDE_MD.replace(/\n/g, '\r\n'))), CLAUDE_MD.re
   assertEq(readFileSync(join(root, 'CODEBASE.md'), 'utf8').includes('- `Makefile`'), true, 'a presence-only manifest is listed as an entry point');
   assertThrows(() => write(root, ['nope']), /no repo "nope"/, 'an unknown repo is refused');
   assertThrows(() => write(root, ['absent']), /cannot list/, 'an uncloned repo is refused');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // nothing qualifies: write refuses rather than writing an empty map
 {
   const root = workspace();
-  rmSync(join(root, 'repos', 'big'), { recursive: true, force: true });
+  rmSync(join(root, 'repos', 'big'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   assertEq(check(root).bytes, 0, 'with no qualifying repo there is nothing to size');
   assertThrows(() => write(root), /no repo has 300/, 'write with no qualifying repo is refused');
   assertEq(existsSync(join(root, 'CODEBASE.md')), false, 'and writes nothing');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // decline records the no, keeping CRLF; write clears it
@@ -155,7 +155,7 @@ assertEq(dropInclude(addInclude(CLAUDE_MD.replace(/\n/g, '\r\n'))), CLAUDE_MD.re
   assertEq(check(root).declined, true, 'check reports the refusal');
   write(root);
   assertEq('codebaseMap' in JSON.parse(readFileSync(join(root, 'workspace.json'), 'utf8')).workspace, false, 'a later write clears the refusal');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // --repos: a worktree root with no repos/ of its own reads the launcher's clones
@@ -169,8 +169,8 @@ assertEq(dropInclude(addInclude(CLAUDE_MD.replace(/\n/g, '\r\n'))), CLAUDE_MD.re
   assertEq(check(worktree, reposDir).repos[0].qualifies, true, 'with --repos it reads the launcher\'s');
   assertEq(write(worktree, [], reposDir).repos, ['big'], 'and writes the map into the worktree');
   assertEq(existsSync(join(worktree, 'CODEBASE.md')) && !existsSync(join(launcher, 'CODEBASE.md')), true, 'into the worktree only');
-  rmSync(launcher, { recursive: true, force: true });
-  rmSync(worktree, { recursive: true, force: true });
+  rmSync(launcher, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  rmSync(worktree, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // the map is deterministic, and sectionsOf reads its sections back exactly
@@ -201,7 +201,7 @@ assertEq(dropInclude(addInclude(CLAUDE_MD.replace(/\n/g, '\r\n'))), CLAUDE_MD.re
   assertEq(r.bytes > 0, true, 'and check sizes the generated map that would replace it');
   assertEq(write(root).repos, ['big'], 'write replaces the stub with a generated map');
   assertEq(readFileSync(join(root, 'CODEBASE.md'), 'utf8').includes('<!-- fill in -->'), false, 'leaving none of the stub');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // remove: the map and its include go together; a second remove is a no-op
@@ -211,7 +211,7 @@ assertEq(dropInclude(addInclude(CLAUDE_MD.replace(/\n/g, '\r\n'))), CLAUDE_MD.re
   assertEq(remove(root), { removed: true, includeRemoved: true }, 'remove deletes the map and its include');
   assertEq([existsSync(join(root, 'CODEBASE.md')), readFileSync(join(root, 'CLAUDE.md'), 'utf8')], [false, CLAUDE_MD], 'CLAUDE.md is back as it was');
   assertEq(remove(root), { removed: false, includeRemoved: false }, 'a second remove changes nothing');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // a repo that crosses the threshold after the map exists is reported uncovered
@@ -222,7 +222,7 @@ assertEq(dropInclude(addInclude(CLAUDE_MD.replace(/\n/g, '\r\n'))), CLAUDE_MD.re
   assertEq([r.stale, r.uncovered], [false, ['big']], 'a qualifying repo the map leaves out is uncovered, and the map is not stale for it');
   assertEq(write(root, ['big', 'small']).repos, ['big', 'small'], 'naming both adds it, in workspace.json order');
   assertEq(check(root).uncovered, [], 'and then nothing is uncovered');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // a covered repo that is not cloned here keeps its section and is not stale
@@ -230,7 +230,7 @@ assertEq(dropInclude(addInclude(CLAUDE_MD.replace(/\n/g, '\r\n'))), CLAUDE_MD.re
   const root = workspace();
   write(root, ['big', 'small']);
   const smallSection = sectionsOf(readFileSync(join(root, 'CODEBASE.md'), 'utf8')).get('small');
-  rmSync(join(root, 'repos', 'small'), { recursive: true, force: true });
+  rmSync(join(root, 'repos', 'small'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   const r = check(root);
   assertEq([r.stale, r.uncloned], [false, ['small']], 'an uncloned covered repo is reported, and does not make the map stale');
   writeFileSync(join(root, 'repos', 'big', 'extra.txt'), '1\n');
@@ -239,7 +239,7 @@ assertEq(dropInclude(addInclude(CLAUDE_MD.replace(/\n/g, '\r\n'))), CLAUDE_MD.re
   assertEq(write(root, ['big', 'small']).repos, ['big', 'small'], 'regenerating with the uncloned repo named succeeds');
   assertEq(sectionsOf(readFileSync(join(root, 'CODEBASE.md'), 'utf8')).get('small'), smallSection, 'and keeps its section word for word');
   assertEq(check(root).stale, false, 'after which the map is current');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 console.log(`${passed} passed, ${failed} failed`);

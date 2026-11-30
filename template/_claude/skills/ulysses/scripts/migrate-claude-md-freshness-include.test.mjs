@@ -28,7 +28,7 @@ function assertTrue(cond, msg) {
 
 function withTemp(fn) {
   const dir = mkdtempSync(join(tmpdir(), 'claude-md-mig-'));
-  try { fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+  try { fn(dir); } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
 // Run the script as a CLI. `scriptPath` lets tests point at a copy nested in

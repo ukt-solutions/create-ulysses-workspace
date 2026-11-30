@@ -53,7 +53,7 @@ console.log('# counts CLAUDE.md and rules, excludes .md.skip');
     assert(!m.files.some((f) => f.path.endsWith('.skip')), '.md.skip must be excluded');
     assert(m.files[0].bytes >= m.files[1].bytes, 'files must be sorted by bytes desc');
     assert(m.totalTokens === Math.round(150 / BYTES_PER_TOKEN), 'token estimate');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
 console.log('# @-imports are followed transitively, relative to the importing file');
@@ -75,7 +75,7 @@ console.log('# @-imports are followed transitively, relative to the importing fi
     // facts.md   = 30
     assert(m.totalBytes === 24 + 35 + 30, `total was ${m.totalBytes}`);
     assert(m.files.some((f) => f.kind === 'import'), 'imports tagged with kind=import');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
 console.log('# an import cycle terminates and counts each file once');
@@ -90,7 +90,7 @@ console.log('# an import cycle terminates and counts each file once');
     const bCount = m.files.filter((f) => f.path === 'b.md').length;
     assert(aCount === 1, `a.md counted ${aCount} times`);
     assert(bCount === 1, `b.md counted ${bCount} times`);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
 console.log('# a missing import is skipped and recorded');
@@ -103,7 +103,7 @@ console.log('# a missing import is skipped and recorded');
     assert(m.missingImports.includes('nope.md'), 'dangling import recorded');
     assert(m.files.some((f) => f.path === 'real.md'), 'resolvable sibling still counted');
     assert(!m.files.some((f) => f.path === 'nope.md'), 'missing file not counted');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
 console.log('# CLAUDE.local.md is excluded from the shared total');
@@ -116,7 +116,7 @@ console.log('# CLAUDE.local.md is excluded from the shared total');
     assert(m.totalBytes === 10, `shared total polluted by local: ${m.totalBytes}`);
     assert(m.local.totalBytes === 500, `local total was ${m.local.totalBytes}`);
     assert(!m.files.some((f) => f.path === 'CLAUDE.local.md'), 'local file must not be in files[]');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
 console.log('# projectCost charges each destination correctly');
@@ -137,7 +137,7 @@ console.log('# projectCost charges each destination correctly');
     assert(projectCost(m, N, 'rule').newTotalBytes === 1000 + N, 'new total adds the delta');
     assert(typeof projectCost(m, N, 'rule').note === 'string', 'projection carries a note');
     throws(() => projectCost(m, N, 'bogus'), 'unknown destination must throw');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
 console.log('# parseArgs validates --add / --as pairing');
@@ -175,8 +175,8 @@ console.log('# measure does not depend on process.cwd() and writes nothing (gh:1
     assert(readdirSync(elsewhere).length === 0, 'measure() must not write into cwd');
   } finally {
     process.chdir(originalCwd);
-    rmSync(root, { recursive: true, force: true });
-    rmSync(elsewhere, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(elsewhere, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -189,7 +189,7 @@ console.log('# an empty workspace measures zero without throwing');
     assert(m.percentOfWindow === 0, 'empty workspace is 0%');
     assert(Array.isArray(m.files) && m.files.length === 0, 'no files');
     assert(m.conditional.totalBytes === 0 && m.conditional.files.length === 0, 'no conditional files');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
 console.log('# frontmatterHasPaths detects a top-level paths: key, and only there');
@@ -225,7 +225,7 @@ console.log('# rules with paths: frontmatter are conditional and excluded from t
     assert(m.conditional.files.length === 1, 'exactly one conditional rule');
     assert(m.conditional.files[0].kind === 'rule-scoped', 'conditional rule tagged rule-scoped');
     assert(m.conditional.totalBytes === scoped.length, 'conditional subtotal is the scoped rule alone');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
 console.log('# readBudget reads workspace.alwaysLoadedBudgetBytes');
@@ -242,7 +242,7 @@ console.log('# readBudget reads workspace.alwaysLoadedBudgetBytes');
     assert(readBudget(root) === null, 'non-numeric field -> null');
     write(root, 'workspace.json', 'not json{');
     throws(() => readBudget(root), 'malformed workspace.json throws rather than hiding the budget');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
 console.log('# projectCost reports the budget outcome of an addition');
@@ -258,7 +258,7 @@ console.log('# projectCost reports the budget outcome of an addition');
     assert(projectCost(m, 99999, 'rule-scoped', 2000).overBudgetAfter === false, 'rule-scoped addition stays free');
     const unbudgeted = projectCost(m, 4000, 'rule');
     assert(!('overBudgetAfter' in unbudgeted) && !('budgetBytes' in unbudgeted), 'no budget -> no budget fields');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
 console.log('# parseArgs accepts --budget');
@@ -303,7 +303,7 @@ console.log('# CLI: budget line, exit codes, and --budget override');
     assert(json.budget === 50, 'json carries the budget');
     assert(json.overBudget === true, 'json carries overBudget');
     assert(Array.isArray(json.conditional.files) && json.conditional.files.length === 1, 'json carries the conditional list');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

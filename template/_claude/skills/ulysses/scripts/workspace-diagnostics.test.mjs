@@ -50,7 +50,7 @@ function tmpRoot(prefix) {
 }
 
 function cleanup(...dirs) {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  for (const d of dirs) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 function writeTranscript(projectsDir, sessionId, records) {
@@ -615,7 +615,7 @@ console.log('# the Claude Code hosting the workspace');
   const env = { ...process.env, HOME: home, USERPROFILE: home };
   const found = spawnSync(process.execPath, [script, '--claude-version', '--root', root], { encoding: 'utf8', env });
   assertEq([found.status, found.stdout, found.stderr], [0, '{"version":"2.1.77"}\n', ''], '--claude-version prints the version as JSON and nothing else');
-  rmSync(projectsDir, { recursive: true, force: true });
+  rmSync(projectsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   const none = spawnSync(process.execPath, [script, '--claude-version', '--root', root], { encoding: 'utf8', env });
   assertEq([none.status, none.stdout], [0, '{"version":null}\n'], '--claude-version prints null when no transcript carries a version');
   // The flag is a mode of its own: no report follows it.

@@ -83,7 +83,7 @@ console.log('# classify-update');
   assertEq(result.new, ['.claude/skills/new-skill/SKILL.md'], 'new lists uninstalled files, sorted');
   assertEq(result.identical, ['.claude/skills/kept/SKILL.md', '.claudeignore'], 'identical lists byte-equal files, sorted');
   assertEq(result.differs, ['.claude/hooks/session-start.mjs'], 'differs lists locally modified files');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 2. templates, _gitignore, and the manifest are excluded — they install
@@ -102,7 +102,7 @@ console.log('# classify-update');
   assertEq(result.new, [], 'no template or metadata file classified as new');
   assertEq(result.identical, [], 'nothing identical');
   assertEq(result.differs, [], 'nothing differs');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 3. missing payload → throws with the payload path named
@@ -116,7 +116,7 @@ console.log('# classify-update');
   }
   assertTrue(threw !== null, 'missing payload throws');
   assertTrue(threw.message.includes('.workspace-update'), 'error names the payload path');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 4. CLI from a payload-like nested location honors --root and defaults the
@@ -183,7 +183,7 @@ console.log('# classify-update');
     ],
     'CLI classifies the --root workspace',
   );
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 5. CLI with --payload pointing elsewhere classifies that payload
@@ -201,8 +201,8 @@ console.log('# classify-update');
   assertEq(r.status, 0, 'CLI exits 0 with explicit --payload');
   const parsed = JSON.parse(r.stdout);
   assertEq(parsed.new, ['.claude/scripts/helper.mjs'], 'explicit payload classified');
-  rmSync(root, { recursive: true, force: true });
-  rmSync(elsewhere, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  rmSync(elsewhere, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 6. activated: a .skip rule whose active twin is installed was deliberately
@@ -227,7 +227,7 @@ console.log('# classify-update');
   assertTrue(!result.new.includes('.claude/rules/optional.md.skip'), 'activated .skip is not new');
   assertTrue(!result.removed.includes('.claude/rules/optional.md'), 'the active rule is not removed');
   assertEq(result.new, ['.claude/rules/dormant.md.skip'], 'a rule the workspace never had stays new');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 7. removed: installed files with no payload counterpart, minus what the
@@ -255,7 +255,7 @@ console.log('# classify-update');
 
   const result = classifyUpdate({ root });
   assertEq(result.removed, ['.claude/hooks/legacy-hook.mjs'], 'removed lists only unowned missing counterparts');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 7b. gitignored files are machine-local, not removed-by-template
@@ -271,7 +271,7 @@ console.log('# classify-update');
 
   const result = classifyUpdate({ root });
   assertEq(result.removed, [], 'gitignored files are never removed');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 7c. a payload-dropped config file is the workspace's to keep: .mcp.json
@@ -285,7 +285,7 @@ console.log('# classify-update');
   const result = classifyUpdate({ root });
   assertEq(result.removed, [], 'a payload-dropped .mcp.json is never removed');
   assertEq(result.config, [], 'a payload-dropped .mcp.json carries no config entry');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 7d. removed-entry markers (gh:190): a removed hook that a workspace-only
@@ -335,7 +335,7 @@ console.log('# classify-update');
     { file: '.claude/hooks/worktree-create.mjs', referencedBy: ['settings.json hooks.PreToolUse', 'settings.json hooks.WorktreeCreate'] },
     { file: '.claude/skills/custom/SKILL.md', userOwned: true },
   ], 'removed hooks link their settings references; unrecorded files are userOwned; recorded ones stay plain');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 7d2. a registration spelled with backslashes, as a Windows operator may
@@ -370,7 +370,7 @@ console.log('# classify-update');
   assertEq(result.removed, [
     { file: '.claude/hooks/worktree-create.mjs', referencedBy: ['settings.json hooks.PreToolUse', 'settings.json hooks.WorktreeCreate'] },
   ], 'a backslash-spelled registration links the removed hook it runs');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 7e. without a baseline nothing can be inferred: every removal stays a
@@ -385,7 +385,7 @@ console.log('# classify-update');
 
   const result = classifyUpdate({ root });
   assertEq(result.removed, ['.claude/skills/custom/SKILL.md'], 'no baseline means plain removals, no userOwned markers');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 7f. an activated optional rule is template-shipped even though its baseline
@@ -411,7 +411,7 @@ console.log('# classify-update');
     { file: '.claude/rules/mine.md', userOwned: true },
     '.claude/rules/optional.md',
   ], 'the .skip baseline twin proves the template shipped an activated rule; unrecorded files stay userOwned');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 8. three-way classification with a baseline: a file the template changed
@@ -448,7 +448,7 @@ console.log('# classify-update');
   assertEq(result.differs, ['.claude/rules/core.md'], 'workspace≠baseline≠payload classifies as differs');
   assertEq(result.identical, ['.claudeignore'], 'workspace==payload classifies as identical regardless of baseline');
   assertTrue(!result.removed.includes('.claude/.template-baseline.json'), 'the baseline itself is never a removal');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 8b. no baseline (pre-v0.21 workspace): template changes land in differs —
@@ -464,7 +464,7 @@ console.log('# classify-update');
   assertTrue(!result.hasBaseline, 'hasBaseline false without a baseline');
   assertEq(result.updated, [], 'nothing classifies as updated without a baseline');
   assertEq(result.differs, ['.claude/hooks/session-start.mjs'], 'template change falls back to differs');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 8d. localOnly: the workspace holds a local edit to a file the template did
@@ -487,7 +487,7 @@ console.log('# classify-update');
   assertEq(result.localOnly, ['.claude/hooks/session-start.mjs'], 'local edit on an unchanged template file is localOnly');
   assertEq(result.differs, [], 'localOnly files are never differs');
   assertEq(result.updated, [], 'localOnly files are never updated');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 8e. deletedLocally: the baseline records a file, the payload still ships it,
@@ -510,7 +510,7 @@ console.log('# classify-update');
   assertEq(result.deletedLocally, ['.claude/hooks/session-start.mjs'], 'baseline-recorded missing file is deletedLocally');
   assertTrue(!result.new.includes('.claude/hooks/session-start.mjs'), 'deletedLocally files are never new');
   assertEq(result.new, ['.claude/skills/new-skill/SKILL.md'], 'a file the baseline never recorded stays new');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 8h. modification reasons (gh:194): a path registered in
@@ -577,7 +577,7 @@ console.log('# classify-update');
   assertTrue(!result.removed.some((e) => (typeof e === 'string' ? e : e.file) === '.claude/template-modifications.json'),
     'the registry file itself is never a removal');
   assertEq(result.legacyKeys, [], 'no legacy keys when workspace.json carries none');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 8h-b. a reason rides on a userOwned removed entry too, alongside its
@@ -600,7 +600,7 @@ console.log('# classify-update');
   assertEq(result.removed,
     [{ file: '.claude/skills/custom/SKILL.md', userOwned: true, reason: 'our team-specific skill' }],
     'a userOwned removal keeps its marker and gains the reason');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 8i. staleModifications (gh:194): a registration whose installed file now
@@ -647,7 +647,7 @@ console.log('# classify-update');
     'an absent registered file is a live deletion decision, not stale');
   assertTrue(!result.staleModifications.some((e) => e.file === '.claude/rules/kept.md'),
     'a still-edited registration is not stale');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 8i-b. non-file and escaped registry keys (gh:194 review): a key naming a
@@ -674,7 +674,7 @@ console.log('# classify-update');
     'directory keys and keys normalizing away never report stale — and never crash');
   assertEq(result.ignoredKeys, ['../CLAUDE.md'],
     'a key escaping .claude/ passes through as ignoredKeys');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 8j. registry localFiles exclude removals (gh:194), the legacy
@@ -720,7 +720,7 @@ console.log('# classify-update');
   assertEq(result.differs, ['.claude/hooks/session-start.mjs'], 'a broken registry attaches no reasons');
   assertEq(result.removed, [{ file: '.claude/skills/claimed/SKILL.md', unverifiable: true }],
     'a file only the broken registry could claim is never offered as a plain removal');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 8f. CRLF: an autocrlf checkout stores CRLF where the payload ships LF. All
@@ -736,7 +736,7 @@ console.log('# classify-update');
   assertEq(result.identical, ['.claude/hooks/session-start.mjs'], 'a CRLF checkout of an LF payload classifies as identical');
   assertEq(result.differs, [], 'line endings alone never read as local edits');
   assertEq(result.localOnly, [], 'line endings alone never read as local-only edits either');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 8g. a declined `updated` batch stays `updated`: writing the baseline keeps
@@ -769,7 +769,7 @@ console.log('# classify-update');
   assertEq(after.updated, ['.claude/hooks/session-start.mjs'], 'an unapplied update still presents as updated after the baseline rewrite');
   assertEq(after.differs, [], 'an unapplied update never demotes to differs');
   assertEq(after.localOnly, [], 'an unapplied update never demotes to localOnly');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 12. config: .mcp.json and .claude/settings.json are never classified by
@@ -829,7 +829,7 @@ console.log('# classify-update');
     assertTrue(!list.includes('.mcp.json') && !list.includes('.claude/settings.json'),
       'config files never appear in a content list');
   }
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 12b. config with no installed counterpart: nothing of the workspace's is
@@ -842,7 +842,7 @@ console.log('# classify-update');
   const result = classifyUpdate({ root });
   assertEq(result.config, [{ path: '.mcp.json', notInstalled: true }], 'a missing workspace config flags notInstalled');
   assertTrue(!result.new.includes('.mcp.json'), 'a missing config file is never new');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 12c. broken JSON on either side flags unparseable — the skill must ask,
@@ -860,7 +860,7 @@ console.log('# classify-update');
     { path: '.mcp.json', unparseable: true },
   ], 'unparseable configs are flagged, one per side');
   assertTrue(!result.differs.includes('.mcp.json'), 'an unparseable config is still never differs');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 12d. Array-valued config keys diff by ELEMENT: hooks event lists and
@@ -970,7 +970,7 @@ console.log('# classify-update');
     'a corrupt root baseline falls through to the reconstructed one');
   assertEq(result.updated, ['.claude/hooks/session-start.mjs'],
     'the reconstructed baseline classifies after a corrupt root file');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 14. implicitDefaults (gh:190): the canonical budget was an implicit default
@@ -1038,7 +1038,7 @@ console.log('# classify-update');
   const baseline = JSON.parse(readFileSync(join(root, '.claude', '.template-baseline.json'), 'utf8'));
   assertEq(baseline.files['.claude/hooks/session-start.mjs'], sha('// template v1\n'),
     'a declined update keeps its old hash from the payload reconstructed baseline');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 8c. staleTests: *.test.mjs under .claude/ with no payload counterpart are
@@ -1061,7 +1061,7 @@ console.log('# classify-update');
   assertEq(result.staleTests, ['.claude/scripts/helper.test.mjs'], 'staleTests lists orphaned test files only');
   assertEq(result.removed, [], 'test files are never template removals');
   assertTrue(result.identical.includes('.claude/scripts/current.test.mjs'), 'a payload-carried test classifies normally');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 8d. A test the workspace claims in the registry's localFiles is its own:
@@ -1083,7 +1083,7 @@ console.log('# classify-update');
   assertEq(result.staleTests, ['.claude/scripts/helper.test.mjs'], 'a claimed test is not stale; an unclaimed one still is');
   assertTrue(!result.removed.some((e) => (typeof e === 'string' ? e : e.file) === '.claude/scripts/own-token.test.mjs'),
     'a claimed test is not a removal either');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 9. CLI --write-baseline: records the payload hashes (the template's content,
@@ -1122,7 +1122,7 @@ console.log('# classify-update');
   assertEq(result.localOnly, ['.claude/hooks/session-start.mjs'], 'kept local edit reads as localOnly against the payload-hash baseline');
   assertEq(result.differs, [], 'nothing reads as differs');
   assertEq(result.updated, [], 'nothing reads as updated');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 10. mergeClaudeMd — template lines update, workspace lines survive
@@ -1357,7 +1357,7 @@ console.log('# classify-update');
       assertEq([out.droppedIncludes, out.missingIncludes], [['CODEBASE.md'], []], 'with no code map, @CODEBASE.md is dropped and named, never reported missing');
       assertTrue(!out.claudeMd.includes('@CODEBASE.md'), 'and the merged text no longer carries it');
     }
-    rmSync(ws, { recursive: true, force: true });
+    rmSync(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // same drop under CRLF: stripping the line must not rewrite the file's EOLs
@@ -1382,8 +1382,8 @@ console.log('# classify-update');
   assertEq(parsed5.droppedIncludes, ['workspace.json'], 'CRLF retires the include too');
   assertTrue(!/[^\r]\n/.test(parsed5.claudeMd), 'no bare LF sneaks into the CRLF result');
   assertTrue(!parsed5.claudeMd.includes('@workspace.json'), 'the retired include is gone under CRLF as well');
-  rmSync(retired, { recursive: true, force: true });
-  rmSync(crlf, { recursive: true, force: true });
+  rmSync(retired, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  rmSync(crlf, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   // Retired prose. A line the template shipped in an earlier version, no
   // longer carries, and that is no longer true would otherwise be kept as a
@@ -1458,7 +1458,7 @@ console.log('# classify-update');
   assertTrue(wordForWord.claudeMd.includes(reworded), 'a copy the workspace reworded is its own line and survives');
   assertTrue(wordForWord.claudeMd.includes('- This root is the launcher — all work happens in task worktrees'),
     "the template's replacement is what remains");
-  rmSync(wordForWord.root, { recursive: true, force: true });
+  rmSync(wordForWord.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   // By shape: the session lifecycle's four lines, exactly as the templates
   // shipped them. Kept, they would advertise skills that no longer exist and
@@ -1493,7 +1493,7 @@ console.log('# classify-update');
   assertEq(lifecycle.claudeMd.split('\n').filter((l) => l === newCompactLine).length, 1,
     "the template's reworded compaction line is there once, with no stale copy beside it");
   assertTrue(!lifecycle.claudeMd.includes('session.md'), 'nothing in the merged file names a session tracker');
-  rmSync(lifecycle.root, { recursive: true, force: true });
+  rmSync(lifecycle.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   // By shape, across small wording differences: another description,
   // argument hint, bullet character, separator and tail.
@@ -1509,7 +1509,7 @@ console.log('# classify-update');
   for (const line of [rewordedPause, rewordedSync, rewordedSession]) {
     assertTrue(!rewordedLines.claudeMd.includes(line), `reworded, and still retired: ${line}`);
   }
-  rmSync(rewordedLines.root, { recursive: true, force: true });
+  rmSync(rewordedLines.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   // Never a line of the workspace's own. Prose that mentions a removed skill
   // is not an entry; neither is a sentence that merely starts with one; and
@@ -1544,7 +1544,7 @@ console.log('# classify-update');
   for (const line of ours) {
     assertTrue(own.claudeMd.includes(line), `a line of the workspace's own survives: ${line}`);
   }
-  rmSync(own.root, { recursive: true, force: true });
+  rmSync(own.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   // A skill entry the template still ships is replaced rather than retired.
   // Both /start-work lines once promised a session the skill does not
@@ -1568,7 +1568,7 @@ console.log('# classify-update');
     [startQuick, startSkill], 'each /start-work entry takes the template\'s wording, once');
   assertTrue(!staleStart.claudeMd.includes('resume an existing session') && !staleStart.claudeMd.includes('`work-sessions/` session'),
     'no copy survives beside it still promising a session');
-  rmSync(staleStart.root, { recursive: true, force: true });
+  rmSync(staleStart.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   // A payload whose template still ships the lines merges them like any
   // other template line: retiring is the template's statement, not this
@@ -1598,7 +1598,7 @@ console.log('# classify-update');
   for (const line of stillShipped) {
     assertEq(older.claudeMd.split('\n').filter((l) => l === line).length, 1, `it merges like any other template line: ${line}`);
   }
-  rmSync(older.root, { recursive: true, force: true });
+  rmSync(older.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   // Under CRLF the drop leaves the file's other EOLs alone.
   const proseCrlf = mergeWith(
@@ -1612,7 +1612,7 @@ console.log('# classify-update');
   }
   assertTrue(!/[^\r]\n/.test(proseCrlf.claudeMd), 'no bare LF sneaks into the CRLF result');
   assertTrue(proseCrlf.claudeMd.includes('- Ours, kept.'), 'the workspace line beside them survives');
-  rmSync(proseCrlf.root, { recursive: true, force: true });
+  rmSync(proseCrlf.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   // no template in the payload → named error
   const bare = setupWorkspace();
@@ -1624,9 +1624,9 @@ console.log('# classify-update');
   );
   assertEq(r2.status, 1, 'missing CLAUDE.md.tmpl exits 1');
   assertTrue(r2.stderr.includes('CLAUDE.md.tmpl'), 'error names the missing template');
-  rmSync(root, { recursive: true, force: true });
-  rmSync(gained, { recursive: true, force: true });
-  rmSync(bare, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  rmSync(gained, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  rmSync(bare, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 
@@ -1883,7 +1883,7 @@ console.log('# classify-update');
     assertTrue(existsSync(join(root, '.claude', 'skills')) && existsSync(join(root, '.claude', 'hooks', 'other.mjs')), 'and so is everything of the workspace’s own');
   });
 
-  for (const root of roots) rmSync(root, { recursive: true, force: true });
+  for (const root of roots) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 
@@ -2041,7 +2041,7 @@ console.log('# classify-update');
     }
     assertTrue(existsSync(join(root, legacy('skills/aside/SKILL.md'))) && !existsSync(join(root, plugin('skills/aside/SKILL.md'))),
       'movedUnedited: classifying moves nothing');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- movedLocalEditTemplateUnchanged ----
@@ -2055,7 +2055,7 @@ console.log('# classify-update');
       { file: plugin('skills/braindump/SKILL.md'), from: legacy('skills/braindump/SKILL.md'), kind: 'localOnly' },
       'movedLocalEditTemplateUnchanged: a local edit to an unchanged file is moved as localOnly');
     assertMovedInNoPlainList(result, 'movedLocalEditTemplateUnchanged');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- movedEditedBothSides ----
@@ -2075,7 +2075,7 @@ console.log('# classify-update');
     assertEq(movedFrom(withReason, 'skills/handoff/SKILL.md'),
       { file: plugin('skills/handoff/SKILL.md'), from: legacy('skills/handoff/SKILL.md'), kind: 'differs', reason: 'our handoff flow' },
       'movedEditedBothSides: the reason registered for the old path follows the file');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- movedDeletedLocally ----
@@ -2089,7 +2089,7 @@ console.log('# classify-update');
       { file: plugin('skills/promote/SKILL.md'), from: legacy('skills/promote/SKILL.md'), kind: 'deletedLocally' },
       'movedDeletedLocally: a file deleted here is moved as deletedLocally');
     assertEq(result.deletedLocally, [], 'movedDeletedLocally: it is not in the plain deletedLocally list too');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- movedCrlfIsUnedited ----
@@ -2107,7 +2107,7 @@ console.log('# classify-update');
     const edited = classifyUpdate({ root });
     assertEq(movedFrom(edited, 'scripts/team-roster.mjs')?.kind, 'localOnly',
       'movedCrlfIsUnedited: a real edit on top of CRLF is still seen for what it is');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- movedDiffersWithoutBase ----
@@ -2121,7 +2121,7 @@ console.log('# classify-update');
     const result = classifyUpdate({ root });
     assertEq(movedFrom(result, 'skills/handoff/SKILL.md')?.kind, 'differs',
       'movedDiffersWithoutBase: with no base the entry is differs');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- userOwnedSkillStays ----
@@ -2141,7 +2141,7 @@ console.log('# classify-update');
       'userOwnedSkillStays: it is not a plain removal — it is the workspace\'s own');
     assertTrue(existsSync(join(root, legacy('skills/my-skill/SKILL.md'))) && readFileSync(join(root, legacy('skills/my-skill/SKILL.md')), 'utf8') === '# mine\n',
       'userOwnedSkillStays: and it is where it was, as it was');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- the hook registrations ----
@@ -2181,7 +2181,7 @@ console.log('# classify-update');
       keep: [],
       askAllOff: false,
     }, "retireShippedHooks: every registration of a shipped hook is retired, by event and index; nothing else moves, and the all-off question is not this workspace's");
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- retireWithoutBase ----
@@ -2197,7 +2197,7 @@ console.log('# classify-update');
       'retireWithoutBase: every shipped registration is retired with no base to compare against');
     assertEq([result.hookMigration.changed, result.hookMigration.disable, result.hookMigration.keep], [[], [], []],
       'retireWithoutBase: nothing can be called changed, and every shipped hook is still registered');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- removedHookBecomesDisabled ----
@@ -2214,7 +2214,7 @@ console.log('# classify-update');
       'removedHookBecomesDisabled: a shipped hook with no registration left is reported to be disabled');
     assertEq(asRegistrations(result.hookMigration.retire), SHIPPED_REGISTRATIONS.slice(0, 4),
       'removedHookBecomesDisabled: the four registrations that remain are still retired');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- changedMatcherIsChanged ----
@@ -2265,7 +2265,7 @@ console.log('# classify-update');
     assertEq(readJson(fx.root, '.claude/settings.json').hooks, {
       PreToolUse: [{ hooks: [keptHook('repo-write-detection'), keptHook('bash-output-advisory')], matcher: 'Write|Edit' }],
     }, 'changedMatcherIsChanged: they stay in their group, matcher and all, while the third and SessionStart\'s registrations are retired');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- a group matcher that matches what shipped is no change ----
@@ -2276,7 +2276,7 @@ console.log('# classify-update');
     const result = classifyUpdate({ root: fx.root });
     assertEq(result.hookMigration.changed, [], 'a group matcher the base also carries is what shipped: nothing is changed');
     assertEq(asRegistrations(result.hookMigration.retire), SHIPPED_REGISTRATIONS, 'and every registration is retired as usual');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- a matcher on both sides, another one on each ----
@@ -2290,7 +2290,7 @@ console.log('# classify-update');
     assertEq(result.hookMigration.changed.map((entry) => entry.matcher),
       [{ workspace: 'Write|Edit', base: 'Edit' }, { workspace: 'Write|Edit', base: 'Edit' }, { workspace: 'Write|Edit', base: 'Edit' }],
       'a matcher the base also carries is named on both sides of each changed entry');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- changedTimeoutIsChanged ----
@@ -2314,7 +2314,7 @@ console.log('# classify-update');
     assertEq(result.hookMigration.disable, [], 'changedTimeoutIsChanged: it counts as registered — the hook is not disabled');
     assertTrue(!('matcher' in result.hookMigration.changed[0]),
       'changedTimeoutIsChanged: the matchers are equal, so no matcher field is added');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- partialHookRemovalIsChanged ----
@@ -2339,7 +2339,7 @@ console.log('# classify-update');
       ['PreToolUse', 0, 'repo-write-detection'],
       ['PreToolUse', 1, 'bash-output-advisory'],
     ], 'partialHookRemovalIsChanged: the registration that remains is still retired, and the others with it');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- partial removal from a group that carried a matcher ----
@@ -2367,7 +2367,7 @@ console.log('# classify-update');
       ['PreToolUse', 0, 'repo-write-detection'],
       ['PreToolUse', 1, 'bash-output-advisory'],
     ], 'and the two kept in the group, its matcher unchanged, are retired');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- a shipped hook on an event of the workspace's own ----
@@ -2382,7 +2382,7 @@ console.log('# classify-update');
       'a shipped hook on an event the template never registered it on is changed, with no base');
     assertEq(asRegistrations(result.hookMigration.retire), SHIPPED_REGISTRATIONS,
       'and the registrations where the template put it are retired as before');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- userHookKept ----
@@ -2402,7 +2402,7 @@ console.log('# classify-update');
     assertEq(asRegistrations(result.hookMigration.retire), SHIPPED_REGISTRATIONS, 'userHookKept: the shipped ones are retired as before');
     assertTrue(result.removed.some((entry) => entry.file === legacy('hooks/my-guard.mjs') && entry.userOwned === true),
       'userHookKept: the hook file of the workspace\'s own is the workspace\'s, not a removal');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- no baseline: the payload's registration says what shipped ----
@@ -2441,7 +2441,7 @@ console.log('# classify-update');
       'a payload naming all four hooks: the two still registered are retired');
     assertEq(allFour.hookMigration.disable, ['repo-write-detection'],
       'with no baseline, a hook with no registration left is disabled when its old script is on disk, and not when the workspace never had it');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- already on the plugin ----
@@ -2453,14 +2453,14 @@ console.log('# classify-update');
   // is its own list's business.
   {
     const { root, payload } = setup029();
-    for (const key of Object.keys(SHIPPED_029)) rmSync(join(root, legacy(key)), { recursive: true, force: true });
+    for (const key of Object.keys(SHIPPED_029)) rmSync(join(root, legacy(key)), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     cpSync(join(payload, PLUGIN), join(root, PLUGIN), { recursive: true });
     editSettings(root, (settings) => { delete settings.hooks; });
     const result = classifyUpdate({ root });
     assertEq(result.moved, [], 'a workspace already on the plugin has nothing left to move');
     assertEq(result.hookMigration, { retire: [], disable: [], changed: [], keep: [], askAllOff: false },
       'already on the plugin: a stale baseline record of the old paths retires nothing and disables nothing');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- applying the move ----
@@ -2564,7 +2564,7 @@ console.log('# classify-update');
     const again = runCli(['--apply-moves', '--root', root]);
     assertEq([again.status, again.json.moved, again.json.skipped.map((entry) => entry.kind)], [0, [], ['differs', 'deletedLocally']],
       'applyMovesWritesAndDeletes: a second run moves nothing more');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- applyMovesRewritesRegistry ----
@@ -2618,8 +2618,8 @@ console.log('# classify-update');
     assertTrue(refused.stderr.includes('template-modifications.json'), 'applyMovesRewritesRegistry: the refusal names the registry');
     assertTrue(existsSync(join(broken.root, legacy('skills/aside/SKILL.md'))) && !existsSync(join(broken.root, plugin('skills/aside/SKILL.md'))),
       'applyMovesRewritesRegistry: nothing was moved');
-    rmSync(root, { recursive: true, force: true });
-    rmSync(broken.root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(broken.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- applyHookMigration ----
@@ -2682,7 +2682,7 @@ console.log('# classify-update');
     assertTrue(refused.stderr.includes('workspace.json'), 'applyHookMigration: the refusal names workspace.json');
     assertEq(readJson(broken.root, '.claude/settings.json').hooks.SessionStart[0].hooks.length, 2,
       'applyHookMigration: settings.json was not touched');
-    for (const r of [root, allShipped.root, broken.root]) rmSync(r, { recursive: true, force: true });
+    for (const r of [root, allShipped.root, broken.root]) rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- upgrade029to030 ----
@@ -2780,7 +2780,7 @@ console.log('# classify-update');
       'upgrade029to030: only the workspace\'s own skill is offered, and as its own');
     assertEq(after.localOnly.map(pathOf), [plugin('scripts/team-roster.mjs'), plugin('skills/handoff/SKILL.md')],
       'upgrade029to030: the two local edits are reported as local, at the plugin paths');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // A 0.29 workspace with the merge base staged and `edit` applied to its
@@ -2866,7 +2866,7 @@ console.log('# classify-update');
       assertEq([bytesOf(fx.root, '.claude/settings.json'), bytesOf(fx.root, 'workspace.json')], before,
         'unansweredChangedRefuses: settings.json and workspace.json are byte-identical — nothing was retired, disabled or rewritten');
     }
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- answeredAfterRefusalDisablesNothingWrongly ----
@@ -2894,7 +2894,7 @@ console.log('# classify-update');
       'answeredAfterRefusalDisablesNothingWrongly: the answered run retires nine, keeps session-end, and disables that hook alone');
     assertEq(readJson(root, 'workspace.json').workspace.disabledHooks, ['session-end'],
       'answeredAfterRefusalDisablesNothingWrongly: disabledHooks contains only the kept hook');
-    for (const fx of [taken, { root }]) rmSync(fx.root, { recursive: true, force: true });
+    for (const fx of [taken, { root }]) rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- rerunAfterChangedDoesNotDisable ----
@@ -2925,7 +2925,7 @@ console.log('# classify-update');
       assertEq([repeated.status, bytesOf(root, 'workspace.json'), bytesOf(root, '.claude/settings.json')],
         [1, workspaceJsonAfterFirst, settingsAfterFirst], 'rerunAfterChangedDoesNotDisable: the same command again is refused with exit 1 and writes nothing');
       assertTrue(repeated.stderr.includes('names no changed registration in this pass'), 'rerunAfterChangedDoesNotDisable: the refusal says why');
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
 
     // The workspace's own registration is kept: it is rewritten to the
@@ -2943,7 +2943,7 @@ console.log('# classify-update');
       assertEq([second.status, second.json.retired, second.json.kept, second.json.disabled], [0, [], [], ['session-end']],
         'rerunAfterChangedDoesNotDisable: the second run retires nothing, rewrites nothing, and leaves the list as it was');
       assertEq(readFileSync(join(root, 'workspace.json'), 'utf8'), workspaceJsonAfterFirst, 'and workspace.json is unchanged');
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }
 
@@ -2971,7 +2971,7 @@ console.log('# classify-update');
       'crashBetweenWritesIsSafeToRerun: workspace.json is unchanged — the hook is listed once');
     assertEq(readJson(root, '.claude/settings.json').hooks, undefined,
       'crashBetweenWritesIsSafeToRerun: and no registration is left in settings.json');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- ownScriptKeyNotRewritten ----
@@ -2991,7 +2991,7 @@ console.log('# classify-update');
       { file: legacy('scripts/mine.mjs'), userOwned: true, reason: 'our helper, never shipped' },
       { file: legacy('skills/my-skill/SKILL.md'), userOwned: true },
     ], 'ownScriptKeyNotRewritten: the reason is still read for it, and it is still reported as the workspace\'s own');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- droppedScriptKeepsReason ----
@@ -3018,7 +3018,7 @@ console.log('# classify-update');
       'droppedScriptKeepsReason: the registry still names the file where it is');
     assertTrue(existsSync(join(root, legacy('scripts/gone.mjs'))),
       'droppedScriptKeepsReason: and the file stays — applying the move removes nothing but the old copies of moved files');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- noBaselineNoRewrite ----
@@ -3034,7 +3034,7 @@ console.log('# classify-update');
       'noBaselineNoRewrite: nothing moves, and no key is rewritten while nothing moved');
     assertEq(readJson(root, '.claude/template-modifications.json'), { modifications: { 'scripts/chat-record.mjs': 'our title format' } },
       'noBaselineNoRewrite: the registry is as it was');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- the engine carries out the hook answers ----
@@ -3077,7 +3077,7 @@ console.log('# classify-update');
       'pluginAnswerRetiresChanged: they are out of settings.json — both events are left with nothing and go, the hooks key with them — and the rest is as it was');
     assertEq(readJson(fx.root, 'workspace.json').workspace.disabledHooks, [],
       'pluginAnswerRetiresChanged: nothing is disabled — the list is written empty');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- keepAnswerRewritesAndDisables ----
@@ -3105,7 +3105,7 @@ console.log('# classify-update');
     }, 'keepAnswerRewritesAndDisables: it stays in the form it was written in — the cygpath fork and all, the path alone moved to the plugin\'s copy — with its timeout and status message');
     assertEq(readJson(fx.root, 'workspace.json').workspace.disabledHooks, ['bash-output-advisory', 'session-start'],
       'keepAnswerRewritesAndDisables: the hook removed before the update and the hook kept are both disabled, the plugin\'s copy');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- keepPreservesTrailingArgs ----
@@ -3119,7 +3119,7 @@ console.log('# classify-update');
     assertEq(readJson(fx.root, '.claude/settings.json').hooks, {
       SessionStart: [{ hooks: [{ ...oldHook('session-start', { timeout: 30000 }), command: command.replace('/.claude/hooks/', '/.claude/skills/ulysses/hooks/') }] }],
     }, 'keepPreservesTrailingArgs: only the path changes — the argument after the script stays, and the registration gains no args');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- keepPreservesProjectDirPrefix ----
@@ -3155,7 +3155,7 @@ console.log('# classify-update');
     }, 'keepPreservesProjectDirPrefix: each command keeps what came before the path, and its separators');
     assertEq([r.json.disabled, readJson(fx.root, 'workspace.json').workspace.disabledHooks], [names, names],
       'keepPreservesProjectDirPrefix: the four hooks are the ones disabled, each once');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- keepRewritesExecFormArgs ----
@@ -3184,8 +3184,8 @@ console.log('# classify-update');
     });
     assertEq(asRegistrations(classifyUpdate({ root: noBase.root }).hookMigration.retire), SHIPPED_REGISTRATIONS,
       'keepRewritesExecFormArgs: with no base an exec-form registration of a shipped hook is retired with the rest');
-    rmSync(fx.root, { recursive: true, force: true });
-    rmSync(noBase.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(noBase.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- keepRewritesEveryOccurrence ----
@@ -3207,7 +3207,7 @@ console.log('# classify-update');
       'node .claude/skills/ulysses/hooks/session-start.mjs --log .claude/skills/ulysses/hooks/session-start.mjs',
       ['.claude/skills/ulysses/hooks/repo-write-detection.mjs', '--hook', '.claude/skills/ulysses/hooks/repo-write-detection.mjs'],
     ], 'keepRewritesEveryOccurrence: every path in the command, and in each argument, is followed');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- keepOnAlreadyMovedIsNoop ----
@@ -3228,7 +3228,7 @@ console.log('# classify-update');
     assertEq([bare.status, bare.json.retired, bare.json.kept], [0, [], []], 'keepOnAlreadyMovedIsNoop: a run with no answer has nothing left to ask about');
     assertEq([bytesOf(fx.root, '.claude/settings.json'), bytesOf(fx.root, 'workspace.json')], after,
       'keepOnAlreadyMovedIsNoop: and still writes nothing');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- keepWinsOverPluginSameHook ----
@@ -3261,7 +3261,7 @@ console.log('# classify-update');
       PreToolUse: [{ hooks: [keptHook('workspace-update-check', { timeout: 30000 })] }],
     }, 'keepWinsOverPluginSameHook: each kept command keeps its own timeout, and only the kept hook is left');
     assertEq(r.json.disabled, ['workspace-update-check'], 'keepWinsOverPluginSameHook: the plugin\'s copy of the hook is the one disabled');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- hookMigrationPreservesCrlf ----
@@ -3285,14 +3285,14 @@ console.log('# classify-update');
     assertEq(bytesOf(fx.root, '.claude/settings.json'), crlf(`${JSON.stringify(settings029({
       SessionStart: [{ hooks: [{ ...oldHook('session-start', { timeout: 30000 }), timeout: 60000, command: followed(OLD_HOOK('session-start')) }] }],
     }), null, 2)}\n`), 'hookMigrationPreservesCrlf: settings.json loses its retired registrations and is still CRLF');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
     // An LF checkout stays LF.
     const lf = staged((settings) => { settings.hooks.SessionStart[0].hooks[1].timeout = 60000; });
     runCli(['--apply-hook-migration', '--root', lf.root, '--keep-hooks', 'session-start']);
     assertEq([bytesOf(lf.root, '.claude/settings.json').includes('\r'), bytesOf(lf.root, 'workspace.json').includes('\r')], [false, false],
       'hookMigrationPreservesCrlf: an LF checkout stays LF');
-    rmSync(lf.root, { recursive: true, force: true });
+    rmSync(lf.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- keepAnswerCoversBothEvents ----
@@ -3322,7 +3322,7 @@ console.log('# classify-update');
     }, 'keepAnswerCoversBothEvents: both are rewritten, each keeping its own command and timeout');
     assertEq(readJson(fx.root, 'workspace.json').workspace.disabledHooks, ['workspace-update-check'],
       'keepAnswerCoversBothEvents: the hook is listed once');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- the answers are checked before anything is written ----
@@ -3366,7 +3366,7 @@ console.log('# classify-update');
       assertEq([bytesOf(fx.root, '.claude/settings.json'), bytesOf(fx.root, 'workspace.json')], before,
         'pluginUnknownPairRefuses: settings.json and workspace.json are byte-identical');
     }
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- the options are modes' own, and are checked before anything is written ----
@@ -3389,7 +3389,7 @@ console.log('# classify-update');
     assertEq(readFileSync(join(fx.root, '.claude/settings.json'), 'utf8'), settingsBefore, 'and a refusal writes nothing');
     assertTrue(existsSync(join(fx.root, legacy('skills/aside/SKILL.md'))) && !existsSync(join(fx.root, plugin('skills/aside/SKILL.md'))),
       'and moves nothing');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- askAllOff ----
@@ -3410,7 +3410,7 @@ console.log('# classify-update');
     const after = classifyUpdate({ root });
     assertEq(after.hookMigration, { retire: [], disable: [], changed: [], keep: [{ event: 'SessionStart', index: 0 }], askAllOff: false },
       'askAllOffAfterMove: once the legacy hook scripts are gone, there is nothing the plugin would take over from');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- askAllOffStillTrueBeforeMigration ----
@@ -3430,7 +3430,7 @@ console.log('# classify-update');
     const config = readJson(root, 'workspace.json');
     putJson(root, 'workspace.json', { ...config, workspace: { ...config.workspace, disabledHooks: 'none' } });
     assertEq(classifyUpdate({ root }).hookMigration.askAllOff, true, 'askAllOffStillTrueBeforeMigration: a disabledHooks that is not an array is no mark');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- askAllOffFalseAfterMigrationBeforeMove ----
@@ -3452,7 +3452,7 @@ console.log('# classify-update');
     assertTrue(existsSync(join(root, legacy('hooks/session-start.mjs'))), 'askAllOffFalseAfterMigrationBeforeMove: the legacy scripts are still in place — the move has not run');
     assertEq(classifyUpdate({ root }).hookMigration, { retire: [], disable: [], changed: [], keep: [], askAllOff: false },
       'askAllOffFalseAfterMigrationBeforeMove: a rerun after the hook migration and before the move does not ask the all-off question');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- askAllOffFalseAfterAllKept ----
@@ -3466,7 +3466,7 @@ console.log('# classify-update');
       `askAllOffFalseAfterAllKept: the run keeps the changed registration (stderr: ${r.stderr.trim().slice(0, 200)})`);
     assertEq(classifyUpdate({ root }).hookMigration, { retire: [], disable: [], changed: [], keep: [{ event: 'SessionEnd', index: 0 }], askAllOff: false },
       'askAllOffFalseAfterAllKept: a rerun does not ask the all-off question');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- migrationAlwaysWritesDisabledHooksArray ----
@@ -3515,7 +3515,7 @@ console.log('# classify-update');
     assertEq(oddRun.status, 1, `migrationAlwaysWritesDisabledHooksArray: a disabledHooks that is not an array is refused (stderr: ${oddRun.stderr.trim().slice(0, 200)})`);
     assertTrue(oddRun.stderr.includes('disabledHooks'), 'migrationAlwaysWritesDisabledHooksArray: the refusal names the key');
     assertEq(snapshot(odd.root), oddBefore, 'migrationAlwaysWritesDisabledHooksArray: the value is not replaced and nothing was retired');
-    for (const dir of [root, idle.root, off.root, odd.root]) rmSync(dir, { recursive: true, force: true });
+    for (const dir of [root, idle.root, off.root, odd.root]) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- allOffAnswerDisablesEveryHook ----
@@ -3547,7 +3547,7 @@ console.log('# classify-update');
     assertEq(r.json.disabled.length, 9, 'and the output reports the list');
     assertEq(readJson(root, '.claude/settings.json').hooks.PostToolUse[0].hooks[0].command, 'echo "tool used"',
       'the workspace\'s own registration is not touched');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- allHooksOffRefusedWhenRegistered ----
@@ -3566,7 +3566,7 @@ console.log('# classify-update');
       assertEq(snapshot(fx.root), before, 'allHooksOffRefusedWhenRegistered: nothing was written');
       assertTrue(!('disabledHooks' in readJson(fx.root, 'workspace.json').workspace), 'allHooksOffRefusedWhenRegistered: no hook was disabled');
     }
-    for (const fx of [shipped, changed]) rmSync(fx.root, { recursive: true, force: true });
+    for (const fx of [shipped, changed]) rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- disableFilledWhenAllRegistrationsChanged ----
@@ -3591,7 +3591,7 @@ console.log('# classify-update');
     assertEq(result.hookMigration.disable, ['bash-output-advisory', 'session-start'],
       'disableFilledWhenAllRegistrationsChanged: the hooks removed before the update are named, changed registrations being a registration to act on');
     assertEq(result.hookMigration.askAllOff, false, 'and with registrations of shipped hooks present, the all-off question is not this workspace\'s');
-    rmSync(fx.root, { recursive: true, force: true });
+    rmSync(fx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- a shadow keeps the whole skill ----
@@ -3646,7 +3646,7 @@ console.log('# classify-update');
     const again = runCli(['--apply-moves', '--root', root, '--shadow', 'handoff']);
     assertEq([again.status, again.json.shadows, again.json.moved], [0, [], []], 'a second run has nothing left to do for it');
     assertEq(readJson(root, '.claude/template-modifications.json'), { localFiles: ['skills/handoff/**'] }, 'and the claim is listed once');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- shadowRewritesLegacyPaths ----
@@ -3678,7 +3678,7 @@ console.log('# classify-update');
       'a file in a subfolder is rewritten too, and what never moved is left alone');
     assertEq(readFileSync(join(root, plugin('skills/aside/checklists/review.md')), 'utf8'), '# the payload\'s review checklist\n',
       "the plugin's copy is the payload's, as shipped");
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- shadowLeavesWorkspaceOwnReferences ----
@@ -3718,7 +3718,7 @@ console.log('# classify-update');
     for (const rel of [legacy('scripts/my-helper.mjs'), legacy('agents/my-agent.md')]) {
       assertTrue(existsSync(join(root, rel)), `shadowLeavesWorkspaceOwnReferences: ${rel} is where the text says`);
     }
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- shadowRefusesUlysses ----
@@ -3732,7 +3732,7 @@ console.log('# classify-update');
       assertTrue(r.stderr.includes('--shadow') && r.stderr.includes('ulysses'), 'shadowRefusesUlysses: the refusal names the option and the plugin');
       assertEq(snapshot(root), before, 'shadowRefusesUlysses: nothing was written — the skill that is moving stays put too');
     }
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- shadowRefusesNonMovingSkill ----
@@ -3758,7 +3758,7 @@ console.log('# classify-update');
     const r = runCli(['--apply-moves', '--root', deleted, '--shadow', 'promote']);
     assertEq([r.status, r.json.shadows.map((shadow) => [shadow.skill, shadow.files.map((entry) => entry.kind)])], [0, [['promote', ['deletedLocally']]]],
       `shadowRefusesNonMovingSkill: a skill whose only file was deleted locally is still moving (stderr: ${r.stderr.trim().slice(0, 200)})`);
-    for (const dir of [root, deleted]) rmSync(dir, { recursive: true, force: true });
+    for (const dir of [root, deleted]) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- shadowRerunWhenClaimedIsNoop ----
@@ -3776,7 +3776,7 @@ console.log('# classify-update');
     assertEq([again.status, again.json], [0, { moved: [], skipped: [], shadows: [], registry: { rewritten: [], localFilesHits: [] } }],
       `shadowRerunWhenClaimedIsNoop: the second run exits 0 with nothing to do (stderr: ${again.stderr.trim().slice(0, 200)})`);
     assertEq(snapshot(root), before, 'shadowRerunWhenClaimedIsNoop: and writes nothing — the claim is listed once');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- shadowPreservesCrlf ----
@@ -3796,7 +3796,7 @@ console.log('# classify-update');
     }, null, 2)}\n`), 'shadowPreservesCrlf: the registry takes its claim and its rewritten key and is still CRLF');
     assertEq(bytesOf(root, legacy('skills/aside/SKILL.md')), skill.replace('.claude/scripts/', '.claude/skills/ulysses/scripts/'),
       'shadowPreservesCrlf: the shadow\'s markdown is rewritten in its own line endings');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- registryNonArrayLocalFilesRefuses ----
@@ -3818,7 +3818,7 @@ console.log('# classify-update');
       assertEq(r.status, 1, `registryNonArrayLocalFilesRefuses: exit 1 for ${what} (stderr: ${r.stderr.trim().slice(0, 200)})`);
       assertTrue(r.stderr.includes('template-modifications.json') && r.stderr.includes('localFiles'), `registryNonArrayLocalFilesRefuses: the refusal names the registry and the key, for ${what}`);
       assertEq(snapshot(root), before, `registryNonArrayLocalFilesRefuses: nothing was moved and the value was not replaced, for ${what}`);
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
 
     // Nothing to rewrite and no claim: the registry is not written, so the
@@ -3835,7 +3835,7 @@ console.log('# classify-update');
     const refused = runCli(['--apply-moves', '--root', shadowed, '--shadow', 'aside']);
     assertEq([refused.status, existsSync(join(shadowed, plugin('skills/aside/SKILL.md')))], [1, false],
       `registryNonArrayLocalFilesRefuses: a shadow claims the folder, so the run is refused (stderr: ${refused.stderr.trim().slice(0, 200)})`);
-    for (const dir of [root, shadowed]) rmSync(dir, { recursive: true, force: true });
+    for (const dir of [root, shadowed]) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- leftoverLegacyCopyIsFlagged ----
@@ -3883,7 +3883,7 @@ console.log('# classify-update');
     const r = runCli(['--apply-moves', '--root', root]);
     assertEq(readFileSync(join(root, legacy('scripts/chat-record.mjs')), 'utf8'), '// chat-record v1\n\n// ours\n',
       'leftoverLegacyCopyIsFlagged: --apply-moves does not delete a leftover, edited or not');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // ---- applyMovesKeepsCrlf ----
@@ -3929,7 +3929,7 @@ console.log('# classify-update');
       'applyMovesKeepsCrlf: an LF checkout stays LF');
     assertTrue(readFileSync(join(root, plugin('lib/blobs/logo.bin'))).equals(blob),
       'applyMovesKeepsCrlf: a binary file is written byte for byte');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 

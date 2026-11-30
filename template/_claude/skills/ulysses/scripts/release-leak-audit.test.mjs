@@ -53,7 +53,7 @@ function git(cwd, args) {
   return res.stdout;
 }
 
-const clean = (r) => rmSync(r, { recursive: true, force: true });
+const clean = (r) => rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
 // A gitFn for run() that delegates to real git under the isolated config,
 // matching the shape the script's own default gitFn has.

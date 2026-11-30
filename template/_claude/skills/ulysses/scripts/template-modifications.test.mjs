@@ -68,7 +68,7 @@ console.log('# template-modifications');
   }, 'modifications normalized to .claude/-relative keys, sorted');
   assertEq(mods.legacyKeys, [], 'no legacy keys when workspace.json carries none');
   assertEq(mods.parseError, null, 'a well-formed file parses clean');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 2. legacy fallback: workspace.json's workspace.localFiles array and the
@@ -86,7 +86,7 @@ console.log('# template-modifications');
   assertEq(mods.localFiles, ['skills/custom/**'], 'legacy localFiles read and normalized');
   assertEq(mods.modifications, { 'rules/core.md': 'our lint gate' }, 'legacy templateModifications read and normalized');
   assertEq(mods.legacyKeys, LEGACY_KEYS, 'both legacy keys reported while still in workspace.json');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 3. the file wins per modification path; localFiles union — a half-finished
@@ -114,7 +114,7 @@ console.log('# template-modifications');
     'rules/other.md': 'only in legacy',
   }, 'file wins per path; legacy-only paths survive');
   assertEq(mods.legacyKeys, LEGACY_KEYS, 'legacy keys report until removed from workspace.json');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 4. migration round-trip: moving both legacy keys into the file (and
@@ -139,7 +139,7 @@ console.log('# template-modifications');
   assertEq(after.localFiles, before.localFiles, 'localFiles survive the migration unchanged');
   assertEq(after.modifications, before.modifications, 'modifications survive the migration unchanged');
   assertEq(after.legacyKeys, [], 'after migration no legacy keys report');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 5. nothing registered anywhere: empty result, no error — the common
@@ -150,7 +150,7 @@ console.log('# template-modifications');
   const mods = readTemplateModifications(root);
   assertEq(mods, { localFiles: [], modifications: {}, ignoredKeys: [], legacyKeys: [], parseError: null },
     'absent file and absent legacy keys read as an empty registry');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 6. a file that doesn't parse: parseError carries the message, the content
@@ -165,7 +165,7 @@ console.log('# template-modifications');
   assertTrue(mods.parseError !== null && mods.parseError.length > 0, 'a broken file reports parseError');
   assertEq(mods.localFiles, ['skills/custom/**'], 'legacy data still applies when the file is broken');
   assertEq(mods.modifications, {}, 'a broken file contributes no modifications');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 7. junk tolerance: non-string entries and reasons, empty strings, and
@@ -191,7 +191,7 @@ console.log('# template-modifications');
   assertEq(mods.localFiles, ['skills/ok/**'], 'only usable localFiles entries survive');
   assertEq(mods.modifications, { 'rules/ok.md': 'fine' }, 'only string-reasoned modifications survive');
   assertEq(mods.parseError, null, 'junk fields are skipped, not parse errors');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 8. path normalization hardening (gh:194 review): Windows backslashes and
@@ -231,7 +231,7 @@ console.log('# template-modifications');
   }, 'modifications keys normalize from every tolerated form');
   assertEq(mods.ignoredKeys, ['..', '../.mcp.json', '../CLAUDE.md', '/etc/hosts', 'C:/tmp/x.md'],
     'keys escaping .claude/ report in ignoredKeys, sorted, from both fields and both sources');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 console.log('');

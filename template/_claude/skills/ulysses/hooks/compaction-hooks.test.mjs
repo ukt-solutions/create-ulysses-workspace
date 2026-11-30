@@ -49,7 +49,7 @@ function withWorkspace(workspace, fn) {
   try {
     fn({ ws, base, env });
   } finally {
-    try { rmSync(base, { recursive: true, force: true, maxRetries: 3 }); } catch {}
+    try { rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
   }
 }
 

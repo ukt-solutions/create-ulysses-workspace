@@ -63,7 +63,7 @@ function setupFixture() {
 }
 
 function cleanup(root) {
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 function gitInit(root) {
