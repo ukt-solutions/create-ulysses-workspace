@@ -1064,6 +1064,28 @@ console.log('# classify-update');
   rmSync(root, { recursive: true, force: true });
 }
 
+// 8d. A test the workspace claims in the registry's localFiles is its own:
+//     never listed as stale, so no update offers to delete it (gh:256).
+{
+  const root = setupWorkspace();
+  const payload = setupPayload(root);
+  writeFileSync(join(payload, '.claude', 'hooks', 'session-start.mjs'), '// template\n');
+  writeFileSync(join(root, '.claude', 'hooks', 'session-start.mjs'), '// template\n');
+  mkdirSync(join(root, '.claude', 'scripts'), { recursive: true });
+  writeFileSync(join(root, '.claude', 'scripts', 'own-token.test.mjs'), '// our own test\n');
+  writeFileSync(join(root, '.claude', 'scripts', 'helper.test.mjs'), '// stale\n');
+  writeFileSync(join(root, '.claude', 'template-modifications.json'), JSON.stringify({
+    localFiles: ['scripts/own-token.test.mjs'],
+    modifications: {},
+  }) + '\n');
+
+  const result = classifyUpdate({ root });
+  assertEq(result.staleTests, ['.claude/scripts/helper.test.mjs'], 'a claimed test is not stale; an unclaimed one still is');
+  assertTrue(!result.removed.some((e) => (typeof e === 'string' ? e : e.file) === '.claude/scripts/own-token.test.mjs'),
+    'a claimed test is not a removal either');
+  rmSync(root, { recursive: true, force: true });
+}
+
 // 9. CLI --write-baseline: records the payload hashes (the template's content,
 //    regardless of what the workspace holds) and prints a confirmation.
 {
