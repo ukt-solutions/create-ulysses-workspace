@@ -225,7 +225,10 @@ function createTaskWorktree(root, { repo, branch, base = null, gitFn = spawnSync
   // object, and run() throws on any error, which would turn "merely slow"
   // into a hard failure. The 10 s ceiling matches the session-start hook's
   // fetch budget; a failed or timed-out fetch just means a staler base.
-  gitFn('git', ['-C', repoDir, 'fetch', 'origin'], { encoding: 'utf8', timeout: 10000 });
+  // --prune drops the tracking ref of a branch deleted on the remote, so a
+  // new task of the same name starts from the base instead of resurrecting
+  // the dead branch's commits through the stale ref (gh:248).
+  gitFn('git', ['-C', repoDir, 'fetch', '--prune', 'origin'], { encoding: 'utf8', timeout: 10000 });
   run(gitFn, repoDir, ['worktree', 'prune']);
 
   // The base is a starting point, not a freshness guarantee: origin's
