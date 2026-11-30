@@ -3,7 +3,10 @@
 // configured token, failing closed. An injected spawnFn stands in for the
 // token command, gh and glab — no subprocess runs.
 // Run: node template/_claude/skills/ulysses/scripts/write-identity.test.mjs
-import { parseWriteIdentity, mintToken, IdentityError } from './write-identity.mjs';
+import { parseWriteIdentity, mintToken, preflightWriteIdentity, workspaceRootFrom, IdentityError } from './write-identity.mjs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { createForge } from './forges/interface.mjs';
 import { createTracker } from './trackers/interface.mjs';
 
@@ -35,6 +38,8 @@ function fakeSpawn({ token = (n) => ({ status: 0, stdout: `tok-${n}\n`, stderr: 
   return fn;
 }
 const writes = (spawn, cmd) => spawn.calls.filter((c) => c.cmd === cmd);
+// No minted token (tok-N) in a call's environment.
+const noToken = (c) => !Object.values(c.env ?? {}).some((v) => String(v).startsWith('tok-'));
 
 console.log('# parseWriteIdentity');
 {
@@ -65,6 +70,35 @@ console.log('# mintToken fails closed without leaking the token');
     (e) => e.code === 'IDENTITY_FAILED' && /no token/.test(e.message), 'empty output is a failure');
   throws(() => mintToken(TOKEN_CMD, { spawnFn: fakeSpawn({ token: () => ({ error: new Error('ENOENT'), status: null }) }) }),
     (e) => e.code === 'IDENTITY_FAILED' && /could not start/.test(e.message), 'a command that cannot start is a failure');
+  const timedOut = Object.assign(new Error('spawnSync mint-token ETIMEDOUT'), { code: 'ETIMEDOUT' });
+  throws(() => mintToken(TOKEN_CMD, { spawnFn: fakeSpawn({ token: () => ({ error: timedOut, status: null }) }) }),
+    (e) => e.code === 'IDENTITY_FAILED' && /did not finish within 30s/.test(e.message), 'a hung command times out as a failure');
+  throws(() => mintToken(TOKEN_CMD, { spawnFn: fakeSpawn({ token: () => ({ status: 0, stdout: 'warning: cache stale\ntok-x\n', stderr: '' }) }) }),
+    (e) => e.code === 'IDENTITY_FAILED' && /more than one line/.test(e.message) && !e.message.includes('tok-x'),
+    'a token with a warning line above it is refused, without echoing it');
+  throws(() => mintToken(['mint-token', '--client-secret', 's3cr3t'], { spawnFn: fakeSpawn({ token: () => ({ status: 1, stdout: '', stderr: '' }) }) }),
+    (e) => e.code === 'IDENTITY_FAILED' && e.message.includes("'mint-token'") && !e.message.includes('s3cr3t'),
+    'errors name the command, never its arguments');
+  const spy = fakeSpawn();
+  mintToken(TOKEN_CMD, { spawnFn: spy });
+  assert(spy.calls[0].cwd === workspaceRootFrom(), 'with no cwd given, the command runs from the workspace root');
+}
+
+console.log('# workspaceRootFrom and preflightWriteIdentity');
+{
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'write-identity-')));
+  try {
+    writeFileSync(join(root, 'workspace.json'), '{}\n');
+    mkdirSync(join(root, 'repos', 'app'), { recursive: true });
+    assert(workspaceRootFrom(join(root, 'repos', 'app')) === root, 'the nearest workspace.json above names the root');
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  const identity = parseWriteIdentity({ tokenCommand: TOKEN_CMD }, 'forge');
+  const quiet = fakeSpawn();
+  preflightWriteIdentity(identity, ['prMerge'], { spawnFn: quiet });
+  preflightWriteIdentity(null, ['prCreate'], { spawnFn: quiet });
+  assert(quiet.minted() === 0, 'a preflight for operations the identity does not cover mints nothing');
+  preflightWriteIdentity(identity, ['prCreate'], { spawnFn: quiet });
+  assert(quiet.minted() === 1, 'a covered operation mints once');
 }
 
 console.log('# GitHub forge: listed operations carry the token, others do not');
@@ -81,7 +115,7 @@ console.log('# GitHub forge: listed operations carry the token, others do not');
   assert(create.env?.GH_TOKEN === 'tok-1' && create.env?.GH_ENTERPRISE_TOKEN === 'tok-1', 'gh pr create runs with GH_TOKEN and GH_ENTERPRISE_TOKEN');
   await forge.prView({ id: 'foo/bar#7' });
   const view = writes(spawn, 'gh').find((c) => c.args[1] === 'view');
-  assert(!view.env || view.env.GH_TOKEN === undefined || view.env.GH_TOKEN === process.env.GH_TOKEN, 'an unlisted read runs as the logged-in account');
+  assert(noToken(view), 'an unlisted read runs as the logged-in account');
   await forge.prCreate({ title: 't2', head: 'h2', base: 'main' });
   assert(spawn.minted() === 2, 'a fresh token is minted per operation');
   assert(!spawn.calls.some((c) => c.args.some((a) => String(a).startsWith('tok-'))), 'the token never appears in argv');
@@ -122,7 +156,48 @@ console.log('# GitHub tracker: closeIssue comments and closes under the identity
   assert(gh.length === 2 && gh.every((c) => c.env?.GH_TOKEN === 'tok-1'), 'the close comment and the close both carry the token');
   await tracker.claim('gh:5').catch(() => {});
   const claim = writes(spawn, 'gh').slice(2);
-  assert(claim.length > 0 && claim.every((c) => !c.env || c.env.GH_TOKEN === process.env.GH_TOKEN), 'claim runs as the logged-in account');
+  assert(claim.length > 0 && claim.every(noToken), 'claim runs as the logged-in account');
+}
+
+console.log('# the minted token replaces a token already in the environment');
+{
+  const saved = process.env.GH_TOKEN;
+  process.env.GH_TOKEN = 'person-token';
+  try {
+    const spawn = fakeSpawn({ responses: { 'gh pr create': 'https://github.com/foo/bar/pull/8\n' } });
+    const forge = createForge({ type: 'github', repo: 'foo/bar', writeIdentity: { tokenCommand: TOKEN_CMD } }, { spawnFn: spawn });
+    await forge.prCreate({ title: 't', head: 'h', base: 'main' });
+    assert(writes(spawn, 'gh')[0].env.GH_TOKEN === 'tok-1', 'the person\'s own GH_TOKEN is overridden, not kept');
+  } finally {
+    if (saved === undefined) delete process.env.GH_TOKEN; else process.env.GH_TOKEN = saved;
+  }
+}
+
+console.log('# a listed prMerge runs under the identity, an unlisted prCreate does not');
+{
+  const spawn = fakeSpawn({ responses: {
+    'gh pr create': 'https://github.com/foo/bar/pull/4\n',
+    'gh pr merge': '',
+    'gh pr view': JSON.stringify({ number: 4, url: 'u', state: 'MERGED' }),
+  } });
+  const forge = createForge({ type: 'github', repo: 'foo/bar', writeIdentity: { tokenCommand: TOKEN_CMD, operations: ['prMerge'] } },
+    { spawnFn: spawn });
+  await forge.prCreate({ title: 't', head: 'h', base: 'main' });
+  await forge.prMerge({ id: 'foo/bar#4', strategy: 'squash' }).catch(() => {});
+  const gh = writes(spawn, 'gh');
+  assert(noToken(gh.find((c) => c.args[1] === 'create')), 'prCreate, unlisted here, runs as the person');
+  const merge = gh.find((c) => c.args[1] === 'merge');
+  assert(merge && merge.env?.GH_TOKEN?.startsWith('tok-'), 'prMerge carries the token');
+}
+
+console.log('# GitLab tracker: comment carries GITLAB_TOKEN');
+{
+  const spawn = fakeSpawn();
+  const tracker = createTracker({ type: 'gitlab-issues', repo: 'grp/app', writeIdentity: { tokenCommand: TOKEN_CMD } },
+    { spawnFn: spawn });
+  await tracker.comment('gl:3', 'hello').catch(() => {});
+  const glab = writes(spawn, 'glab');
+  assert(glab.length > 0 && glab.every((c) => c.env?.GITLAB_TOKEN?.startsWith('tok-')), 'every glab call of the comment carries the token');
 }
 
 console.log('# no writeIdentity: nothing changes');

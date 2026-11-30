@@ -63,15 +63,20 @@ and the adapter operations to run under it:
 "writeIdentity": { "tokenCommand": ["node", "tools/mint-token.mjs"], "operations": ["prCreate"] }
 ```
 
-- `tokenCommand` is an argv array, run without a shell from the workspace root. A fresh token is
-  minted per operation and reaches `gh` or `glab` only in its environment (`GH_TOKEN` and
-  `GH_ENTERPRISE_TOKEN`, or `GITLAB_TOKEN`), never in argv, a log or a file.
-- `operations` defaults to `prCreate` for a forge and `createIssue`, `comment` and `closeIssue`
-  for a tracker. `prMerge` stays with the person unless listed. `claim` is refused, because it
-  assigns "@me".
-- It fails closed. A command that fails or prints nothing stops the operation with its error,
-  and `task-pr.mjs --create` checks the command before pushing. Never work around a refusal by
-  running the operation as yourself. Fix the command, or ask the person.
+- `tokenCommand` is an argv array run without a shell, so on Windows a `.cmd` shim needs its
+  interpreter (`["node", "script.mjs"]`). It runs from the workspace root, the nearest folder
+  holding `workspace.json`. It must print only the token, and finish within 30 seconds. Give it
+  secrets through its environment or a file, not its arguments. It is an execution surface at
+  the trust level of a hook.
+- A fresh token is minted per operation and reaches `gh` or `glab` only in its environment
+  (`GH_TOKEN` and `GH_ENTERPRISE_TOKEN`, or `GITLAB_TOKEN`), never in argv, a log or a file.
+- `operations` defaults to `prCreate` for a forge and to `createIssue`, `comment` and
+  `closeIssue` for a tracker. `prMerge` stays with the person unless it is listed. `claim` is
+  refused, because it assigns the issue to whoever the CLI runs as.
+- It fails closed. A command that fails, times out or prints nothing stops the operation with
+  its error. `task-pr.mjs` mints a token before its first push (`--create`) and before its
+  first merge (`--merge`), so a broken command stops a task before it is half-done. Never work
+  around a refusal by running the operation as yourself. Fix the command, or ask the person.
 - A malformed block stops every operation of that adapter, and `/maintenance` reports it.
 
 ## Deliberate exceptions — do not "fix" these

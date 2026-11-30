@@ -28,10 +28,22 @@
 // operations default to the writes that author content: prCreate for a
 // forge, createIssue, comment and closeIssue for a tracker. prMerge stays
 // with the person unless it is listed, because merging is their decision.
-// claim is never allowed: it assigns the issue to "@me", which under another
-// identity would assign that identity instead of the person.
+// claim is never allowed: it assigns the issue to whoever the CLI is logged
+// in as, which under another identity would be that identity, not the person.
+//
+// tokenCommand is an execution surface, at the trust level of a settings.json
+// hook: whoever can change workspace.json can make it run. Secrets the
+// command needs belong in its environment or a file, not in its arguments —
+// errors name the command, never its arguments.
 
 import { spawnSync as nodeSpawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+
+// How long a token command may run before it counts as failed: long enough
+// for a network round trip to mint a token, short enough that a hung helper
+// doesn't stall /complete-work.
+export const TOKEN_TIMEOUT_MS = 30_000;
 
 export const FORGE_WRITE_OPERATIONS = ['prCreate', 'prMerge', 'releaseCreate'];
 export const TRACKER_WRITE_OPERATIONS = [
@@ -94,27 +106,63 @@ export function parseWriteIdentity(block, kind) {
   return { tokenCommand: [...tokenCommand], operations: [...new Set(ops)] };
 }
 
+// The directory a token command runs from when the caller names none: the
+// nearest folder at or above the current directory that holds
+// workspace.json — the workspace root, where workspace.json's relative
+// paths are written from — or the current directory when there is none.
+export function workspaceRootFrom(start = process.cwd()) {
+  let dir = resolve(start);
+  for (;;) {
+    if (existsSync(join(dir, 'workspace.json'))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return resolve(start);
+    dir = parent;
+  }
+}
+
 /**
  * Run tokenCommand and return the token. Throws IdentityError when the
- * command cannot start, exits non-zero or prints nothing. The token itself
- * never appears in an error message.
+ * command cannot start, times out, exits non-zero, prints nothing, or prints
+ * more than one line (a helper's warning above the token would otherwise
+ * reach gh as part of it). Errors name the command but never its arguments,
+ * its stdout or the token; stderr is included, trimmed, because that is
+ * where a helper says what is wrong.
  */
-export function mintToken(tokenCommand, { spawnFn = nodeSpawnSync, cwd = process.cwd() } = {}) {
+export function mintToken(tokenCommand, { spawnFn = nodeSpawnSync, cwd = workspaceRootFrom() } = {}) {
   const [cmd, ...args] = tokenCommand;
-  const res = spawnFn(cmd, args, { cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
-  const shown = tokenCommand.join(' ');
+  const res = spawnFn(cmd, args, {
+    cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: TOKEN_TIMEOUT_MS, windowsHide: true,
+  });
+  const shown = `'${cmd}'`;
   if (res.error) {
-    throw new IdentityError(`writeIdentity token command could not start (${shown}): ${res.error.message}`);
+    if (res.error.code === 'ETIMEDOUT') {
+      throw new IdentityError(`writeIdentity token command ${shown} did not finish within ${TOKEN_TIMEOUT_MS / 1000}s`);
+    }
+    throw new IdentityError(`writeIdentity token command ${shown} could not start: ${res.error.message}`
+      + ' (it runs without a shell, so a .cmd or .bat shim on Windows needs its interpreter, e.g. ["node", "script.mjs"])');
   }
   if (res.status !== 0) {
-    const stderr = String(res.stderr ?? '').trim();
-    throw new IdentityError(`writeIdentity token command failed with exit ${res.status} (${shown})${stderr ? `: ${stderr}` : ''}`);
+    const stderr = String(res.stderr ?? '').trim().slice(-500);
+    throw new IdentityError(`writeIdentity token command ${shown} failed with exit ${res.status}${stderr ? `: ${stderr}` : ''}`);
   }
   const token = String(res.stdout ?? '').trim();
   if (!token) {
-    throw new IdentityError(`writeIdentity token command printed no token (${shown})`);
+    throw new IdentityError(`writeIdentity token command ${shown} printed no token`);
+  }
+  if (/[\r\n]/.test(token)) {
+    throw new IdentityError(`writeIdentity token command ${shown} printed more than one line; it must print only the token`);
   }
   return token;
+}
+
+/**
+ * Mint one token now and discard it when identity covers any of ops, so a
+ * broken token command stops a run before its first irreversible step
+ * (a push, a merge). A null identity, or one covering none of ops, is a
+ * no-op.
+ */
+export function preflightWriteIdentity(identity, ops, options = {}) {
+  if (identity && ops.some((op) => identity.operations.includes(op))) mintToken(identity.tokenCommand, options);
 }
 
 // A spawnFn that runs every gh/glab child with the token in its
@@ -141,11 +189,12 @@ function spawnWithToken(spawnFn, token) {
  */
 export function applyWriteIdentity(adapter, makeAdapter, identity, { spawnFn = nodeSpawnSync, cwd } = {}) {
   if (!identity) return adapter;
+  const runFrom = cwd ?? workspaceRootFrom();
   const wrapped = Object.create(Object.getPrototypeOf(adapter), Object.getOwnPropertyDescriptors(adapter));
   for (const op of identity.operations) {
     if (typeof adapter[op] !== 'function') continue;
     wrapped[op] = async (...args) => {
-      const token = mintToken(identity.tokenCommand, { spawnFn, cwd });
+      const token = mintToken(identity.tokenCommand, { spawnFn, cwd: runFrom });
       const scoped = makeAdapter(spawnWithToken(spawnFn, token));
       return scoped[op](...args);
     };

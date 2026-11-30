@@ -155,7 +155,7 @@ import { WORKSPACE_REPO, repoDirFor, readWorkspace, parseForgeRemote, forgeHosts
 import { readRecord } from './chat-record.mjs';
 import { createForge } from './forges/interface.mjs';
 import { createTracker } from './trackers/interface.mjs';
-import { parseWriteIdentity, mintToken } from './write-identity.mjs';
+import { parseWriteIdentity, preflightWriteIdentity } from './write-identity.mjs';
 
 function isMainModule(metaUrl) {
   if (!process.argv[1]) return false;
@@ -459,7 +459,7 @@ async function createPrs(args, deps) {
   // A configured writeIdentity must be able to mint its token before
   // anything is pushed: a branch pushed for a PR that then cannot be opened
   // under the right identity is a half-done task (gh:254).
-  for (const t of forgeActive) deps.identityPreflight?.(perRepoForge(ws, t));
+  for (const t of forgeActive) deps.identityPreflight?.(perRepoForge(ws, t), 'forge', ['prCreate']);
   const pushed = [];
   try {
     for (const t of forgeActive) {
@@ -582,14 +582,6 @@ function loadPrs(path) {
     }
   }
   return prs;
-}
-
-// When the forge's writeIdentity covers prCreate, mint one token now and
-// discard it, so a broken token command stops --create before any push.
-// Throws the IdentityError; a forge without writeIdentity is a no-op.
-function preflightWriteIdentity(config, { cwd }) {
-  const identity = parseWriteIdentity(config?.writeIdentity, 'forge');
-  if (identity && identity.operations.includes('prCreate')) mintToken(identity.tokenCommand, { cwd });
 }
 
 // Entries carry their repo's forge and host since GitLab support landed;
@@ -750,6 +742,17 @@ async function mergePrs(args, deps) {
   // The CI gate runs before the first merge, over every PR at once, so a
   // red one leaves nothing merged behind it (gh:201).
   await preFlightChecks(ws, deps, prs, args, alreadyMerged, touchedAtById);
+
+  // A writeIdentity covering the merge or the issue close mints once before
+  // anything merges (gh:254): a token failure after the merges would leave
+  // a finished task with its issue still open, and one between repos would
+  // merge the task part-way.
+  if (prs.some((p) => modeOfEntry(p) === 'forge' && !alreadyMerged.has(p.id))) {
+    deps.identityPreflight?.(ws.workspace?.forge, 'forge', ['prMerge']);
+  }
+  if (args.workItem && ws.workspace?.tracker) {
+    deps.identityPreflight?.(ws.workspace.tracker, 'tracker', ['closeIssue', 'comment']);
+  }
 
   // Ordering rule: the project repos merge first — forge PRs and local
   // branches alike, in file order — and the workspace repo last, only when
@@ -976,7 +979,9 @@ async function run(argv, deps = {}) {
     gitFn: spawnSync,
     forgeFactory: (config) => createForge(config, { cwd }),
     trackerFactory: (config) => createTracker(config, { cwd }),
-    identityPreflight: (config) => preflightWriteIdentity(config, { cwd }),
+    // Mint one token now for a writeIdentity covering any of ops, so a broken
+    // token command stops the run before its first push or merge (gh:254).
+    identityPreflight: (config, kind, ops) => preflightWriteIdentity(parseWriteIdentity(config?.writeIdentity, kind), ops, { cwd }),
     sleepFn: (ms) => new Promise((r) => setTimeout(r, ms)),
     ...deps,
   };
