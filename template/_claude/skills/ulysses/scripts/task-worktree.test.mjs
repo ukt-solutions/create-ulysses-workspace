@@ -212,6 +212,30 @@ console.log('# new branches do not track the base');
   } finally { clean(root); clean(bare); }
 }
 
+console.log('# a branch deleted on the remote is not resurrected (gh:248)');
+{
+  const { root, app } = makeRoot();
+  const bare = makeOrigin(app);
+  try {
+    // A task pushed, then finished elsewhere: its remote branch deleted
+    // (gh pr close --delete-branch), its worktree and local branch removed.
+    // The fetch that created the tracking ref is the last this clone saw.
+    const wt = createTaskWorktree(root, { repo: 'app', branch: 'release/x' });
+    writeFileSync(join(wt.path, 'old.txt'), 'old bump\n');
+    git(wt.path, 'add -A');
+    git(wt.path, 'commit -q -m "old bump"');
+    git(wt.path, 'push -q origin release/x');
+    git(app, 'fetch -q origin');
+    removeTaskWorktree(root, { repo: 'app', branch: 'release/x', deleteBranch: true });
+    git(app, `--git-dir="${join(bare, 'origin.git')}" branch -D release/x`);
+    assert(gitOk(app, 'show-ref --verify --quiet refs/remotes/origin/release/x'), 'the stale tracking ref is still here before the next create');
+
+    const again = createTaskWorktree(root, { repo: 'app', branch: 'release/x' });
+    assertEq(git(again.path, 'log -1 --format=%s').trim(), 'init', 'the new task starts from the default branch, not the deleted branch');
+    assert(!gitOk(app, 'show-ref --verify --quiet refs/remotes/origin/release/x'), 'the stale tracking ref was pruned');
+  } finally { clean(root); clean(bare); }
+}
+
 console.log('# a remote-only branch resumes tracked from origin');
 {
   const { root, app } = makeRoot();
