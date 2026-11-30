@@ -66,12 +66,29 @@ export function readJSON(filePath) {
   }
 }
 
-export function respond(additionalContext) {
-  if (additionalContext) {
-    console.log(JSON.stringify({ additionalContext }));
-  } else {
-    console.log('{}');
+// The events whose hooks add context to the session, by Claude Code's hooks
+// documentation: the text goes in hookSpecificOutput.additionalContext, with
+// hookEventName naming the event that fired. Printed at the top level, as
+// this helper did before gh:239, it is not the documented shape, and the
+// PreToolUse warnings never reached the model.
+const CONTEXT_EVENTS = new Set(['SessionStart', 'PreToolUse', 'SubagentStart']);
+
+/**
+ * The JSON a hook prints for `event`: nothing to say is `{}`; context for an
+ * event that takes it is nested under hookSpecificOutput. Any other event
+ * keeps the top-level field it always had, since the docs give it no
+ * context channel to use instead.
+ */
+export function hookOutput(additionalContext, event) {
+  if (!additionalContext) return {};
+  if (CONTEXT_EVENTS.has(event)) {
+    return { hookSpecificOutput: { hookEventName: event, additionalContext } };
   }
+  return { additionalContext };
+}
+
+export function respond(additionalContext, event) {
+  console.log(JSON.stringify(hookOutput(additionalContext, event)));
 }
 
 /**

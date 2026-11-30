@@ -39,7 +39,7 @@ if (isMainModule(import.meta.url)) {
 
   const advisory = detectNoisyPattern(command);
   if (advisory) {
-    respond(`Bash advisory: ${advisory} Consider scoping the command (path, filter, or pipe to head/tail/grep) before running.`);
+    respond(`Bash advisory: ${advisory} Consider scoping the command (path, filter, or pipe to head/tail/grep) before running.`, 'PreToolUse');
   } else {
     respond();
   }

@@ -267,7 +267,7 @@ if (gitForHook.error || gitForHook.status !== 0) {
       input: JSON.stringify({ session_id: 'session-1', hook_event_name: 'SessionStart', source: 'startup' }),
     });
     let context = null;
-    try { context = JSON.parse(r.stdout).additionalContext ?? ''; } catch {}
+    try { context = JSON.parse(r.stdout).hookSpecificOutput?.additionalContext ?? ''; } catch {}
     return { status: r.status, context, stdout: r.stdout, stderr: r.stderr };
   }
 

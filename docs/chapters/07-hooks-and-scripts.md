@@ -10,7 +10,7 @@ This chapter explains what hooks and scripts do, when they fire, and how they wo
 
 A hook is a Node.js script in the `ulysses` plugin's `hooks/` folder — `.claude/skills/ulysses/hooks/` in a workspace — that runs automatically when Claude Code emits an event. You do not invoke hooks — they fire on their own. Their job is to inject context, enforce constraints, or record state at key moments in the conversation lifecycle.
 
-Hooks communicate with Claude through a simple mechanism: they can return an `additionalContext` string that gets injected into Claude's context for the current turn. This is how hooks influence behavior without requiring user action. A hook can say "this workspace still has sessions to drain" or "you are about to write to a repo outside a worktree" and Claude will see that information and act on it.
+Hooks communicate with Claude through a simple mechanism: they can return an `additionalContext` string that gets injected into Claude's context, at session start, when a subagent starts, or alongside a tool call. This is how hooks influence behavior without requiring user action. The string goes where Claude Code's hooks documentation says it does: under `hookSpecificOutput`, with `hookEventName` naming the event that fired. The shared `respond()` helper in `hooks/_utils.mjs` builds that shape from the event each hook passes it. Before v0.32 it printed the string at the top level, which Claude Code does not read, so none of these hooks reached the model. A hook can say "this workspace still has sessions to drain" or "you are about to write to a repo outside a worktree" and Claude will see that information and act on it.
 
 The workspace ships with nine hook scripts. The plugin registers them in its own `hooks/hooks.json` across six Claude Code events; one of them, `workspace-update-check`, is registered on two:
 
@@ -127,11 +127,13 @@ This is one of the most important hooks in the workspace. Without it, subagents 
 
 The full conversation is still available when this hook fires — it is the last chance to capture before compaction removes older messages.
 
+**Known gap:** the reminder doesn't reach Claude today. PreCompact has no context channel in Claude Code's hooks documentation, so the hook's output goes unread. Giving it one the docs support is ukt-solutions/ulysses-workspace#241.
+
 ### post-compact
 
 **Fires:** After context compaction completes.
 
-**Does:** Injects a short reminder that earlier context was compacted and that discussion details from before that point may be incomplete. It suggests `/braindump` or `/handoff` for any decision or progress not yet captured, to be run now, while they are still remembered.
+**Does:** Is meant to inject a short reminder that earlier context was compacted and that discussion details from before that point may be incomplete, suggesting `/braindump` or `/handoff` for any decision or progress not yet captured. **Known gap:** like pre-compact, it reaches no one today, since PostCompact has no context channel in the hooks documentation (ukt-solutions/ulysses-workspace#241).
 
 ### repo-write-detection
 
@@ -236,7 +238,7 @@ The layers interact in a clear pattern:
 
 **Hooks detect conditions.** session-start names this chat's record and the workspace root, and counts the sessions left over from the old lifecycle. repo-write-detection detects writes that belong in a worktree.
 
-**Skills make decisions.** When Claude receives a hook's context injection, it uses skill knowledge to decide what to do. "This workspace still has work sessions under the old session model" leads to suggesting `/migrate-sessions`. "Context is about to be compacted" leads to suggesting capture.
+**Skills make decisions.** When Claude receives a hook's context injection, it uses skill knowledge to decide what to do. "This workspace still has work sessions under the old session model" leads to suggesting `/migrate-sessions`. "You are about to write to the launcher" leads to doing the work in a task worktree instead.
 
 **Scripts execute mechanics.** `/start-work` calls task-worktree.mjs for each worktree and records the task with chat-record.mjs. `/complete-work` hands the push, PR and merge sequence to task-pr.mjs, as `/migrate-sessions` does when it finishes a leftover session. The skill handles the judgment; the script handles the git operations.
 

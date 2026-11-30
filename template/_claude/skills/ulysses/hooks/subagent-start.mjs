@@ -109,4 +109,4 @@ while (
   out = render();
 }
 
-respond(out);
+respond(out, 'SubagentStart');

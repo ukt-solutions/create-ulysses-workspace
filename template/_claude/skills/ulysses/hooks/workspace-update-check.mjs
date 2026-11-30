@@ -2,7 +2,7 @@
 // SessionStart + PreToolUse hook — detect pending workspace update payload
 import { existsSync } from 'fs';
 import { join } from 'path';
-import { getWorkspaceRoot, isHookDisabled, readJSON, respond } from './_utils.mjs';
+import { getWorkspaceRoot, isHookDisabled, readJSON, readStdin, respond } from './_utils.mjs';
 
 const root = getWorkspaceRoot();
 if (isHookDisabled(root, 'workspace-update-check')) process.exit(0);
@@ -13,6 +13,11 @@ if (!existsSync(payloadDir)) {
   respond();
   process.exit(0);
 }
+
+// Registered on SessionStart and on PreToolUse: the context's shape names
+// the event that fired, so read it from the hook's input.
+const input = await readStdin();
+const event = input.hook_event_name === 'PreToolUse' ? 'PreToolUse' : 'SessionStart';
 
 const manifest = readJSON(join(payloadDir, '.manifest.json'));
 const config = readJSON(join(root, 'workspace.json'));
@@ -34,10 +39,10 @@ const staleHint = stale
 if (action === 'init' || !initialized) {
   respond(`MANDATORY: ${urgency}A workspace init payload (template v${version}) is pending at .workspace-update/.
 Read .workspace-update/.claude/skills/ulysses/skills/workspace-init/SKILL.md and follow it before doing anything else.
-${staleHint}Do not proceed with the user's request until initialization is complete.`);
+${staleHint}Do not proceed with the user's request until initialization is complete.`, event);
 } else {
   const from = manifest?.fromVersion || 'unknown';
   respond(`MANDATORY: ${urgency}A workspace upgrade payload (v${from} → v${version}) is pending at .workspace-update/.
 Read .workspace-update/.claude/skills/ulysses/skills/workspace-update/SKILL.md and follow it before doing anything else.
-${staleHint}Do not proceed with the user's request until the update is complete.`);
+${staleHint}Do not proceed with the user's request until the update is complete.`, event);
 }

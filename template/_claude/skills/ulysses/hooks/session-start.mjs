@@ -29,7 +29,7 @@ const reposDir = join(root, 'repos');
 const lines = [];
 
 if (!config) {
-  respond('No workspace.json found. Run /workspace-init to initialize this workspace.');
+  respond('No workspace.json found. Run /workspace-init to initialize this workspace.', 'SessionStart');
   process.exit(0);
 }
 
@@ -182,4 +182,4 @@ if (existsSync(sharedDir)) {
   }
 }
 
-respond(lines.join('\n'));
+respond(lines.join('\n'), 'SessionStart');

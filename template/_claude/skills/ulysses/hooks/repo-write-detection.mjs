@@ -215,7 +215,7 @@ async function main() {
       const where = relative(leftover.launcher, leftover.sessionsDir).split(sep).join('/');
       warning += `\nThis checkout is a session worktree from the old session lifecycle, inside ${where}/. No skill resumes or completes a session now — run /migrate-sessions from the workspace root: ${leftover.launcher}`;
     }
-    respond(warning);
+    respond(warning, 'PreToolUse');
     process.exit(0);
   }
 
