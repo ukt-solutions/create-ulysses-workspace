@@ -15,6 +15,7 @@ Work happens in worktrees, never in the source clones. A task is one issue, one 
 - Project repos: `repos/{repo}/.claude/worktrees/{slug}/`, where `{slug}` is the branch with `/` replaced by `-`
 - The workspace repo itself, addressed as `.`: `.claude/worktrees/{slug}/` — Claude Code's native worktree location
 - Source clones at `repos/{repo}/` stay on their default branch; `/complete-work` tears each worktree down with `task-worktree.mjs --remove` (worktree first, then the branch)
+- A project repo's task branches start from, rebase onto and target `workspace.json` → `repos.{repo}.branch`, or the clone's origin HEAD when it is unset, then `main`; keep a set value equal to the branch the repo integrates on
 
 The workspace `.gitignore` covers it: `.claude/worktrees/` for the workspace repo's own worktrees, and `repos` (no trailing slash) for every `repos/` directory at any depth. A workspace that still has `work-sessions/` folders from the session lifecycle of earlier template versions drains them with `/migrate-sessions`.
 

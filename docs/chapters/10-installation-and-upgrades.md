@@ -140,7 +140,7 @@ Each entry specifies:
 - **remote:** the git remote URL
 - **branch:** the default branch that worktrees branch from and PRs target
 
-The `branch` field is important — it tells skills which branch to fetch, rebase against, and create PRs targeting. If your repo uses `develop` as the integration branch, set it here.
+The `branch` field tells skills which branch to fetch, rebase against, and create PRs targeting. It is optional: without it, a task follows the clone's origin HEAD, the default branch `git clone` recorded, and falls back to `main` when the clone has none or when the branch it names no longer exists on origin (`git fetch` never updates origin HEAD, so after an upstream renames its default branch, run `git remote set-head origin --auto` in the clone). Set it when the repo integrates on a branch other than its default, such as `develop`. A set value must stay accurate, because a stale one gives every task branch the wrong base without any error. `/maintenance` reports a value that differs from origin HEAD as info, so a deliberate `develop` is noted but never flagged as a problem.
 
 After adding a repo to workspace.json, clone it:
 
