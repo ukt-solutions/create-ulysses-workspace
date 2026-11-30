@@ -74,17 +74,18 @@ export function readJSON(filePath) {
 const CONTEXT_EVENTS = new Set(['SessionStart', 'PreToolUse', 'SubagentStart']);
 
 /**
- * The JSON a hook prints for `event`: nothing to say is `{}`; context for an
- * event that takes it is nested under hookSpecificOutput. Any other event
- * keeps the top-level field it always had, since the docs give it no
- * context channel to use instead.
+ * The JSON a hook prints for `event`: nothing to say is `{}`, and context is
+ * nested under hookSpecificOutput. Context for any other event is refused
+ * rather than printed somewhere Claude Code never reads it — that is how the
+ * compaction hooks reached no one until gh:241. Such an event says what it
+ * has to say through its own channel: PreCompact's plain stdout, for one.
  */
 export function hookOutput(additionalContext, event) {
   if (!additionalContext) return {};
   if (CONTEXT_EVENTS.has(event)) {
     return { hookSpecificOutput: { hookEventName: event, additionalContext } };
   }
-  return { additionalContext };
+  throw new Error(`hookOutput: ${event ?? 'an unnamed event'} has no context channel`);
 }
 
 export function respond(additionalContext, event) {

@@ -992,7 +992,7 @@ console.log('# the plugin this repo ships');
         ['version-freshness-check.mjs', 5, 'Checking template freshness...'],
       ],
       SubagentStart: [['subagent-start.mjs', 5, 'Loading shared context...']],
-      PreCompact: [['pre-compact.mjs', 5, 'Checking for uncaptured context...']],
+      PreCompact: [['pre-compact.mjs', 5, 'Asking the summary to list uncaptured work...']],
       PostCompact: [['post-compact.mjs', 5, null]],
       PreToolUse: [
         ['workspace-update-check.mjs', 5, null],

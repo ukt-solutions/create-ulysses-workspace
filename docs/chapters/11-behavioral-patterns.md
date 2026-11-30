@@ -84,13 +84,13 @@ The pressure valve is admission, not distillation. The memory-guidance rule carr
 
 The SessionStart hook surfaces open tasks and shared context at the beginning of each conversation. Let it do its job — start a fresh conversation for fresh work.
 
-## Let PreCompact Nudge You
+## Capture Before Compaction, Then Act on the List
 
-**The practice:** When the PreCompact hook fires (you will see Claude suggest capturing), stop and capture. The hook fires because the context window is getting full and compaction is about to remove older messages. This is your last chance to save context before it is compressed.
+**The practice:** When a chat is getting long, run `/braindump` or `/handoff` before compaction does it for you. If compaction comes first, act on what it leaves behind. The pre-compact hook has the summary end with a "Not yet captured" section, and after compaction Claude is reminded to save it. Save the list before moving on.
 
-**Why it matters:** PreCompact fires while the full conversation is still available. Claude can read everything that was said and synthesize it into a braindump or handoff. After compaction, older messages are replaced with compressed summaries — the nuance is gone.
+**Why it matters:** Before compaction, the whole conversation is available, and Claude can synthesize everything that was said into a braindump or handoff. Afterwards, older messages are replaced by the summary. The "Not yet captured" list keeps the items, but each is cut down to a sentence or two, and anything the summarizer misjudged as already written down is gone. Every summary is also kept in the chat drawer as `compaction-*.md`, so a later compaction can't erase the list, but a list is not the reasoning behind it.
 
-**What goes wrong:** You dismiss the capture suggestion and keep working. Compaction runs. Two minutes later, you realize you needed a detail from an earlier discussion. It is gone — replaced with a summary that says "discussed authentication approaches" without the specific tradeoffs that were analyzed.
+**What goes wrong:** Compaction runs, the list appears, and work carries on without saving it. Two minutes later you need a detail from an earlier discussion, and all that's left is a line saying "discussed authentication approaches", without the tradeoffs that were weighed.
 
 ---
 
@@ -101,4 +101,4 @@ The SessionStart hook surfaces open tasks and shared context at the beginning of
 - Keep locked context under 10KB. Admission is the pressure valve: apply the canonical test before anything goes in.
 - Always capture discussion sessions, even if no code was written.
 - One chat session, one piece of work. Start fresh for fresh work.
-- When PreCompact nudges you, stop and capture. It is your last chance.
+- Capture before compaction. If it comes first, save what the summary lists as not yet captured.

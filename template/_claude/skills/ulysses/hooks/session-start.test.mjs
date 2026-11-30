@@ -258,13 +258,14 @@ if (gitForHook.error || gitForHook.status !== 0) {
     return { base, ws, cwd, env, git, origin };
   }
 
-  // `env` replaces the fixture's environment for one run.
-  function runSessionStart(fx, env = fx.env) {
+  // `env` replaces the fixture's environment for one run; `source` is the
+  // SessionStart source Claude Code reports.
+  function runSessionStart(fx, env = fx.env, source = 'startup') {
     const r = spawnSync(process.execPath, [installed(fx, 'hooks', 'session-start.mjs')], {
       cwd: fx.cwd,
       env,
       encoding: 'utf-8',
-      input: JSON.stringify({ session_id: 'session-1', hook_event_name: 'SessionStart', source: 'startup' }),
+      input: JSON.stringify({ session_id: 'session-1', hook_event_name: 'SessionStart', source }),
     });
     let context = null;
     try { context = JSON.parse(r.stdout).hookSpecificOutput?.additionalContext ?? ''; } catch {}
@@ -433,6 +434,43 @@ if (gitForHook.error || gitForHook.status !== 0) {
     const broken = runSessionStart(fx, pluginEnv);
     assertEq(broken.status, 0, 'with a workspace.json that does not parse the hook exits 0');
     assert(typeof broken.context === 'string' && broken.context.startsWith('No workspace.json found'), 'and still answers, rather than reading as switched off');
+  });
+
+  // 22. After a compaction (gh:241): one line, only for the `compact`
+  // source, pointing at the summary's "Not yet captured" section and at the
+  // drawer where post-compact keeps each summary.
+  withRepoRemotesFixture({}, (fx) => {
+    const compactLines = (context) => (context ?? '').split('\n').filter((line) => line.startsWith('This chat was just compacted.'));
+    for (const source of ['startup', 'resume', 'clear']) {
+      assertEq(compactLines(runSessionStart(fx, fx.env, source).context), [], `no compaction line for source ${source}`);
+    }
+    const r = runSessionStart(fx, fx.env, 'compact');
+    assertEq(r.status, 0, 'the hook exits 0 after a compaction');
+    const lines = compactLines(r.context);
+    assertEq(lines.length, 1, 'one compaction line after a compaction');
+    assert(lines[0]?.includes('"Not yet captured"') && lines[0]?.includes('/braindump') && lines[0]?.includes('/handoff'),
+      `it names the summary section and the capture skills: ${lines[0]}`);
+    assert(lines[0]?.includes('workspace-scratchpad/chats/session-1/compaction-*.md'),
+      'and the drawer the summaries are kept in, under the chat record\'s name');
+
+    // With a compaction hook switched off, the line claims nothing that hook
+    // would have made: no list without pre-compact, no files without
+    // post-compact.
+    const pluginEnv = { ...fx.env, CLAUDE_PLUGIN_ROOT: installed(fx) };
+    const withDisabled = (hooks) => {
+      writeWorkspaceJson(fx, { name: 'fixture', disabledHooks: hooks });
+      return compactLines(runSessionStart(fx, pluginEnv, 'compact').context);
+    };
+    const noPre = withDisabled(['pre-compact']);
+    assertEq(noPre.length, 1, 'still one line with pre-compact off');
+    assert(!noPre[0]?.includes('Not yet captured') && noPre[0]?.includes('/braindump') && noPre[0]?.includes('compaction-*.md'),
+      `without pre-compact it asks for capture but names no list: ${noPre[0]}`);
+    const noPost = withDisabled(['post-compact']);
+    assert(noPost[0]?.includes('Not yet captured') && !noPost[0]?.includes('compaction-*.md'),
+      `without post-compact it names the list but no files: ${noPost[0]}`);
+    const neither = withDisabled(['pre-compact', 'post-compact']);
+    assert(!neither[0]?.includes('Not yet captured') && !neither[0]?.includes('compaction-*.md') && neither[0]?.includes('/handoff'),
+      `with both off it only asks for capture: ${neither[0]}`);
   });
 }
 

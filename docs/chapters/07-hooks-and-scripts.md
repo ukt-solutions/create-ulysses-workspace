@@ -40,7 +40,7 @@ Each hook is registered in **exec form**: the program and its arguments are sepa
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/pre-compact.mjs"],
             "timeout": 5,
-            "statusMessage": "Checking for uncaptured context..."
+            "statusMessage": "Asking the summary to list uncaptured work..."
           }
         ]
       }
@@ -101,6 +101,8 @@ It then lists the team-visible files under `workspace-context/shared/` by topic,
 
 If there is no `workspace.json`, it says so and points at `/workspace-init` instead.
 
+Claude Code runs the hook again after every compaction, with `compact` as the source, and that run adds one more line. It says the chat was just compacted and that what the summary lists under "Not yet captured" now exists only in that summary, to be saved with `/braindump` or `/handoff`. It also says each summary is kept in the chat drawer as `compaction-*.md`. Each claim is made only while the hook behind it is on: with `pre-compact` in `workspace.disabledHooks` the line asks for capture without naming the list, and with `post-compact` there it leaves out the drawer. Of the three hooks around a compaction, this is the only one whose output Claude reads afterwards: [pre-compact](#pre-compact) writes the list into the summary and [post-compact](#post-compact) keeps the copy.
+
 This is how `/start-work` and `/complete-work` find the chat's record and the launcher's path — the hook has named both before you type anything.
 
 ### version-freshness-check
@@ -121,19 +123,17 @@ This is one of the most important hooks in the workspace. Without it, subagents 
 
 ### pre-compact
 
-**Fires:** Before Claude Code compresses the conversation context (when the context window is getting full).
+**Fires:** Before Claude Code compresses the conversation context, whether you run `/compact` or the context window fills up.
 
-**Does:** Suggests capture. It reminds you that context is about to be compacted and points at `/braindump` and `/handoff`, so that decisions and progress worth keeping reach a file before the context is compressed. This is the automatic "you are about to lose context, want to save anything?" prompt.
+**Does:** Shapes the compaction summary. A PreCompact hook can't add context for Claude. What Claude Code does with its plain-text output is hand it to the summarizer as instructions, alongside anything you typed after `/compact`. This hook asks the summary to end with a section headed "Not yet captured". That section lists each decision, finding, open question and next step that exists only in the conversation, meaning it isn't in a commit, in `workspace-context/`, in the chat drawer or on a tracker issue, and it closes by recommending `/braindump` and `/handoff`.
 
-The full conversation is still available when this hook fires — it is the last chance to capture before compaction removes older messages.
-
-**Known gap:** the reminder doesn't reach Claude today. PreCompact has no context channel in Claude Code's hooks documentation, so the hook's output goes unread. Giving it one the docs support is ukt-solutions/ulysses-workspace#241.
+The full conversation is still in front of the summarizer when this hook fires, so the list comes from everything that was said, not from what survived. After compaction the list is the first thing Claude reads. The session-start hook adds a matching reminder to capture it.
 
 ### post-compact
 
 **Fires:** After context compaction completes.
 
-**Does:** Is meant to inject a short reminder that earlier context was compacted and that discussion details from before that point may be incomplete, suggesting `/braindump` or `/handoff` for any decision or progress not yet captured. **Known gap:** like pre-compact, it reaches no one today, since PostCompact has no context channel in the hooks documentation (ukt-solutions/ulysses-workspace#241).
+**Does:** Keeps the summary. Claude Code gives a PostCompact hook no way to reach Claude, and shows its output only to you, but it hands the hook the summary the compaction produced. The hook writes that summary to the chat drawer as `workspace-scratchpad/chats/{chat}/compaction-{time}.md` and prints nothing. Each compaction adds a file, so the drawer holds the record of what every summary kept, including what it listed as not yet captured, even after a later compaction replaces the summary in the conversation. Before writing, it names the chat and reconciles its record the way session-start does, so a chat renamed since its last session start moves its drawer to the new name rather than leaving it behind. A drawer that can't be written is skipped silently: losing the copy is no reason to fail a compaction.
 
 ### repo-write-detection
 

@@ -43,4 +43,4 @@ The single biggest source of session bloat is bash output you didn't bound. The 
 
 - When approaching the compaction threshold, prioritize capturing over continuing. A `/braindump` or `/handoff` *before* compaction preserves reasoning that gets summarized away.
 - After compaction, avoid re-reading files that were already discussed — check `workspace-context/` and the chat drawer first.
-- The `PreCompact` hook will prompt for capture; treat that prompt as a real checkpoint, not a dismissable nag.
+- After a compaction, the summary ends with a "Not yet captured" list, and the session-start hook says so. Save that list with `/braindump` or `/handoff` before continuing: it is a real checkpoint, not a dismissable nag.
