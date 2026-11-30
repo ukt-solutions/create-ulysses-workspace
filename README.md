@@ -11,7 +11,7 @@
 
 > Rules, skills, and hooks that steer Claude Code through real work. Tracked tasks from issue to pull request, multi-repo with versioning, shared context that survives chat boundaries.
 
-> **Beta.** Pre-1.0 releases ship under the `@beta` dist-tag — install with `@beta`, as every command below does. Release candidates for 1.0.0 will ship under `@rc`. `latest` is not maintained until 1.0.0 and may point to an older beta, so use `@beta` for now. Breaking changes are still allowed before 1.0.0 and ride on minor bumps, so read a release's notes before upgrading — [VERSIONING.md](https://github.com/ukt-solutions/create-ulysses-workspace/blob/main/VERSIONING.md) defines what counts as one. Beta testers welcome — please [open an issue](https://github.com/ukt-solutions/create-ulysses-workspace/issues) if anything's confusing.
+> **Beta.** Pre-1.0 releases ship under the `@beta` dist-tag — install with `@beta`, as every command below does. Release candidates for 1.0.0 ship under `@rc`, and `@beta` is moved up to each one, so it always installs the newest pre-release. `latest` is not maintained until 1.0.0 and may point to an older beta, so use `@beta` for now. Breaking changes are still allowed before 1.0.0 and ride on minor bumps, so read a release's notes before upgrading — [VERSIONING.md](https://github.com/ukt-solutions/create-ulysses-workspace/blob/main/VERSIONING.md) defines what counts as one. Beta testers welcome — please [open an issue](https://github.com/ukt-solutions/create-ulysses-workspace/issues) if anything's confusing.
 
 Requires Node 20.9 or later. Ulysses runs as a Claude Code plugin and needs Claude Code 2.1.331 or later to load.
 
