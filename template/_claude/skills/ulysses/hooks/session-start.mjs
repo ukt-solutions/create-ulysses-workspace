@@ -68,10 +68,19 @@ if (chatId) {
     // guessing (gh:132) — /start-work's task flow keys off this line.
     lines.push(`Chat record: ${name}`);
     // After a compaction, this is the hook whose context reaches Claude
-    // (gh:241). pre-compact had the summary list what was not yet captured,
-    // and post-compact keeps each summary in the drawer.
+    // (gh:241). pre-compact has the summary list what was not yet captured,
+    // and post-compact keeps each summary in the drawer. The line claims each
+    // only while that hook is switched on, so it never points at a list or a
+    // file a workspace has turned off.
     if (input.source === 'compact') {
-      lines.push(`This chat was just compacted. Anything the summary lists under "Not yet captured" now exists only in that summary: save it with /braindump or /handoff. Each compaction summary is kept in workspace-scratchpad/chats/${name}/compaction-*.md.`);
+      const parts = ['This chat was just compacted.'];
+      parts.push(isHookDisabled(root, 'pre-compact')
+        ? 'Details from before this point survive only in the summary: save any decision or progress not yet in a file with /braindump or /handoff.'
+        : 'Anything the summary lists under "Not yet captured" now exists only in that summary: save it with /braindump or /handoff.');
+      if (!isHookDisabled(root, 'post-compact')) {
+        parts.push(`Compaction summaries are kept in workspace-scratchpad/chats/${name}/compaction-*.md.`);
+      }
+      lines.push(parts.join(' '));
     }
   } catch {
     // The chat record is a convenience, not a precondition for a session.

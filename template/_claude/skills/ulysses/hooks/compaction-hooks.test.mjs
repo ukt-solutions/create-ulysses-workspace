@@ -116,6 +116,28 @@ withWorkspace({ name: 'fixture' }, (fx) => {
   assertEq(compactions(join(chats(fx), 'abc-123')).length, 1, 'and keeps the summary under the session id');
 });
 
+// 4b. The chat was renamed and compaction comes before any session start has
+// seen it. The hook reconciles first, so the record and the existing drawer
+// move to the new name and the summary joins them there, rather than a new
+// drawer shadowing the old one and stranding its files.
+withWorkspace({ name: 'fixture' }, (fx) => {
+  mkdirSync(join(chats(fx), 'old-name'), { recursive: true });
+  writeFileSync(join(chats(fx), 'old-name.json'), JSON.stringify({
+    chat: 'old-name', sessionId: 's1', scope: { epic: null, labels: [], paths: [] }, concerns: [], tasks: [],
+  }));
+  writeFileSync(join(chats(fx), 'old-name', 'design-x.md'), 'a design\n');
+  const sessions = join(fx.env.HOME, '.claude', 'sessions');
+  mkdirSync(sessions, { recursive: true });
+  writeFileSync(join(sessions, '1.json'), JSON.stringify({ sessionId: 's1', name: 'new-name' }));
+  const r = run(fx, 'post-compact', { session_id: 's1', hook_event_name: 'PostCompact', trigger: 'auto', compact_summary: 'S' });
+  assertEq([r.status, r.stdout], [0, ''], 'the hook exits 0 quietly after a rename');
+  assertEq(existsSync(join(chats(fx), 'old-name')), false, 'no drawer is left under the old name');
+  assertEq(existsSync(join(chats(fx), 'new-name', 'design-x.md')), true, 'the drawer\'s files moved to the new name');
+  assertEq(compactions(join(chats(fx), 'new-name')).length, 1, 'and the summary is kept beside them');
+  assertEq(existsSync(join(chats(fx), 'new-name.json')) && !existsSync(join(chats(fx), 'old-name.json')), true,
+    'the record moved with them');
+});
+
 // 5. Nothing to keep: no summary, or no session id. Nothing is written.
 withWorkspace({ name: 'fixture' }, (fx) => {
   for (const payload of [

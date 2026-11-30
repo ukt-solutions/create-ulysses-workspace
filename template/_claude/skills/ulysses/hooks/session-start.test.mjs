@@ -452,6 +452,25 @@ if (gitForHook.error || gitForHook.status !== 0) {
       `it names the summary section and the capture skills: ${lines[0]}`);
     assert(lines[0]?.includes('workspace-scratchpad/chats/session-1/compaction-*.md'),
       'and the drawer the summaries are kept in, under the chat record\'s name');
+
+    // With a compaction hook switched off, the line claims nothing that hook
+    // would have made: no list without pre-compact, no files without
+    // post-compact.
+    const pluginEnv = { ...fx.env, CLAUDE_PLUGIN_ROOT: installed(fx) };
+    const withDisabled = (hooks) => {
+      writeWorkspaceJson(fx, { name: 'fixture', disabledHooks: hooks });
+      return compactLines(runSessionStart(fx, pluginEnv, 'compact').context);
+    };
+    const noPre = withDisabled(['pre-compact']);
+    assertEq(noPre.length, 1, 'still one line with pre-compact off');
+    assert(!noPre[0]?.includes('Not yet captured') && noPre[0]?.includes('/braindump') && noPre[0]?.includes('compaction-*.md'),
+      `without pre-compact it asks for capture but names no list: ${noPre[0]}`);
+    const noPost = withDisabled(['post-compact']);
+    assert(noPost[0]?.includes('Not yet captured') && !noPost[0]?.includes('compaction-*.md'),
+      `without post-compact it names the list but no files: ${noPost[0]}`);
+    const neither = withDisabled(['pre-compact', 'post-compact']);
+    assert(!neither[0]?.includes('Not yet captured') && !neither[0]?.includes('compaction-*.md') && neither[0]?.includes('/handoff'),
+      `with both off it only asks for capture: ${neither[0]}`);
   });
 }
 

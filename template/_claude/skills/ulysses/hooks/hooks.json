@@ -48,7 +48,7 @@
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/pre-compact.mjs"],
             "timeout": 5,
-            "statusMessage": "Checking for uncaptured context..."
+            "statusMessage": "Asking the summary to list uncaptured work..."
           }
         ]
       }
