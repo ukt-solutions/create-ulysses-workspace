@@ -160,7 +160,7 @@ try {
 if (link) {
   shouldAnswer(runHook(join(link, 'bash-output-advisory.mjs'), fixture), 'a direct run through a symlinked path answers too');
 }
-rmSync(linkParent, { recursive: true, force: true });
+rmSync(linkParent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
 // === Switched off from workspace.json ===
 // workspace.disabledHooks counts for the registration the Ulysses plugin
@@ -177,8 +177,8 @@ for (const disabledHooks of ['bash-output-advisory', null]) {
   const bad = makeFixture({ disabledHooks });
   shouldAnswer(runHook(HOOK, bad, PLUGIN), `a disabledHooks of ${JSON.stringify(disabledHooks)} is no switch — the advisory still fires`);
 }
-rmSync(switchedOff, { recursive: true, force: true });
-rmSync(fixture, { recursive: true, force: true });
+rmSync(switchedOff, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+rmSync(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
 console.log(`Passed: ${passed}, Failed: ${failed}`);
 if (failed > 0) process.exit(1);

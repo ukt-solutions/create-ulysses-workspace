@@ -84,7 +84,7 @@ function put(root, rel, text) {
   writeFileSync(join(root, rel), text);
 }
 
-const cleanup = (root) => rmSync(root, { recursive: true, force: true });
+const cleanup = (root) => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 const TM = 'workspace-context/team-member';
 
 // ---------- parseArgs ----------

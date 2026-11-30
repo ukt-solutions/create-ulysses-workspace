@@ -179,7 +179,7 @@ for (const [name, source] of [
       JSON.stringify(found) === JSON.stringify(['bin/c.mjs', 'lib/b.mjs', 'template/_claude/scripts/a.mjs']),
       `scanned: ${JSON.stringify(found)}`);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 

@@ -143,7 +143,7 @@ try {
       r.status === 1 && r.stdout === '' && r.stderr.includes('No test files found'), shown(r));
   }
 } finally {
-  rmSync(TMP, { recursive: true, force: true });
+  rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 console.log(`Passed: ${passed}, Failed: ${failed}`);

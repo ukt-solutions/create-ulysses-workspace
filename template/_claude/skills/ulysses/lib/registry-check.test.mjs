@@ -307,7 +307,7 @@ console.log('\n# readCache / writeCache');
 
 function withTempDir(fn) {
   const dir = mkdtempSync(join(tmpdir(), 'reg-cache-test-'));
-  try { fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+  try { fn(dir); } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
 // readCache: missing file returns null

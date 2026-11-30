@@ -98,7 +98,7 @@ function makeLauncherRoot() {
   return { root, bare };
 }
 
-const clean = (r) => rmSync(r, { recursive: true, force: true });
+const clean = (r) => rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 // git and detectWorkModel() spell a path the way the filesystem does — a
 // resolved /private/var on macOS where tmpdir says /var, the long name of a
 // Windows 8.3 short path — so an expected path is resolved the same way
@@ -317,7 +317,7 @@ console.log('# a worktree directory deleted out of band recovers on create');
   const { root, app } = makeRoot();
   try {
     const wt = createTaskWorktree(root, { repo: 'app', branch: 'feature/stale' });
-    rmSync(wt.path, { recursive: true, force: true }); // stale record remains
+    rmSync(wt.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); // stale record remains
     const again = createTaskWorktree(root, { repo: 'app', branch: 'feature/stale' });
     assert(again.created === true, 'create succeeds over a stale worktree record');
     const lines = git(app, 'worktree list --porcelain').split(/\r?\n/)
@@ -405,7 +405,7 @@ console.log('# a retry after a hand-deleted worktree still honors deleteBranch')
   const { root, app } = makeRoot();
   try {
     createTaskWorktree(root, { repo: 'app', branch: 'feature/leak' });
-    rmSync(taskWorktreePath(root, 'app', 'feature/leak'), { recursive: true, force: true });
+    rmSync(taskWorktreePath(root, 'app', 'feature/leak'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     const res = removeTaskWorktree(root, { repo: 'app', branch: 'feature/leak', deleteBranch: true });
     assert(res.removed === false, 'no worktree to remove');
     assert(res.branchDeleted === true, 'but the branch is deleted — no leak');

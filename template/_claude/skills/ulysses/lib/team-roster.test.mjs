@@ -316,7 +316,7 @@ const roster = normalizeRoster(TEAM);
     symlinkSync(join(tm, 'alice'), join(tm, 'linked'));
     assertEq(listTeamFolders(root), ['alice', 'looped'], 'symlinks are content, never descended into');
   }
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {

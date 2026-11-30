@@ -42,7 +42,7 @@ process.env.GIT_COMMITTER_EMAIL = 'test@example.com';
 const gitOnPath = spawnSync('git', ['--version'], { encoding: 'utf8' });
 if (gitOnPath.error || gitOnPath.status !== 0) {
   console.log('skipped: git is not available on this machine, and every case needs real repositories');
-  rmSync(GIT_CFG, { recursive: true, force: true });
+  rmSync(GIT_CFG, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   process.exit(0);
 }
 
@@ -126,7 +126,7 @@ function withFixture(fn) {
   try {
     fn(fx);
   } finally {
-    try { rmSync(fx.base, { recursive: true, force: true, maxRetries: 3 }); } catch { /* best effort */ }
+    try { rmSync(fx.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* best effort */ }
   }
 }
 
@@ -285,14 +285,14 @@ withFixture((fx) => {
   addClone(fx, 'app', app.bare);
   addClone(fx, 'api', api.bare);
   syncRepoRemotes(fx.root);
-  rmSync(join(fx.root, 'repos', 'api'), { recursive: true, force: true });
+  rmSync(join(fx.root, 'repos', 'api'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   const result = syncRepoRemotes(fx.root);
   assertEq(result, { ...EMPTY, removed: ['repo-api'] }, 'the orphaned remote is removed');
   assertEq(run(fx.root, 'remote'), 'repo-app', 'the other managed remote stays');
   assertEq(remoteConfig(fx, 'repo-api'), null, 'its config is gone');
   assertEq(syncRepoRemotes(fx.root), EMPTY, 'and nothing further happens');
 
-  rmSync(join(fx.root, 'repos', 'app'), { recursive: true, force: true });
+  rmSync(join(fx.root, 'repos', 'app'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   assertEq(syncRepoRemotes(fx.root), { ...EMPTY, removed: ['repo-app'] }, 'the last clone going takes the last remote');
   assertEq(run(fx.root, 'remote'), '', 'no managed remote is left');
   assertEq(syncRepoRemotes(fx.root), EMPTY, 'an empty repos/ settles');
@@ -330,7 +330,7 @@ withFixture((fx) => {
   assertEq(localConfigList(fx), before, 'its managed remote stays');
 
   // Only a directory that is no longer there takes its remote away.
-  rmSync(join(fx.root, 'repos', 'api'), { recursive: true, force: true });
+  rmSync(join(fx.root, 'repos', 'api'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   assertEq(
     syncRepoRemotes(fx.root),
     { ...EMPTY, removed: ['repo-api'], skipped: [{ name: 'app', reason: 'no origin remote' }] },
@@ -512,7 +512,7 @@ withFixture((fx) => {
   assertEq(refsUnder('repo-app').split('\n').length, 2, 'control: the managed remote holds tracking refs to begin with');
 
   // A clone gone takes its remote and its tracking refs.
-  rmSync(join(fx.root, 'repos', 'app'), { recursive: true, force: true });
+  rmSync(join(fx.root, 'repos', 'app'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   assertEq(syncRepoRemotes(fx.root), { ...EMPTY, removed: ['repo-app'] }, 'the remote is removed');
   assertEq(refsUnder('repo-app'), '', 'and leaves no tracking ref behind');
   assertEq(refsUnder('repo-api').split('\n').sort(), ['refs/remotes/repo-api/HEAD', 'refs/remotes/repo-api/main'], 'the other managed remote keeps its refs until its own turn');
@@ -802,7 +802,7 @@ withFixture((fx) => {
   run(fx.root, 'remote', 'add', 'repo-hand', old.bare);
   run(fx.root, 'config', '--local', 'remote.repo-hand.pushurl', 'no-push');
   assertEq(syncRepoRemotes(fx.root), { ...EMPTY, added: ['repo-app'], adopted: ['repo-hand'] }, 'control: the hand-made remote is adopted');
-  rmSync(join(fx.root, 'repos'), { recursive: true, force: true });
+  rmSync(join(fx.root, 'repos'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   const rec = recordingGitFn();
   assertEq(syncRepoRemotes(fx.root, { gitFn: rec.gitFn, enabled: false }), { ...EMPTY, removed: ['repo-hand', 'repo-app'] }, 'both go, with repos/ already gone');
@@ -919,7 +919,7 @@ withFixture((fx) => {
   assertEq(again.stdout, '', 'and prints nothing when nothing changed');
   assertEq(again.stderr, '', 'with nothing on stderr');
 
-  rmSync(join(fx.root, 'repos', 'app'), { recursive: true, force: true });
+  rmSync(join(fx.root, 'repos', 'app'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   const human = cli();
   assertEq(human.stdout, 'Repo remotes: removed repo-app\n', 'one human line per change');
 
@@ -996,5 +996,5 @@ withFixture((fx) => {
 
 console.log('');
 console.log(`${passed} passed, ${failed} failed`);
-rmSync(GIT_CFG, { recursive: true, force: true, maxRetries: 3 });
+rmSync(GIT_CFG, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 process.exitCode = failed > 0 ? 1 : 0;

@@ -128,7 +128,7 @@ const scriptPaths = (text) => [...text.matchAll(/node (\.claude\/skills\/ulysses
   const missing = scriptPaths(text).filter((rel) => !isFile(join(root, rel)));
   check('init path: every script the skill names is at that path in the workspace --init leaves',
     missing.length === 0, `missing: ${missing.join(', ')}`);
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // ---- the upgrade branch: a payload the stager stages, on an initialized workspace ----
@@ -150,7 +150,7 @@ const scriptPaths = (text) => [...text.matchAll(/node (\.claude\/skills\/ulysses
     JSON.stringify(skills));
   check('upgrade path: the skill it names carries no plugin-root variable either',
     !readNamed(root, skills[0]).includes(PLUGIN_ROOT_VARIABLE));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // An upgrade payload on a workspace.json that does not read as initialized is
@@ -162,7 +162,7 @@ const scriptPaths = (text) => [...text.matchAll(/node (\.claude\/skills\/ulysses
   const run = runHook(root);
   check('an upgrade payload on an uninitialized workspace points at workspace-init',
     namedSkills(root, run.context ?? '')[0]?.rel === INIT_SKILL, JSON.stringify(run.context));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // No payload: nothing to say.
@@ -170,7 +170,7 @@ const scriptPaths = (text) => [...text.matchAll(/node (\.claude\/skills\/ulysses
   const root = emptyRoot('quiet');
   const run = runHook(root);
   check('no payload: exit 0 and an empty response', run.status === 0 && run.stdout.trim() === '{}', JSON.stringify(run.stdout));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // ---- staleness: staged before this chat began, not merely old (gh:247) ----
@@ -195,7 +195,7 @@ const scriptPaths = (text) => [...text.matchAll(/node (\.claude\/skills\/ulysses
   const unknown = runHook(root, 'PreToolUse', { transcript_path: join(root, 'missing.jsonl') });
   check('with no readable transcript nothing is claimed about a previous session',
     unknown.context.startsWith('MANDATORY:') && !unknown.context.includes('previous session'), unknown.context.slice(0, 160));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 console.log(`Passed: ${passed}, Failed: ${failed}`);

@@ -66,7 +66,7 @@ console.log('# refreshIfStale');
   assertEq(banner.includes('create-workspace --upgrade'), false, 'banner command is not the bare npx that installs latest');
   const cacheFile = JSON.parse(readFileSync(join(root, 'workspace-scratchpad', '.version-check.json'), 'utf-8'));
   assertEq(cacheFile, { tags: { latest: '0.14.0' }, checkedAt: '2026-04-24T21:00:00.000Z' }, 'cache stores raw dist-tags');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // Beta workspace with stalled `latest` (the gh:171 bug): compares against beta
@@ -84,7 +84,7 @@ console.log('# refreshIfStale');
   assertEq(banner.includes('v0.19.0-beta.4'), true, 'banner mentions newer beta');
   assertEq(banner.includes('npx @ulysses-ai/create-workspace@0.19.0-beta.4 --upgrade'), true,
     'banner command is pinned to the beta tag, not to the older latest the bare npx installs');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // Beta workspace already on the beta tag, `latest` stalled behind it: current
@@ -100,7 +100,7 @@ console.log('# refreshIfStale');
   assertEq(result.status, 'current', 'current beta not flagged outdated by stalled latest');
   assertEq(result.latest, '0.19.0-beta.4', 'beta tag used for comparison');
   assertEq(existsSync(join(root, 'local-only-template-freshness.md')), false, 'banner deleted');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // Beta workspace, `latest` is a higher stable: outdated against latest
@@ -114,7 +114,7 @@ console.log('# refreshIfStale');
   });
   assertEq(result.status, 'outdated', 'beta install outdated against higher stable');
   assertEq(result.latest, '0.20.0', 'higher stable latest chosen');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // Stable workspace with newer beta available: current, prerelease reported, no banner
@@ -131,7 +131,7 @@ console.log('# refreshIfStale');
   assertEq(result.latest, '0.19.0', 'stable install compares against latest');
   assertEq(result.prerelease, '0.20.0-beta.1', 'newer beta reported as prerelease');
   assertEq(existsSync(join(root, 'local-only-template-freshness.md')), false, 'no banner for prerelease-only lead');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // Stable workspace with no beta lead: current, prerelease null
@@ -145,7 +145,7 @@ console.log('# refreshIfStale');
   });
   assertEq(result.status, 'current', 'current status');
   assertEq(result.prerelease, null, 'no prerelease reported');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // Beta workspace on the newest beta, a release candidate is out: current, the
@@ -165,7 +165,7 @@ console.log('# refreshIfStale');
   assertEq(existsSync(join(root, 'local-only-template-freshness.md')), false, 'stale banner removed, none written, for a prerelease-only lead');
   const cacheFile = JSON.parse(readFileSync(join(root, 'workspace-scratchpad', '.version-check.json'), 'utf-8'));
   assertEq(cacheFile.tags, { latest: '0.25.0-beta.0', beta: '0.26.0-beta.0', rc: '1.0.0-rc.0' }, 'cache keeps the rc tag beside the others');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // The same workspace inside the cache TTL: the cached rc tag is offered
@@ -184,7 +184,7 @@ console.log('# refreshIfStale');
   assertEq(result.status, 'current', 'cached rc does not make the workspace outdated');
   assertEq(result.prerelease, '1.0.0-rc.0', 'cached rc tag surfaced as prerelease');
   assertEq(existsSync(join(root, 'local-only-template-freshness.md')), false, 'no banner from the cached rc');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // Beta workspace, stale rc tag (below beta): current, nothing offered
@@ -198,7 +198,7 @@ console.log('# refreshIfStale');
   });
   assertEq(result.status, 'current', 'stale rc tag leaves the workspace current');
   assertEq(result.prerelease, null, 'an rc below the beta tag is not offered');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // Beta workspace behind the beta tag while an rc is out: outdated against beta
@@ -214,7 +214,7 @@ console.log('# refreshIfStale');
   assertEq(result.latest, '0.26.0-beta.0', 'the beta tag is the upgrade; the rc does not displace it');
   const banner = readFileSync(join(root, 'local-only-template-freshness.md'), 'utf-8');
   assertEq(banner.includes('npx @ulysses-ai/create-workspace@0.26.0-beta.0 --upgrade'), true, 'banner command is pinned to the beta tag');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // Stable workspace with an rc above both latest and beta: the rc is the prerelease
@@ -230,7 +230,7 @@ console.log('# refreshIfStale');
   assertEq(result.latest, '1.0.0', 'stable install compares against latest');
   assertEq(result.prerelease, '1.1.0-rc.0', 'the higher of beta and rc is reported as prerelease');
   assertEq(existsSync(join(root, 'local-only-template-freshness.md')), false, 'no banner for a stable workspace with a release candidate');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // rc workspace on the rc tag: current, offered nothing
@@ -245,7 +245,7 @@ console.log('# refreshIfStale');
   assertEq(result.status, 'current', 'rc workspace compares against the rc tag');
   assertEq(result.latest, '1.0.0-rc.0', 'rc tag used for comparison');
   assertEq(result.prerelease, null, 'rc workspace is offered nothing');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // Fresh cache, no fetch happens
@@ -265,7 +265,7 @@ console.log('# refreshIfStale');
   assertEq(existsSync(join(root, 'local-only-template-freshness.md')), true, 'banner still written from cache');
   assertEq(readFileSync(join(root, 'local-only-template-freshness.md'), 'utf-8').includes('npx @ulysses-ai/create-workspace@0.14.0 --upgrade'), true,
     'banner written from the cache carries the pinned command too');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // Pre-dist-tag cache shape is treated as no cache: refetch and rewrite
@@ -284,7 +284,7 @@ console.log('# refreshIfStale');
   assertEq(fetchCalled, true, 'legacy cache shape triggers refetch');
   const cacheFile = JSON.parse(readFileSync(join(root, 'workspace-scratchpad', '.version-check.json'), 'utf-8'));
   assertEq(cacheFile.tags, { latest: '0.14.0' }, 'cache rewritten in dist-tag shape');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // Stale cache triggers fetch
@@ -301,7 +301,7 @@ console.log('# refreshIfStale');
     nowFn: () => new Date('2026-04-24T21:00:00Z'),
   });
   assertEq(fetchCalled, true, 'stale cache triggers fetch');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // Cached beta tag still applies after an in-TTL upgrade from beta to stable
@@ -320,7 +320,7 @@ console.log('# refreshIfStale');
   assertEq(result.latest, '0.20.0', 'cached latest tag used for stable install');
   assertEq(result.prerelease, '0.21.0-beta.3', 'cached beta surfaced as prerelease');
   assertEq(existsSync(join(root, 'local-only-template-freshness.md')), false, 'no banner from channel mismatch');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // Stale cache + offline: keep cached tags, return unknown only if no cache
@@ -337,7 +337,7 @@ console.log('# refreshIfStale');
   });
   assertEq(result.status, 'outdated', 'falls back to cached value when offline');
   assertEq(result.latest, '0.13.9', 'cached value used');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // No cache + offline: status unknown
@@ -350,7 +350,7 @@ console.log('# refreshIfStale');
     nowFn: () => new Date('2026-04-24T21:00:00Z'),
   });
   assertEq(result.status, 'unknown', 'unknown when no cache and offline');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // Uninitialized workspace (templateVersion missing)
@@ -364,7 +364,7 @@ console.log('# refreshIfStale');
     nowFn: () => new Date('2026-04-24T21:00:00Z'),
   });
   assertEq(result.skipped, 'uninitialized', 'uninitialized workspace skipped');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // templateVersion 0.0.0 treated as uninitialized
@@ -377,7 +377,7 @@ console.log('# refreshIfStale');
     nowFn: () => new Date('2026-04-24T21:00:00Z'),
   });
   assertEq(result.skipped, 'uninitialized', '0.0.0 treated as uninitialized');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

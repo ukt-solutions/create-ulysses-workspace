@@ -65,7 +65,7 @@ console.log('# template-baseline');
     '.mcp.json',
   ], 'covers .claude/** plus .mcp.json and .claudeignore, keys sorted');
   assertEq(baseline.files['.claude/rules/core.md'], sha('Core.\n'), 'hash is sha256 of the payload content');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 2. tests and machine-local files are never baselined; worktrees/ never walked
@@ -85,7 +85,7 @@ console.log('# template-baseline');
   assertTrue(!('.claude/.active-session.json' in baseline.files), '.active-session.json is excluded');
   assertTrue(Object.keys(baseline.files).every((k) => !k.includes('worktrees')), '.claude/worktrees/ is never walked');
   assertEq(baseline.templateVersion, '1.0.0', 'explicit version overrides the manifest');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 3. inert pairs: the template tree's _claude//_mcp.json map to installed keys
@@ -104,7 +104,7 @@ console.log('# template-baseline');
     '.mcp.json',
   ], 'inert source names map to installed keys');
   assertEq(baseline.templateVersion, '2.0.0', 'version passed explicitly without a manifest');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 4. write/read round-trip; absent or corrupt baseline reads as null
@@ -123,7 +123,7 @@ console.log('# template-baseline');
 
   writeFileSync(join(root, BASELINE_PATH), '{ not json\n');
   assertTrue(readBaseline(root) === null, 'corrupt baseline reads as null, not a crash');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 4b. readBaselineFile reads any baseline path — the payload's reconstructed
@@ -149,7 +149,7 @@ console.log('# template-baseline');
     writeFileSync(file, '{ broken\n');
     assertTrue(readBaselineFile(file) === null, 'an unparseable file reads as null, not a crash');
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -188,8 +188,8 @@ console.log('# template-baseline');
   threw = null;
   try { writeBaseline(root, empty); } catch (e) { threw = e; }
   assertTrue(threw !== null, 'a payload with zero verbatim files throws');
-  rmSync(root, { recursive: true, force: true });
-  rmSync(empty, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  rmSync(empty, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 8. the refusal also protects an existing baseline: a good baseline survives
@@ -206,8 +206,8 @@ console.log('# template-baseline');
   try { writeBaseline(root, empty); } catch (e) { threw = e; }
   assertTrue(threw !== null, 'empty rewrite throws');
   assertEq(readFileSync(join(root, BASELINE_PATH), 'utf8'), good, 'the existing baseline is not clobbered');
-  rmSync(root, { recursive: true, force: true });
-  rmSync(empty, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  rmSync(empty, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // 9. unapplied updates keep the old entry: a file the workspace still holds at
@@ -241,7 +241,7 @@ console.log('# template-baseline');
     'a kept local edit records the payload hash');
   assertEq(written.files['.claude/hooks/c.mjs'], sha('// v2\n'),
     'an applied file records the payload hash');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 
@@ -275,17 +275,17 @@ console.log('# template-baseline');
   assertEq(kept.files[NEW], sha('// v1\n'),
     'a declined update of a moved file keeps the OLD hash under the plugin path, read from the old path\'s entry');
   assertEq(kept.files[OLD], undefined, 'and nothing is recorded at the old path');
-  rmSync(declined, { recursive: true, force: true });
+  rmSync(declined, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   const edited = build('// mine\n');
   assertEq(writeBaseline(edited, join(edited, '.workspace-update'), { version: '0.30.0' }).files[NEW], sha('// v2\n'),
     'a kept local edit of a moved file records the payload hash');
-  rmSync(edited, { recursive: true, force: true });
+  rmSync(edited, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   const applied = build('// v2\n');
   assertEq(writeBaseline(applied, join(applied, '.workspace-update'), { version: '0.30.0' }).files[NEW], sha('// v2\n'),
     'an applied file records the payload hash');
-  rmSync(applied, { recursive: true, force: true });
+  rmSync(applied, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 console.log('');

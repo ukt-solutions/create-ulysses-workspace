@@ -55,7 +55,7 @@ function git(cwd, args) {
   return res.stdout;
 }
 
-const clean = (r) => rmSync(r, { recursive: true, force: true });
+const clean = (r) => rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
 // A launcher root with project repos under repos/. Each repo is a clone on
 // main with a bare local origin; `github` maps repo → the forge-shaped URL
@@ -1373,7 +1373,7 @@ console.log('# --worktree: a source clone that is missing, or is not a repositor
 
   const gone = makeSessionLauncher();
   try {
-    rmSync(join(gone.root, 'repos', 'app'), { recursive: true, force: true });
+    rmSync(join(gone.root, 'repos', 'app'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     const log = [];
     const gitFn = gitWith([pushOk]);
     await rejects(() => attempt(gone, log, gitFn), 'a --worktree for a repo whose source clone is missing refuses',
@@ -1386,7 +1386,7 @@ console.log('# --worktree: a source clone that is missing, or is not a repositor
   // workspace repo would then pass as app's — so that answer does not count.
   const plain = makeSessionLauncher();
   try {
-    rmSync(join(plain.root, 'repos', 'app', '.git'), { recursive: true, force: true });
+    rmSync(join(plain.root, 'repos', 'app', '.git'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     const log = [];
     const gitFn = gitWith([pushOk]);
     await rejects(() => attempt(plain, log, gitFn), 'a --worktree for a repo whose source clone is not a repository refuses',

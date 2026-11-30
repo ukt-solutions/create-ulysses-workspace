@@ -29,7 +29,7 @@ function throws(fn, msg) {
   try { fn(); failed += 1; console.error(`  FAIL: ${msg} (did not throw)`); } catch { passed += 1; }
 }
 const root = () => mkdtempSync(join(tmpdir(), 'chat-record-'));
-const clean = (r) => rmSync(r, { recursive: true, force: true });
+const clean = (r) => rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
 console.log('# write and read round-trip');
 {

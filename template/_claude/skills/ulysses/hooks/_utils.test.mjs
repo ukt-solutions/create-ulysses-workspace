@@ -108,7 +108,7 @@ function assertEq(actual, expected, msg) {
     assertEq(isHookDisabled(rootWith({ disabledHooks: null }), HOOK, PLUGIN), false, 'a null in place of the list');
     assertEq(isHookDisabled(rootWith('not an object'), HOOK, PLUGIN), false, 'a workspace block that is not an object');
   } finally {
-    for (const root of roots) rmSync(root, { recursive: true, force: true });
+    for (const root of roots) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -203,7 +203,7 @@ function assertEq(actual, expected, msg) {
     mkdirSync(join(broken, 'work-sessions', 'alpha'), { recursive: true });
     assertEq(listLegacySessions(broken), ['alpha'], 'an unparseable workspace.json falls back to the default directory');
   } finally {
-    for (const root of roots) rmSync(root, { recursive: true, force: true });
+    for (const root of roots) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 

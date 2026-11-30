@@ -287,7 +287,7 @@ try {
     check(String(inSubdir().stdout).includes(WARN), true, 'and so does one run from a launcher subfolder', 'the launcher repo, not only its root');
     g('checkout', '-q', '-b', 'chore/workspace-init');
     check(String(commitHere().stdout).includes(WARN), false, 'on another branch, as /workspace-init commits, it does not', 'not on the default branch');
-    rmSync(gfx, { recursive: true, force: true });
+    rmSync(gfx, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // A cd into a task worktree makes what follows a worktree write, and the
@@ -318,7 +318,7 @@ try {
   const byCwd = runHook(hook, sourceEdit, fx, { withoutProjectDir: true });
   check(String(byCwd.stdout).includes(WARN), true, 'without CLAUDE_PROJECT_DIR the cwd is the workspace', 'a hook run by hand');
 } finally {
-  rmSync(fx, { recursive: true, force: true });
+  rmSync(fx, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 // === A chat opened inside a leftover session worktree ===
@@ -395,7 +395,7 @@ try {
   check(pointerLines(inCustom).length === 1 && /inside old-sessions\/\./.test(contextOf(inCustom)), true,
     'a custom workSessionsDir is named in the line', `got ${JSON.stringify(inCustom.stdout)}`);
 } finally {
-  rmSync(fx2, { recursive: true, force: true });
+  rmSync(fx2, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 console.log(`Passed: ${passed}, Failed: ${failed}`);

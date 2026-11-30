@@ -90,7 +90,7 @@ console.log('# checkPluginManifest');
   const root = makeRoot();
   check('a valid manifest reports nothing', JSON.stringify(checkPluginManifest(root)) === '[]',
     JSON.stringify(checkPluginManifest(root)));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -99,7 +99,7 @@ console.log('# checkPluginManifest');
   rmSync(join(root, MANIFEST));
   check('a missing plugin.json is reported', reported(checkPluginManifest(root), 'plugin-manifest')[0]?.includes('plugin.json') && /missing|not found|cannot be read/i.test(reported(checkPluginManifest(root), 'plugin-manifest')[0]),
     JSON.stringify(checkPluginManifest(root)));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -109,7 +109,7 @@ console.log('# checkPluginManifest');
   const [v] = checkPluginManifest(root);
   check('an unparseable plugin.json is reported with the parse error', v?.kind === 'plugin-manifest' && /parse/i.test(v.details) && v.details.includes('plugin.json'),
     JSON.stringify(v));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -119,7 +119,7 @@ console.log('# checkPluginManifest');
     write(root, MANIFEST, content + '\n');
     check(`a plugin.json holding ${content} is reported`, kinds(checkPluginManifest(root)).join() === 'plugin-manifest',
       JSON.stringify(checkPluginManifest(root)));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -132,7 +132,7 @@ console.log('# checkPluginManifest');
     const [v] = checkPluginManifest(root);
     check(`a plugin name of ${JSON.stringify(name)} is reported`, v?.kind === 'plugin-manifest' && /name/.test(v.details) && v.details.includes("'ulysses'"),
       JSON.stringify(v));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -143,7 +143,7 @@ console.log('# checkPluginManifest');
   write(root, MANIFEST, { ...GOOD_MANIFEST, version: '0.29.0' });
   const [v] = checkPluginManifest(root);
   check('a version in plugin.json is reported', v?.kind === 'plugin-manifest' && /version/.test(v.details), JSON.stringify(v));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -162,7 +162,7 @@ console.log('# checkPluginManifest');
     check(`a marketplace.json at ${rel} is reported`,
       v?.kind === 'plugin-manifest' && v.details.startsWith(`${rel}: no marketplace.json`),
       JSON.stringify(v));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -174,7 +174,7 @@ console.log('# checkHooksExecForm');
   const root = makeRoot();
   check('a hooks.json with its events under the "hooks" key reports nothing', JSON.stringify(checkHooksExecForm(root)) === '[]',
     JSON.stringify(checkHooksExecForm(root)));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -188,7 +188,7 @@ console.log('# checkHooksExecForm');
     && /"hooks" key/.test(violations[0].details)
     && ['SessionStart', 'PreToolUse'].every((event) => violations[0].details.includes(event)),
     JSON.stringify(violations, null, 1));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -209,7 +209,7 @@ console.log('# checkHooksExecForm');
       violations.length === 1 && violations[0].kind === 'hooks-exec-form'
       && violations[0].details.includes(`"${key}" is declared at the top level`),
       JSON.stringify(violations, null, 1));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
   const several = makeRoot();
   write(several, HOOKS, wrapped(EVENTS, { SessionEnd: [], matcher: 'Edit' }));
@@ -218,7 +218,7 @@ console.log('# checkHooksExecForm');
     violations.length === 2
     && ['SessionEnd', 'matcher'].every((key) => violations.some((v) => v.details.includes(`"${key}" is declared at the top level`))),
     JSON.stringify(violations, null, 1));
-  rmSync(several, { recursive: true, force: true });
+  rmSync(several, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -227,7 +227,7 @@ console.log('# checkHooksExecForm');
   write(root, HOOKS, wrapped(EVENTS, { description: 'The hooks the Ulysses plugin registers.' }));
   check('a description beside the "hooks" key is allowed', JSON.stringify(checkHooksExecForm(root)) === '[]',
     JSON.stringify(checkHooksExecForm(root)));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -239,7 +239,7 @@ console.log('# checkHooksExecForm');
     check(`a "hooks" key holding ${JSON.stringify(hooks)} is reported once`,
       violations.length === 1 && kinds(violations).join() === 'hooks-exec-form' && /"hooks" must be an object/.test(violations[0].details),
       JSON.stringify(violations, null, 1));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -249,7 +249,7 @@ console.log('# checkHooksExecForm');
   rmSync(join(root, HOOKS));
   check('a missing hooks.json is reported', kinds(checkHooksExecForm(root)).join() === 'hooks-exec-form' && /hooks\.json/.test(checkHooksExecForm(root)[0].details),
     JSON.stringify(checkHooksExecForm(root)));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -259,7 +259,7 @@ console.log('# checkHooksExecForm');
     write(root, HOOKS, `${content}\n`);
     check(`a hooks.json holding ${content} is reported once`, kinds(checkHooksExecForm(root)).join() === 'hooks-exec-form',
       JSON.stringify(checkHooksExecForm(root)));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -346,7 +346,7 @@ console.log('# checkHooksExecForm');
       && violations.every((v) => v.kind === 'hooks-exec-form' && /SessionStart hook #0\b/.test(v.details))
       && violations.some((v) => pattern.test(v.details)),
       JSON.stringify(violations, null, 1));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // Every rule an entry breaks is reported, so a fix does not reveal the next
@@ -359,7 +359,7 @@ console.log('# checkHooksExecForm');
   check('an entry that breaks all four rules gets four violations',
     all.length === 4 && [/command/, /args\[0\]/, /timeout/, /shell text/].every((re) => all.some((v) => re.test(v.details))),
     JSON.stringify(all, null, 1));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -368,7 +368,7 @@ console.log('# checkHooksExecForm');
   write(root, HOOKS, wrapped({ SessionStart: [entry('session-start')], PreToolUse: EVENTS.PreToolUse }));
   check('a group holding an entry directly is reported', kinds(checkHooksExecForm(root)).join() === 'hooks-exec-form',
     JSON.stringify(checkHooksExecForm(root)));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -378,7 +378,7 @@ console.log('# checkHooksExecForm');
     write(root, HOOKS, wrapped(events));
     check(`a hooks.json of shape ${JSON.stringify(events).slice(0, 40)}… is reported`, kinds(checkHooksExecForm(root)).join() === 'hooks-exec-form',
       JSON.stringify(checkHooksExecForm(root)));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -393,7 +393,7 @@ console.log('# checkHooksExecForm');
   }));
   check('a status message, a matcher, an async flag and a second argument are allowed', JSON.stringify(checkHooksExecForm(root)) === '[]',
     JSON.stringify(checkHooksExecForm(root)));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -402,7 +402,7 @@ console.log('# checkHooksExecForm');
     const root = makeRoot();
     write(root, HOOKS, wrapped({ SessionStart: [{ hooks: [entry('session-start', { timeout })] }] }));
     check(`a timeout of ${timeout} is allowed`, JSON.stringify(checkHooksExecForm(root)) === '[]', JSON.stringify(checkHooksExecForm(root)));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -413,7 +413,7 @@ console.log('# checkSettingsHasNoHooks');
   const root = makeRoot();
   check('a settings.json with no hooks key reports nothing', JSON.stringify(checkSettingsHasNoHooks(root)) === '[]',
     JSON.stringify(checkSettingsHasNoHooks(root)));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -425,7 +425,7 @@ console.log('# checkSettingsHasNoHooks');
     const [v] = checkSettingsHasNoHooks(root);
     check(`a settings.json with a hooks key of ${JSON.stringify(hooks).slice(0, 40)} is reported`,
       v?.kind === 'settings-has-hooks' && /settings\.json/.test(v.details) && /hooks\.json/.test(v.details), JSON.stringify(v));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -437,7 +437,7 @@ console.log('# checkSettingsHasNoHooks');
     if (content === undefined) rmSync(join(root, SETTINGS)); else write(root, SETTINGS, content);
     check(`a settings.json that is ${content === undefined ? 'missing' : 'unparseable'} is left to the settings sanity check`,
       JSON.stringify(checkSettingsHasNoHooks(root)) === '[]', JSON.stringify(checkSettingsHasNoHooks(root)));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -539,7 +539,7 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
   const root = makeMarkdownRoot();
   check('markdown that names only plugin paths reports nothing', JSON.stringify(checkNoLegacyPaths(root)) === '[]',
     JSON.stringify(checkNoLegacyPaths(root), null, 1));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -552,7 +552,7 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
       const violations = checkNoLegacyPaths(root);
       check(`${label} naming ${legacy} is flagged, at its line`,
         at(violations, 'legacy-path', file, content, legacy), JSON.stringify(violations, null, 1));
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }
 }
@@ -565,7 +565,7 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
   const violations = checkNoLegacyPaths(root);
   check('a legacy path in a fenced command of /workspace-update is flagged',
     at(violations, 'legacy-path', UPDATE_SKILL, content, '{payload}/.claude/scripts/classify-update.mjs'), JSON.stringify(violations, null, 1));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -576,13 +576,13 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
   const allowed = makeMarkdownRoot({ [UPDATE_SKILL]: content });
   check('prose in /workspace-update may describe the old layout', JSON.stringify(checkNoLegacyPaths(allowed)) === '[]',
     JSON.stringify(checkNoLegacyPaths(allowed), null, 1));
-  rmSync(allowed, { recursive: true, force: true });
+  rmSync(allowed, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   const elsewhereContent = inPlaceOf(SKILL, sentence);
   const elsewhere = makeMarkdownRoot({ [SKILL]: elsewhereContent });
   check('the same sentence in another skill is flagged', at(checkNoLegacyPaths(elsewhere), 'legacy-path', SKILL, elsewhereContent, sentence),
     JSON.stringify(checkNoLegacyPaths(elsewhere), null, 1));
-  rmSync(elsewhere, { recursive: true, force: true });
+  rmSync(elsewhere, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -601,7 +601,7 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
     const violations = checkNoLegacyPaths(root);
     check(`a bare subagent_type ("${line}") is flagged, naming the namespaced form`,
       at(violations, 'bare-subagent-type', SKILL, content, line, /ulysses:[a-z-]+/), JSON.stringify(violations, null, 1));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
   for (const line of [
     'subagent_type: ulysses:researcher',
@@ -612,7 +612,7 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
     const root = makeMarkdownRoot({ [SKILL]: inPlaceOf(SKILL, line) });
     check(`a subagent_type of "${line}" is not a shipped agent named bare, and is left alone`,
       JSON.stringify(checkNoLegacyPaths(root)) === '[]', JSON.stringify(checkNoLegacyPaths(root), null, 1));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -627,12 +627,12 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
     const violations = checkNoLegacyPaths(root);
     check(`${PLUGIN_ROOT} in ${shown(file)} is flagged`, at(violations, 'plugin-root-substitution', file, content, sentence),
       JSON.stringify(violations, null, 1));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
   const other = makeMarkdownRoot({ [SKILL]: inPlaceOf(SKILL, sentence) });
   check(`${PLUGIN_ROOT} in another skill is how plugin skills reach their scripts, and is left alone`,
     JSON.stringify(checkNoLegacyPaths(other)) === '[]', JSON.stringify(checkNoLegacyPaths(other), null, 1));
-  rmSync(other, { recursive: true, force: true });
+  rmSync(other, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -657,13 +657,13 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
     check(`${PLUGIN_ROOT} in ${label} is flagged, at its line`,
       at(violations, 'plugin-root-substitution', file, content, command, /\/scripts\/\.\.\./),
       JSON.stringify(violations, null, 1));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
   // Any other skill's SKILL.md keeps it.
   const keep = makeMarkdownRoot({ [SKILL]: inPlaceOf(SKILL, command) });
   check(`${PLUGIN_ROOT} in any other skill's SKILL.md is left alone`,
     JSON.stringify(checkNoLegacyPaths(keep)) === '[]', JSON.stringify(checkNoLegacyPaths(keep), null, 1));
-  rmSync(keep, { recursive: true, force: true });
+  rmSync(keep, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -686,7 +686,7 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
     check(`a bare "${name}" as a dispatch target ("${sentence}") is flagged, naming the namespaced form`,
       at(violations, 'bare-agent-name', SKILL, content, sentence, new RegExp(`ulysses:${name}`)),
       JSON.stringify(violations, null, 1));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
   for (const sentence of [
     'Dispatch the `ulysses:researcher` agent when the map is missing.',
@@ -699,7 +699,7 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
     const root = makeMarkdownRoot({ [SKILL]: inPlaceOf(SKILL, sentence) });
     check(`"${sentence}" is no bare shipped agent, and is left alone`,
       JSON.stringify(checkNoLegacyPaths(root)) === '[]', JSON.stringify(checkNoLegacyPaths(root), null, 1));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
   // One dispatch target, one violation: a subagent_type whose prose repeats
   // the bare name is reported once, as the subagent_type it is.
@@ -708,7 +708,7 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
   check('a subagent_type and the same bare name in its prose are one violation',
     checkNoLegacyPaths(once).length === 1 && checkNoLegacyPaths(once)[0].kind === 'bare-subagent-type',
     JSON.stringify(checkNoLegacyPaths(once), null, 1));
-  rmSync(once, { recursive: true, force: true });
+  rmSync(once, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -716,7 +716,7 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
   const root = makeMarkdownRoot({ [HOOKS]: '{ "hooks": { "SessionStart": "node .claude/hooks/x.mjs" } }\n' });
   check('hooks.json is outside the check', JSON.stringify(checkNoLegacyPaths(root)) === '[]',
     JSON.stringify(checkNoLegacyPaths(root), null, 1));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -733,7 +733,7 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
     const violations = checkNoLegacyPaths(root);
     check(`a skill naming ${legacy} is flagged, at its line`,
       at(violations, 'legacy-path', SKILL, content, legacy), JSON.stringify(violations, null, 1));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
   // Not a location: a glob over a workspace's own skills, a placeholder for
   // any skill, a path into the plugin itself.
@@ -747,7 +747,7 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
     const root = makeMarkdownRoot({ [SKILL]: inPlaceOf(SKILL, `It covers ${fine} too.`) });
     check(`"${fine}" names no pre-plugin location, and is left alone`,
       JSON.stringify(checkNoLegacyPaths(root)) === '[]', JSON.stringify(checkNoLegacyPaths(root), null, 1));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -769,7 +769,7 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
       const violations = checkNoLegacyPaths(root);
       check(`${label}: ${kind} is flagged there, at its line`,
         at(violations, kind, file, content, sentence, pattern), JSON.stringify(violations, null, 1));
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }
 }
@@ -782,14 +782,14 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
   const allowed = makeMarkdownRoot({ [MIGRATE_SKILL]: inPlaceOf(MIGRATE_SKILL, prose) });
   check('prose in /migrate-sessions may describe the old layout', JSON.stringify(checkNoLegacyPaths(allowed)) === '[]',
     JSON.stringify(checkNoLegacyPaths(allowed), null, 1));
-  rmSync(allowed, { recursive: true, force: true });
+  rmSync(allowed, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   const fenced = clean[MIGRATE_SKILL].replace(ANCHOR, '```bash\nnode .claude/scripts/migrate-sessions.mjs --inventory\n```');
   const flagged = makeMarkdownRoot({ [MIGRATE_SKILL]: fenced });
   check('a legacy path in a fenced command of /migrate-sessions is flagged',
     at(checkNoLegacyPaths(flagged), 'legacy-path', MIGRATE_SKILL, fenced, '.claude/scripts/migrate-sessions.mjs'),
     JSON.stringify(checkNoLegacyPaths(flagged), null, 1));
-  rmSync(flagged, { recursive: true, force: true });
+  rmSync(flagged, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -802,19 +802,19 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
   const inProse = makeMarkdownRoot({ [UPDATE_SKILL]: inPlaceOf(UPDATE_SKILL, prose) });
   check('/workspace-update may name its bootstrap location in prose', JSON.stringify(checkNoLegacyPaths(inProse)) === '[]',
     JSON.stringify(checkNoLegacyPaths(inProse), null, 1));
-  rmSync(inProse, { recursive: true, force: true });
+  rmSync(inProse, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   const fenced = clean[UPDATE_SKILL].replace(ANCHOR, '```bash\ngit -C {launcher} checkout -- .claude/skills/workspace-update/\n```');
   const inACommand = makeMarkdownRoot({ [UPDATE_SKILL]: fenced });
   check('/workspace-update may name its bootstrap location in a command',
     JSON.stringify(checkNoLegacyPaths(inACommand)) === '[]', JSON.stringify(checkNoLegacyPaths(inACommand), null, 1));
-  rmSync(inACommand, { recursive: true, force: true });
+  rmSync(inACommand, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   const elsewhere = inPlaceOf(SKILL, prose);
   const other = makeMarkdownRoot({ [SKILL]: elsewhere });
   check('the same path in another skill is flagged', at(checkNoLegacyPaths(other), 'legacy-path', SKILL, elsewhere, prose),
     JSON.stringify(checkNoLegacyPaths(other), null, 1));
-  rmSync(other, { recursive: true, force: true });
+  rmSync(other, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -826,13 +826,13 @@ const at = (violations, kind, file, content, sentence, pattern = /./) => {
   check('a legacy path in an inline command of /workspace-update is flagged',
     at(checkNoLegacyPaths(root), 'legacy-path', UPDATE_SKILL, content, '.claude/scripts/classify-update.mjs'),
     JSON.stringify(checkNoLegacyPaths(root), null, 1));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   const notACommand = inPlaceOf(UPDATE_SKILL, 'It prunes with `{payload}/.claude/skills/ulysses/scripts/classify-update.mjs`.');
   const fine = makeMarkdownRoot({ [UPDATE_SKILL]: notACommand });
   check("an inline span that is not a command keeps the prose exemption for the plugin's own paths",
     JSON.stringify(checkNoLegacyPaths(fine)) === '[]', JSON.stringify(checkNoLegacyPaths(fine), null, 1));
-  rmSync(fine, { recursive: true, force: true });
+  rmSync(fine, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 console.log('# checkNoInlineNode');
@@ -841,7 +841,7 @@ console.log('# checkNoInlineNode');
   const root = makeMarkdownRoot();
   check('markdown with no inline node program reports nothing', JSON.stringify(checkNoInlineNode(root)) === '[]',
     JSON.stringify(checkNoInlineNode(root), null, 1));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -868,7 +868,7 @@ console.log('# checkNoInlineNode');
     const root = makeMarkdownRoot({ [file]: content });
     const violations = checkNoInlineNode(root);
     check(`${label} is flagged, at its line`, at(violations, 'inline-node', file, content, needle), JSON.stringify(violations, null, 1));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -888,7 +888,7 @@ console.log('# checkNoInlineNode');
     const root = makeMarkdownRoot({ [SKILL]: inPlaceOf(SKILL, sentence) });
     const violations = checkNoInlineNode(root);
     check(`${label} is not flagged`, violations.length === 0, JSON.stringify(violations, null, 1));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -912,7 +912,7 @@ function makeHooksRoot() {
   const root = makeHooksRoot();
   check('every shipped hook registered reports nothing', JSON.stringify(checkHooksRegistered(root)) === '[]',
     JSON.stringify(checkHooksRegistered(root), null, 1));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -923,7 +923,7 @@ function makeHooksRoot() {
   check('a shipped hook that hooks.json does not register is reported, by name',
     violations.length === 1 && violations[0].kind === 'hook-not-registered' && violations[0].details.includes('hooks/never-registered.mjs'),
     JSON.stringify(violations, null, 1));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -935,7 +935,7 @@ function makeHooksRoot() {
   check('a hook whose event was dropped is reported, and only it',
     violations.length === 1 && violations[0].details.includes('hooks/repo-write-detection.mjs'),
     JSON.stringify(violations, null, 1));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -948,7 +948,7 @@ function makeHooksRoot() {
   }));
   check('a hook registered more than once is fine, and _*.mjs and *.test.mjs are not shipped hooks',
     JSON.stringify(checkHooksRegistered(root)) === '[]', JSON.stringify(checkHooksRegistered(root), null, 1));
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 {
@@ -961,7 +961,7 @@ function makeHooksRoot() {
       violations.length === 1 && violations[0].kind === 'hook-not-registered'
       && ['session-start.mjs', 'repo-write-detection.mjs'].every((name) => violations[0].details.includes(name)),
       JSON.stringify(violations, null, 1));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 

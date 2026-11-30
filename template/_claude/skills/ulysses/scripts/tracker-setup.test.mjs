@@ -109,7 +109,7 @@ assertThrows(() => parseArgs(argv('--labels', '--bogus')), /unknown argument/, '
   const run = spawnSync(process.execPath, [script, '--root', root, '--labels'], { encoding: 'utf8' });
   assertEq(run.status, 1, 'a workspace with no tracker exits 1');
   assertEq(/configures no tracker/.test(run.stderr), true, 'and says why');
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 console.log(`${passed} passed, ${failed} failed`);

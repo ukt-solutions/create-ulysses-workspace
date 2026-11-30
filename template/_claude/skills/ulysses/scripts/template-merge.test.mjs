@@ -152,7 +152,7 @@ console.log('# template-merge');
     }
     assertTrue(!existsSync(join(root, MERGED_DIR)), 'no .merged dir inside the workspace tree');
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -173,7 +173,7 @@ console.log('# template-merge');
     assertEq(result.noBase, [CLEAN], 'every differs file reports noBase');
     assertEq(result.templateBase, null, 'templateBase is null when none was staged');
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -192,7 +192,7 @@ console.log('# template-merge');
       'a non-differs path lands in errors with the reason',
     );
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -210,7 +210,7 @@ console.log('# template-merge');
     );
     assertTrue(!existsSync(join(payload, MERGED_DIR)), 'default .merged dir not created under --out');
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -227,7 +227,7 @@ console.log('# template-merge');
     assertTrue(threw !== null, 'missing payload throws');
     assertTrue(threw.message.includes('.workspace-update'), 'error names the payload path');
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -253,7 +253,7 @@ console.log('# template-merge');
     assertEq(bad.status, 1, 'unknown argument exits 1');
     assertTrue(bad.stderr.includes('template-merge:'), 'error output names the script');
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -283,7 +283,7 @@ console.log('# template-merge');
     assertTrue(merged.includes(0xe9), 'the 0xe9 byte is preserved');
     assertTrue(!merged.includes(Buffer.from([0xef, 0xbf, 0xbd])), 'no U+FFFD replacement bytes');
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -314,7 +314,7 @@ console.log('# template-merge');
     // besides .merged/, and the workspace file keeps its CRLF bytes.
     assertEq(readFileSync(at(root, rel), 'utf8'), 'local edit\r\nline2\r\nline3\r\n', 'workspace file untouched');
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -348,7 +348,7 @@ console.log('# template-merge');
       { path: NO_BASE, reason: 'restructured for our flow' },
     ], 'a registered noBase becomes { path, reason }; unregistered stays a plain path');
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -390,7 +390,7 @@ console.log('# template-merge');
     assertEq(readFileSync(at(root, OLD), 'utf8'), cleanLocal,
       'mergeMovedDiffers: the workspace file is untouched, where it still sits');
     assertEq([result.conflicted, result.noBase, result.errors], [[], [], []], 'mergeMovedDiffers: nothing else is reported');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // A real conflict is reported under the new path, markers and all.
@@ -402,7 +402,7 @@ console.log('# template-merge');
     const text = readFileSync(at(join(payload, MERGED_DIR), NEW), 'utf8');
     assertTrue(text.includes('<<<<<<< local') && text.includes('>>>>>>> template'),
       'mergeMovedDiffers: the conflict output marks both sides');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // No base staged — offline, nothing was fetched: there is nothing at the
@@ -412,7 +412,7 @@ console.log('# template-merge');
     const result = mergeTemplateFiles({ root });
     assertEq(result.noBase, [NEW], 'mergeMovedDiffers: with no base the moved file reports noBase under its new path');
     assertEq([result.merged, result.conflicted], [[], []], 'mergeMovedDiffers: and nothing is merged');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // A base is the old path's or it is no base: one staged only at the new
@@ -422,12 +422,12 @@ console.log('# template-merge');
     writeRel(join(misplaced.payload, TEMPLATE_BASE_DIR), NEW, cleanBase);
     assertEq(mergeTemplateFiles({ root: misplaced.root }).noBase, [NEW],
       'mergeMovedDiffers: a base staged at the new path is not the old path\'s base');
-    rmSync(misplaced.root, { recursive: true, force: true });
+    rmSync(misplaced.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
     const disproved = buildMoved({ baselineHash: sha('tampered\n') });
     assertEq(mergeTemplateFiles({ root: disproved.root }).noBase, [NEW],
       'mergeMovedDiffers: a base whose hash the baseline disproves for the old path is no base');
-    rmSync(disproved.root, { recursive: true, force: true });
+    rmSync(disproved.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // The reason registered for the old path rides along.
@@ -437,7 +437,7 @@ console.log('# template-merge');
     const result = mergeTemplateFiles({ root });
     assertEq(result.merged.map((entry) => entry.reason), ['our handoff flow'],
       'mergeMovedDiffers: the reason registered for the old path is shown with the merge');
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
