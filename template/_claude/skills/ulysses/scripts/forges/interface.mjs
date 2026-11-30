@@ -78,6 +78,7 @@ import { spawnSync as nodeSpawnSync } from 'node:child_process';
 import { createGithubAdapter } from './github.mjs';
 import { createGitlabAdapter } from './gitlab.mjs';
 import { parseForgeRemote } from '../merge-mode.mjs';
+import { parseWriteIdentity, applyWriteIdentity } from '../write-identity.mjs';
 
 export class ForgeError extends Error {
   constructor(message, code) {
@@ -154,14 +155,24 @@ export function createForge(config, options = {}) {
     );
   }
   const type = resolved.type ?? inferForgeType(resolved, options);
+  let build;
   switch (type) {
     case 'github':
-      return createGithubAdapter(resolved, options);
+      build = (spawnFn) => createGithubAdapter(resolved, { ...options, spawnFn });
+      break;
     case 'gitlab':
-      return createGitlabAdapter(resolved, options);
+      build = (spawnFn) => createGitlabAdapter(resolved, { ...options, spawnFn });
+      break;
     default:
       throw new ForgeError(`Unknown forge type: ${type}`, 'UNKNOWN_TYPE');
   }
+  // workspace.forge.writeIdentity (gh:254): the listed operations run under
+  // the configured token, failing closed. Parsed before the adapter is built,
+  // so a malformed block stops every operation rather than letting a write
+  // slip through under the logged-in account.
+  const identity = parseWriteIdentity(resolved.writeIdentity, 'forge');
+  const spawnFn = options.spawnFn ?? nodeSpawnSync;
+  return applyWriteIdentity(build(spawnFn), build, identity, { spawnFn, cwd: options.cwd });
 }
 
 // Resolve the adapter type from where the repo actually lives. The remote

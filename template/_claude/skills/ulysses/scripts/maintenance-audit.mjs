@@ -124,6 +124,7 @@ import {
 } from './build-workspace-context.mjs';
 import { hashBytes, readBaseline } from './template-baseline.mjs';
 import { readTemplateModifications } from './template-modifications.mjs';
+import { parseWriteIdentity } from './write-identity.mjs';
 import { refreshIfStale } from '../lib/freshness.mjs';
 import { channelOf } from '../lib/registry-check.mjs';
 import { parseSessionContent } from '../lib/session-frontmatter.mjs';
@@ -372,6 +373,17 @@ export async function runAudit({
   const HOUSEKEEPING_FILES = new Set(['.gitkeep', '.keep', '.DS_Store', 'Thumbs.db']);
 
   if (!existsSync(wsJsonPath)) add('structure', 'issue', 'workspace.json', 'workspace.json is missing');
+  // A malformed writeIdentity (gh:254) stops every forge or tracker
+  // operation at adapter construction — failing closed by design — so the
+  // audit names it before the next /complete-work runs into it.
+  for (const kind of ['forge', 'tracker']) {
+    const block = ws[kind] && typeof ws[kind] === 'object' ? ws[kind].writeIdentity : undefined;
+    try {
+      parseWriteIdentity(block, kind);
+    } catch (err) {
+      add('structure', 'issue', 'workspace.json', `${err.message} — every ${kind} operation refuses until it is fixed`);
+    }
+  }
   if (!existsSync(join(absRoot, 'CLAUDE.md'))) {
     add('structure', 'issue', 'CLAUDE.md', 'CLAUDE.md is missing — cross-reference checks skipped');
   }

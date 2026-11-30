@@ -45,6 +45,8 @@
 import '../../lib/require-node.mjs';
 import { createGithubAdapter } from './github-issues.mjs';
 import { createGitlabAdapter } from './gitlab-issues.mjs';
+import { spawnSync as nodeSpawnSync } from 'node:child_process';
+import { parseWriteIdentity, applyWriteIdentity } from '../write-identity.mjs';
 
 export class AlreadyAssignedError extends Error {
   constructor(issueId, assignees) {
@@ -73,12 +75,20 @@ export function createTracker(config, options = {}) {
   if (!config || typeof config !== 'object') {
     throw new Error('No tracker configured — pass workspace.json\'s workspace.tracker block.');
   }
+  let build;
   switch (config.type) {
     case 'github-issues':
-      return createGithubAdapter(config, options);
+      build = (spawnFn) => createGithubAdapter(config, { ...options, spawnFn });
+      break;
     case 'gitlab-issues':
-      return createGitlabAdapter(config, options);
+      build = (spawnFn) => createGitlabAdapter(config, { ...options, spawnFn });
+      break;
     default:
       throw new Error(`Unknown tracker type: ${config.type}`);
   }
+  // workspace.tracker.writeIdentity (gh:254): issue writes such as comments
+  // and closes run under the configured token, failing closed.
+  const identity = parseWriteIdentity(config.writeIdentity, 'tracker');
+  const spawnFn = options.spawnFn ?? nodeSpawnSync;
+  return applyWriteIdentity(build(spawnFn), build, identity, { spawnFn, cwd: options.cwd });
 }

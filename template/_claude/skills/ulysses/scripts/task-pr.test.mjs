@@ -507,6 +507,38 @@ console.log('# --create with a work item: push, PR, closing line (same-repo ref)
   } finally { clean(root); bares.forEach(clean); }
 }
 
+console.log('# --create with a failing writeIdentity token command stops before any push (gh:254)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' });
+  try {
+    const wsPath = join(root, 'workspace.json');
+    const ws = JSON.parse(readFileSync(wsPath, 'utf8'));
+    // A real token command, run without a shell: node exiting non-zero.
+    ws.workspace.forge = { ...(ws.workspace.forge ?? {}), writeIdentity: {
+      tokenCommand: [process.execPath, '-e', 'process.stderr.write("no key"); process.exit(3)'],
+    } };
+    writeFileSync(wsPath, JSON.stringify(ws, null, 2));
+    const wt = createTaskWorktree(root, { repo: 'app', branch: 'feature/x' });
+    writeFileSync(join(wt.path, 'work.txt'), 'done\n');
+    git(wt.path, ['add', '-A']);
+    git(wt.path, ['commit', '-q', '-m', 'feat: do the thing']);
+    const bodyFile = join(root, 'body-app.md');
+    writeFileSync(bodyFile, 'Body.\n');
+
+    const log = [];
+    const gitFn = gitWith([pushOk]);
+    let error = null;
+    try {
+      await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--body-file', `app=${bodyFile}`]),
+        { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
+    } catch (e) { error = e; }
+    assert(error && error.code === 'IDENTITY_FAILED' && /exit 3/.test(error.message) && /no key/.test(error.message),
+      `--create refuses with the token command's error: ${error?.message}`);
+    assert(!gitFn.calls.some((c) => c.intercepted), 'nothing was pushed');
+    assert(!log.some((e) => e.op === 'prCreate'), 'no PR was opened');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
 console.log('# --create cross-repo ref: the closing line names the tracker repo');
 {
   const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' });

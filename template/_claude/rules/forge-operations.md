@@ -51,6 +51,29 @@ not GitHub's — treat it as opaque rather than comparing GitHub strings. `prMer
 glab's auto-merge (which queues the merge behind a passing pipeline and still exits 0) and
 verifies the MR actually landed, throwing `MergeRejected` otherwise.
 
+### Writing under another identity
+
+By default every write runs as whoever is logged in to `gh` or `glab`. On a repo whose default
+branch requires an approving review, a PR opened under a person's account is one they cannot
+approve. `writeIdentity` on `workspace.forge` and/or `workspace.tracker` names a command that
+prints a token for another identity (a GitHub App installation token, a bot account's token),
+and the adapter operations to run under it:
+
+```json
+"writeIdentity": { "tokenCommand": ["node", "tools/mint-token.mjs"], "operations": ["prCreate"] }
+```
+
+- `tokenCommand` is an argv array, run without a shell from the workspace root. A fresh token is
+  minted per operation and reaches `gh` or `glab` only in its environment (`GH_TOKEN` and
+  `GH_ENTERPRISE_TOKEN`, or `GITLAB_TOKEN`), never in argv, a log or a file.
+- `operations` defaults to `prCreate` for a forge and `createIssue`, `comment` and `closeIssue`
+  for a tracker. `prMerge` stays with the person unless listed. `claim` is refused, because it
+  assigns "@me".
+- It fails closed. A command that fails or prints nothing stops the operation with its error,
+  and `task-pr.mjs --create` checks the command before pushing. Never work around a refusal by
+  running the operation as yourself. Fix the command, or ask the person.
+- A malformed block stops every operation of that adapter, and `/maintenance` reports it.
+
 ## Deliberate exceptions — do not "fix" these
 
 These stay as direct `gh` calls. Wrapping them would create a leaky abstraction, so leave them

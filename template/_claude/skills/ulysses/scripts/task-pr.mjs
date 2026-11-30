@@ -155,6 +155,7 @@ import { WORKSPACE_REPO, repoDirFor, readWorkspace, parseForgeRemote, forgeHosts
 import { readRecord } from './chat-record.mjs';
 import { createForge } from './forges/interface.mjs';
 import { createTracker } from './trackers/interface.mjs';
+import { parseWriteIdentity, mintToken } from './write-identity.mjs';
 
 function isMainModule(metaUrl) {
   if (!process.argv[1]) return false;
@@ -455,6 +456,10 @@ async function createPrs(args, deps) {
       repo: t.repo, mode: 'local', branch: args.branch, base: t.defaultBranch,
       worktree: t.worktree, commits: t.commits, mergeApproval: t.mergeApproval,
     }));
+  // A configured writeIdentity must be able to mint its token before
+  // anything is pushed: a branch pushed for a PR that then cannot be opened
+  // under the right identity is a half-done task (gh:254).
+  for (const t of forgeActive) deps.identityPreflight?.(perRepoForge(ws, t));
   const pushed = [];
   try {
     for (const t of forgeActive) {
@@ -577,6 +582,14 @@ function loadPrs(path) {
     }
   }
   return prs;
+}
+
+// When the forge's writeIdentity covers prCreate, mint one token now and
+// discard it, so a broken token command stops --create before any push.
+// Throws the IdentityError; a forge without writeIdentity is a no-op.
+function preflightWriteIdentity(config, { cwd }) {
+  const identity = parseWriteIdentity(config?.writeIdentity, 'forge');
+  if (identity && identity.operations.includes('prCreate')) mintToken(identity.tokenCommand, { cwd });
 }
 
 // Entries carry their repo's forge and host since GitLab support landed;
@@ -955,14 +968,18 @@ function parseArgs(argv) {
  * Resolves with the command's JSON result; throws on any failure.
  */
 async function run(argv, deps = {}) {
+  const args = parseArgs(argv);
+  // A writeIdentity token command (gh:254) runs from the launcher, so its
+  // paths resolve the way workspace.json writes them.
+  const cwd = resolve(args.root ?? '.');
   const resolved = {
     gitFn: spawnSync,
-    forgeFactory: createForge,
-    trackerFactory: createTracker,
+    forgeFactory: (config) => createForge(config, { cwd }),
+    trackerFactory: (config) => createTracker(config, { cwd }),
+    identityPreflight: (config) => preflightWriteIdentity(config, { cwd }),
     sleepFn: (ms) => new Promise((r) => setTimeout(r, ms)),
     ...deps,
   };
-  const args = parseArgs(argv);
   if (args.mode === 'create') return createPrs(args, resolved);
   if (args.mode === 'merge') return mergePrs(args, resolved);
   return readChecks(args, resolved);
