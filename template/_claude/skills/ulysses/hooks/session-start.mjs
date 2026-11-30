@@ -67,6 +67,12 @@ if (chatId) {
     // Name the record so a skill can find its own chat's state without
     // guessing (gh:132) — /start-work's task flow keys off this line.
     lines.push(`Chat record: ${name}`);
+    // After a compaction, this is the hook whose context reaches Claude
+    // (gh:241). pre-compact had the summary list what was not yet captured,
+    // and post-compact keeps each summary in the drawer.
+    if (input.source === 'compact') {
+      lines.push(`This chat was just compacted. Anything the summary lists under "Not yet captured" now exists only in that summary: save it with /braindump or /handoff. Each compaction summary is kept in workspace-scratchpad/chats/${name}/compaction-*.md.`);
+    }
   } catch {
     // The chat record is a convenience, not a precondition for a session.
     // A failure here must never stop Claude from starting.

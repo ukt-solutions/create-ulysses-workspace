@@ -209,7 +209,8 @@ function assertEq(actual, expected, msg) {
 
 // hookOutput: the shape Claude Code reads context in (gh:239). The events
 // that take context get it under hookSpecificOutput with their own name;
-// nothing to say is {}; any other event keeps the top-level field.
+// nothing to say is {}; context for any other event is refused (gh:241),
+// since printing it would put it where nothing reads it.
 {
   for (const event of ['SessionStart', 'PreToolUse', 'SubagentStart']) {
     assertEq(JSON.stringify(hookOutput('note', event)),
@@ -218,8 +219,13 @@ function assertEq(actual, expected, msg) {
   }
   assertEq(JSON.stringify(hookOutput('', 'PreToolUse')), '{}', 'nothing to say is an empty object');
   assertEq(JSON.stringify(hookOutput(undefined, 'SessionStart')), '{}', 'and so is no argument');
-  assertEq(JSON.stringify(hookOutput('note', 'PreCompact')), JSON.stringify({ additionalContext: 'note' }),
-    'an event without a documented context channel keeps the top-level field');
+  for (const event of ['PreCompact', 'PostCompact', undefined]) {
+    let threw = null;
+    try { hookOutput('note', event); } catch (e) { threw = e.message; }
+    assertEq(threw !== null && threw.includes('has no context channel'), true,
+      `context for ${event ?? 'no event'} is refused, not printed where nothing reads it`);
+  }
+  assertEq(JSON.stringify(hookOutput('', 'PostCompact')), '{}', 'though nothing to say is still {} for any event');
 }
 
 console.log(`Passed: ${passed}, Failed: ${failed}`);
