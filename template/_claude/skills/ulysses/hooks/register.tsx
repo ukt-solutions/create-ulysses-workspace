@@ -10,6 +10,11 @@
 // a command hook (hooks.json matches it to Bash alone) until its parser is
 // ported off node:*.
 //
+// workspace-update-check, before every tool call. A payload staged in
+// .workspace-update/ is announced to the model with the MANDATORY text the
+// SessionStart command hook gives (_update-notice.mjs builds both), and to the
+// person on this plugin's status line until the payload is gone.
+//
 // The module has no Node built-ins: files are read through $.fs, paths are
 // forward-slash strings (_paths.mjs), and symlinks are resolved with
 // $.fs.stat({ resolve: true }). Every hook here is advisory: a failure lets
@@ -17,11 +22,13 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import { fold, inside, joinPath } from './_paths.mjs'
+import { chatStartedAt, updateNotice } from './_update-notice.mjs'
 
 const GUARDED = ['repos', 'workspace-context', '.claude', 'work-sessions']
 const WARNING =
   "You're on main. All work should happen in a task worktree — repos/{repo}/.claude/worktrees/{slug}/, or .claude/worktrees/{slug}/ for the workspace repo itself. Run /start-work to start a task."
 const TOAST = 'Writing on the launcher, outside a task worktree. Run /start-work to start a task.'
+const UPDATE_STATUS = 'Workspace update pending — run /workspace-update'
 
 type Workspace = { root: string; scratchpad: string; disabledHooks: string[] }
 type WorkspaceConfig = { workspace?: { scratchpadDir?: unknown; workSessionsDir?: unknown; disabledHooks?: unknown } }
@@ -139,17 +146,57 @@ async function judgeWrite($: EngineInterface, filePath: string): Promise<string 
   return (await isLauncherWrite($, ws, target)) ? warning($, ws) : null
 }
 
+/** A JSON file's contents, or null when it is absent or does not parse. */
+async function readJson($: EngineInterface, file: string): Promise<unknown> {
+  try {
+    return JSON.parse(await $.fs.read(file))
+  } catch {
+    return null
+  }
+}
+
+/** When this chat began, from the head of its transcript; NaN when unknown. */
+async function chatStart($: EngineInterface): Promise<number> {
+  const { transcriptPath } = await $.session.info()
+  if (!transcriptPath) return NaN
+  const head = await $.fs.read(transcriptPath, { length: 65536 }).catch(() => '')
+  return chatStartedAt(head)
+}
+
+/**
+ * The notice for a payload staged at the project root, or null when none is
+ * pending or the hook is off. The status line follows: set while the notice
+ * stands, cleared otherwise. The root is the session's own, as the command
+ * hook's CLAUDE_PROJECT_DIR is: a payload is staged there before any
+ * workspace.json exists.
+ */
+async function pendingUpdate($: EngineInterface): Promise<string | null> {
+  const root = fold(await $.session.root())
+  const notice = await (async () => {
+    if (!(await $.fs.exists(`${root}/.workspace-update`))) return null
+    const config = await readConfig($, root)
+    const disabled = config?.workspace?.disabledHooks
+    if (Array.isArray(disabled) && disabled.includes('workspace-update-check')) return null
+    const manifest = await readJson($, `${root}/.workspace-update/.manifest.json`)
+    return updateNotice({ manifest, config, chatStartedAt: await chatStart($) })
+  })()
+  $.ui.status(notice === null ? undefined : UPDATE_STATUS)
+  return notice
+}
+
+// The engine takes one tool.call hook per module without a matcher, so the
+// checks share it. Each fails on its own — a check that throws says nothing —
+// and the tool runs exactly once, after them.
 export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
-    if (e.tool !== 'Edit' && e.tool !== 'Write') return next(e)
+    const update = await pendingUpdate($).catch(() => null)
+    const write = e.tool === 'Edit' || e.tool === 'Write' ? await judgeWrite($, e.file_path).catch(() => null) : null
+    const notes = [update, write].filter((n): n is string => n !== null)
+    if (notes.length === 0) return next(e)
 
-    // Only the check may fail; the tool itself runs exactly once, below.
-    const text = await judgeWrite($, e.file_path).catch(() => null)
-    if (text === null) return next(e)
-
-    $.ui.toast(TOAST)
+    if (write !== null) $.ui.toast(TOAST)
     const ran = await next(e)
     if (ran.deny !== undefined) return ran
-    return { ...ran, context: [...(ran.context ?? []), text] }
+    return { ...ran, context: [...(ran.context ?? []), ...notes] }
   }).catch(($, e, next) => next(e)) // advisory: a hook that fails before the tool runs lets the call through
 }
