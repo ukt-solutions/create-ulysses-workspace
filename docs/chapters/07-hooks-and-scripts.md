@@ -55,7 +55,7 @@ Each hook is registered in **exec form**: the program and its arguments are sepa
 
 All the events sit under one `hooks` key. Beside it only `modules` and a `description` are allowed. An event written at the top level of the file is not read: `claude plugin validate` rejects a file shaped that way, and the plugin loads with no hooks.
 
-`modules` names the plugin's **hooks module**, `hooks/register.tsx`. It holds function hooks, which Claude Code runs inside its own process from 2.1.331 on, so a function hook starts no `node` on the tool call it judges. The manifest declares that floor under `engines`. The module's hooks sit beside the command hooks: a hook moves into the module on its own, keeping its name, and `hooks/_function-hooks.mjs` lists the names that have moved so the audits still count and check them. Claude Code takes one tool-call hook per module, so the checks that have moved share it, each failing on its own without holding up the call. All three before-tool-call hooks have moved: `bash-output-advisory` and `repo-write-detection` whole, and the before-tool-call half of `workspace-update-check`, whose session-start half stays a command hook. The module's own tests, `hooks/register.test.tsx`, run with `claude plugin test`.
+`modules` names the plugin's **hooks module**, `hooks/register.tsx`. It holds function hooks, which Claude Code runs inside its own process from 2.1.331 on, so a function hook starts no `node` on the tool call it judges. The manifest declares that floor under `engines`. The module's hooks sit beside the command hooks: a hook moves into the module on its own, keeping its name, and `hooks/_function-hooks.mjs` lists the names that have moved so the audits still count and check them. Claude Code takes one tool-call hook per module, so the checks that have moved share it, each failing on its own without holding up the call. All three before-tool-call hooks have moved: `bash-output-advisory` and `repo-write-detection` whole, and the before-tool-call half of `workspace-update-check`, whose session-start half stays a command hook. The module also draws the task band above the prompt, described at the end of the inventory below. Its own tests, `hooks/register.test.tsx`, run with `claude plugin test`.
 
 ```json
 {
@@ -171,6 +171,16 @@ The hook takes the workspace from the session's project directory — the one Cl
 **Fires:** When a Claude Code conversation ends.
 
 **Does:** Appends one entry to the disposable session log at `workspace-scratchpad/session-log.jsonl`, and does nothing else. The line records when the chat ended and why; `/maintenance` and `workspace-diagnostics.mjs` read the log, aggregated by event and reason. A hook that threw would break the chat's end, so the line is written whatever the hook is given.
+
+### The task band
+
+The band is not a hook in the list above and has no name in `disabledHooks`. It is drawn by the hooks module, on every surface Claude Code draws on: the terminal, the desktop app, VS Code and mobile.
+
+**Shows:** One dim row above the prompt for each task of the chat. A row gives the task's tracker issue (`no issue` when it has none), its branch, the repos the branch has a worktree in, and its pull request with its checks, such as `gh:199 · feature/x · app · PR #187 open, checks 3/3`. A branch open in several repos is one row. A chat with no tasks shows no band, and the band steps aside while Claude Code shows a survey.
+
+**Reads:** The chat record in `workspace-scratchpad/chats/` whose `sessionId` is the session's own, which is how `chat-record.mjs --whoami` finds it. It asks `gh pr view` in the repo's source clone, or at the workspace root for the workspace repo. A record that does not parse draws nothing. When `gh` is missing, signed out, fails, or takes more than 10 seconds, the row says `no PR`.
+
+**Refreshes:** When the session starts and at the end of every turn. Nothing runs between turns, so a task started or a PR opened mid-turn appears once the turn ends.
 
 ## What Scripts Are
 

@@ -27,6 +27,10 @@ type World = {
   git?: { origin?: boolean; head?: string; remoteHead?: string }
   /** HOME ($.env.get); '' for none. */
   home?: string
+  /** This session's id ($.session.id), which the band matches a chat record by. */
+  session?: string
+  /** What `gh pr view` answers: its exit code and output. Exit 1, no PR, by default. */
+  gh?: { exitCode: number; stdout?: string }
 }
 
 /** A workspace at `base`: a source clone with a task worktree, team context and the scratchpad. */
@@ -97,11 +101,26 @@ function world(on: On, opts: World = {}) {
     return { value: undefined }
   })
   on('session.info', () => ({ value: { transcriptPath: opts.transcriptPath ?? '' } }))
+  on('session.id', () => ({ value: opts.session ?? 'session-1' }))
+  // The folder's own entries, files and folders, one level down.
+  on('fs.list', (_, e) => {
+    const dir = real(e.path)
+    const names = new Map<string, 'file' | 'dir'>()
+    for (const f of Object.keys(files)) if (f.startsWith(`${dir}/`) && !f.slice(dir.length + 1).includes('/')) names.set(f.slice(dir.length + 1), 'file')
+    for (const d of dirs) if (d.startsWith(`${dir}/`) && !d.slice(dir.length + 1).includes('/')) names.set(d.slice(dir.length + 1), 'dir')
+    return { value: [...names].map(([name, kind]) => ({ name, kind, size: 1, mtimeMs: 0, isLink: false })) }
+  })
   on('env.get', (_, e) => ({ value: e.name === 'HOME' ? (opts.home ?? '/home/me') || undefined : undefined }))
   // git, as the launcher check asks it: `git -C <root> …`.
   const git = opts.git ?? {}
   const gitCalls: string[][] = []
+  const ghCalls: { argv: string[]; cwd: string | undefined }[] = []
   on('process.run', (_, e) => {
+    if (e.argv[0] === 'gh') {
+      ghCalls.push({ argv: [...e.argv], cwd: e.init?.cwd })
+      const gh = opts.gh ?? { exitCode: 1 }
+      return { value: { exitCode: gh.exitCode, stdout: gh.stdout ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     gitCalls.push([...e.argv])
     const args = e.argv.slice(3).join(' ')
     const out = (exitCode: number, stdout = '') => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
@@ -110,11 +129,13 @@ function world(on: On, opts: World = {}) {
     if (args === 'symbolic-ref --quiet --short refs/remotes/origin/HEAD') return git.remoteHead ? out(0, `origin/${git.remoteHead}\n`) : out(1)
     return out(1)
   })
+  // The end of a turn, as the engine reports it.
+  on('turn.complete', () => ({ text: '' }))
   // The tool itself: answers every call without touching anything.
   on('tool.call', () => ({ result: undefined as never, text: 'ok' }))
 
   // The disk is returned live, so a test can change it between calls.
-  return { toasts, statuses, files, dirs, gitCalls }
+  return { toasts, statuses, files, dirs, gitCalls, ghCalls }
 }
 
 const edit = (file_path: string) => ({ tool: 'Edit' as const, file_path, old_string: 'a', new_string: 'b' })
@@ -654,4 +675,111 @@ test('the launcher itself gets the warning without the leftover-session line', a
   world(on, { files: ws.files, dirs: [...ws.dirs, '/ws/old-sessions', '/ws/work-sessions'] })
   const ran = await $.tool.call(edit('/ws/repos/app/src/a.ts'))
   expect(ran.context).toEqual([WARNING])
+})
+
+// The task band: a row above the prompt for each task of this chat — its
+// issue, branch, repos and PR — read from the chat record whose sessionId is
+// this session's, refreshed at session start and at the end of every turn.
+const PR_187 = JSON.stringify({ number: 187, state: 'OPEN', statusCheckRollup: [{ conclusion: 'SUCCESS' }, { conclusion: 'FAILURE' }] })
+const BAND_PROPS = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 80, scroll: { offset: 0, bodyRows: 4 }, view: {} }
+
+/** The default workspace with one chat record at workspace-scratchpad/chats/demo.json, `record` as its text. */
+function bandWorld(on: On, record: string, opts: World = {}) {
+  const ws = workspaceAt('/ws', JSON.stringify({ workspace: {} }))
+  return world(on, { files: { ...ws.files, '/ws/workspace-scratchpad/chats/demo.json': record }, dirs: ws.dirs, ...opts })
+}
+const recordOf = (tasks: object[], sessionId = 'session-1') => JSON.stringify({ chat: 'demo', sessionId, tasks })
+const ONE_TASK = recordOf([{ workItem: 'gh:199', branch: 'feature/x', repo: 'app' }])
+
+async function startSession($: Engine, on: On, surface: 'terminal' | 'desktop' = 'terminal') {
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/ws', surface, isInteractive: true })
+}
+
+/** The band's rows as drawn on `surface`: the text of each Text, none when the band draws nothing. */
+async function bandRows($: Engine, surface: 'terminal' | 'desktop' = 'terminal', props = BAND_PROPS) {
+  const ui = await $.ui.mount({ plugin: 'ulysses', surface, component: 'AbovePrompt', props })
+  const rows = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+  await ui.unmount()
+  return rows
+}
+
+test('the band shows this chat’s task and its PR, asking gh in the repo’s source clone', async ($, on) => {
+  const { ghCalls } = bandWorld(on, ONE_TASK, { gh: { exitCode: 0, stdout: PR_187 } })
+  await startSession($, on)
+
+  expect(await bandRows($)).toEqual(['gh:199 · feature/x · app · PR #187 open, checks 1/2'])
+  expect(ghCalls.map(c => c.cwd)).toEqual(['/ws/repos/app'])
+})
+
+test('the band draws the same on the desktop', async ($, on) => {
+  bandWorld(on, ONE_TASK, { gh: { exitCode: 0, stdout: PR_187 } })
+  await startSession($, on, 'desktop')
+
+  expect(await bandRows($, 'desktop')).toEqual(['gh:199 · feature/x · app · PR #187 open, checks 1/2'])
+})
+
+test('gh failing gives "no PR"', async ($, on) => {
+  bandWorld(on, ONE_TASK, { gh: { exitCode: 1 } })
+  await startSession($, on)
+
+  expect(await bandRows($)).toEqual(['gh:199 · feature/x · app · no PR'])
+})
+
+test('gh answering something that is not JSON gives "no PR"', async ($, on) => {
+  bandWorld(on, ONE_TASK, { gh: { exitCode: 0, stdout: 'not json' } })
+  await startSession($, on)
+
+  expect(await bandRows($)).toEqual(['gh:199 · feature/x · app · no PR'])
+})
+
+test('two repos on one branch draw one row, and the workspace repo asks gh at the root', async ($, on) => {
+  const { ghCalls } = bandWorld(on, recordOf([
+    { workItem: 'gh:199', branch: 'feature/x', repo: 'app' },
+    { workItem: 'gh:199', branch: 'feature/x', repo: '.' },
+    { workItem: null, branch: 'chore/y', repo: '.' },
+  ]))
+  await startSession($, on)
+
+  expect(await bandRows($)).toEqual(['gh:199 · feature/x · app, . · no PR', 'no issue · chore/y · . · no PR'])
+  expect(ghCalls.map(c => c.cwd)).toEqual(['/ws/repos/app', '/ws', '/ws'])
+})
+
+test('a malformed chat record draws nothing', async ($, on) => {
+  bandWorld(on, '{ not json')
+  await startSession($, on)
+
+  expect(await bandRows($)).toEqual([])
+})
+
+test('another session’s chat record draws nothing', async ($, on) => {
+  bandWorld(on, recordOf([{ workItem: 'gh:199', branch: 'feature/x', repo: 'app' }], 'session-2'))
+  await startSession($, on)
+
+  expect(await bandRows($)).toEqual([])
+})
+
+test('no workspace draws nothing', async ($, on) => {
+  world(on, { root: '/plain', files: {}, dirs: ['/plain'] })
+  await startSession($, on)
+
+  expect(await bandRows($)).toEqual([])
+})
+
+test('the band steps aside for a survey', async ($, on) => {
+  bandWorld(on, ONE_TASK)
+  await startSession($, on)
+
+  expect(await bandRows($, 'terminal', { ...BAND_PROPS, hasSurvey: true })).toEqual([])
+})
+
+test('the end of a turn refreshes the band: a task started during the turn appears', async ($, on) => {
+  const { files } = bandWorld(on, recordOf([]))
+  await startSession($, on)
+  expect(await bandRows($)).toEqual([])
+
+  files['/ws/workspace-scratchpad/chats/demo.json'] = ONE_TASK
+  await $.turn.complete({ answer: 'done', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+
+  expect(await bandRows($)).toEqual(['gh:199 · feature/x · app · no PR'])
 })
