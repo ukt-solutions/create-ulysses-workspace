@@ -1,6 +1,6 @@
 ---
 name: aside
-description: Capture a drive-by idea without interrupting your current work. Dispatches a background researcher by default, or use --quick for a simple note. Usage: /aside [--quick] <your thought>
+description: Capture a drive-by idea without interrupting your current work. Dispatches a background researcher by default, or use --quick for a simple note — /aside [--quick] <your thought>
 ---
 
 # Aside
