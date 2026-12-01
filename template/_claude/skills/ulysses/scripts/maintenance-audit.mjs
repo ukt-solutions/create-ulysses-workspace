@@ -178,24 +178,32 @@ function isAutoFileRel(rel, wcDir) {
     || new RegExp(`^${wcDir}/team-member/[^/]+/index\\.md$`).test(rel);
 }
 
+// The hooks that run in-process from the plugin's hooks module, by name. A
+// copy of this audit staged without the list (an older payload) reads none.
+const FUNCTION_HOOKS = await import('../hooks/_function-hooks.mjs')
+  .then((module) => module.FUNCTION_HOOKS ?? [])
+  .catch(() => []);
+
 /**
  * The hooks this template ships, by name — the name a workspace.json
  * `disabledHooks` entry uses: each non-test, non-underscore .mjs file in
- * hooks/, the directory of the _utils.mjs this audit imports. Null when no
- * shipped hook can be read there: a location that stages only part of the
- * tree has nothing to judge the list against.
+ * hooks/, the directory of the _utils.mjs this audit imports, together with
+ * the function hooks hooks/_function-hooks.mjs lists. Null when no shipped
+ * hook can be read there: a location that stages only part of the tree has
+ * nothing to judge the list against.
  */
 function shippedHookNames() {
-  let entries;
+  let entries = [];
   try {
     entries = readdirSync(fileURLToPath(new URL('../hooks/', import.meta.url)), { withFileTypes: true });
   } catch {
-    return null;
+    entries = [];
   }
   const names = entries
     .filter((e) => e.isFile() && e.name.endsWith('.mjs') && !e.name.endsWith('.test.mjs') && !e.name.startsWith('_'))
     .map((e) => e.name.slice(0, -'.mjs'.length));
-  return names.length === 0 ? null : new Set(names);
+  const all = new Set([...names, ...FUNCTION_HOOKS]);
+  return all.size === 0 ? null : all;
 }
 
 /**

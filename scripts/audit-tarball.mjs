@@ -16,7 +16,7 @@
 import { execSync } from 'node:child_process';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, extname, dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scanShellExecFiles } from './shell-exec-scan.mjs';
 import { checkPluginManifest, checkHooksExecForm, checkHooksRegistered, checkSettingsHasNoHooks, checkNoLegacyPaths, checkNoInlineNode } from './plugin-audit.mjs';
 
@@ -33,6 +33,7 @@ const TEXT_EXTENSIONS = new Set([
   '.js',
   '.cjs',
   '.ts',
+  '.tsx',
   '.json',
   '.md',
   '.skip',
@@ -86,8 +87,9 @@ const SAFE_PERMISSIONS = new Set(['Bash(git:*)', 'Bash(ls:*)']);
 //
 // No test file ships. The CLI's own tests (lib/**/*.test.mjs) are excluded
 // through a "files" negation in package.json, and checkForbiddenFiles asserts
-// they stay out. The template's tests (template/**/*.test.mjs) are excluded by
-// template/.npmignore, so installed workspaces never receive them.
+// they stay out. The template's tests (template/**/*.test.{mjs,ts,tsx} and
+// the rest) are excluded by template/.npmignore, so installed workspaces never
+// receive them, and checkForbiddenFiles asserts that too.
 const SIZE_LIMIT_BYTES = 450 * 1024;
 
 function runDryRun() {
@@ -186,12 +188,15 @@ function scanContentDenylist(files) {
   return violations;
 }
 
-function checkForbiddenFiles(files) {
+export function checkForbiddenFiles(files) {
   const forbidden = [
     { name: '.env file', re: /\.env(\..+)?$/ },
     { name: '.DS_Store', re: /\.DS_Store$/ },
     { name: 'node_modules', re: /node_modules\// },
     { name: 'CLI test file', re: /^lib\/.*\.test\.mjs$/ },
+    // template/.npmignore keeps the template's tests out; this catches one
+    // that slips past it, in any language they are written in.
+    { name: 'template test file', re: /^template\/.*\.test\.(?:[cm]?js|tsx?)$/ },
     { name: 'settings.local.json', re: /template\/_claude\/settings\.local\.json$/ },
     // The template stores these under the inert names _claude/ and
     // _mcp.json; the protected live names must never creep back in, or
@@ -367,7 +372,24 @@ function countDirEntries(dir, predicate) {
   return readdirSync(dir).filter((name) => predicate(name, join(dir, name))).length;
 }
 
-function checkReadmeCounts() {
+/**
+ * How many hooks the plugin ships, by name: each non-test, non-underscore
+ * .mjs file in hooksDir (a *.test.mjs shares the folder, and `_` marks a
+ * helper), together with the function hooks hooksDir/_function-hooks.mjs
+ * lists. A hook part-way through its port is in both and counts once.
+ */
+export async function countShippedHooks(hooksDir) {
+  const commandHooks = existsSync(hooksDir)
+    ? readdirSync(hooksDir)
+      .filter((name) => name.endsWith('.mjs') && !name.endsWith('.test.mjs') && !name.startsWith('_'))
+      .map((name) => name.slice(0, -'.mjs'.length))
+    : [];
+  const list = join(hooksDir, '_function-hooks.mjs');
+  const functionHooks = existsSync(list) ? (await import(pathToFileURL(list).href)).FUNCTION_HOOKS : [];
+  return new Set([...commandHooks, ...functionHooks]).size;
+}
+
+function checkReadmeCounts(hookCount) {
   const readmePath = join(REPO_ROOT, 'README.md');
   const readme = readFileSync(readmePath, 'utf8');
 
@@ -382,7 +404,6 @@ function checkReadmeCounts() {
 
   const skillsDir = join(PLUGIN_DIR, 'skills');
   const rulesDir = join(REPO_ROOT, 'template/_claude/rules');
-  const hooksDir = join(PLUGIN_DIR, 'hooks');
 
   const actual = {
     skills: countDirEntries(skillsDir, (_name, full) => {
@@ -397,13 +418,7 @@ function checkReadmeCounts() {
       (name) => name.endsWith('.md') && !name.endsWith('.md.skip'),
     ),
     optionalRules: countDirEntries(rulesDir, (name) => name.endsWith('.md.skip')),
-    hooks: countDirEntries(
-      hooksDir,
-      // A hook is a non-test, non-underscore .mjs: *.test.mjs files share
-      // the directory (the `_` prefix is the older convention for the same
-      // thing) and must not inflate the shipped-hook count.
-      (name) => name.endsWith('.mjs') && !name.endsWith('.test.mjs') && !name.startsWith('_'),
-    ),
+    hooks: hookCount,
   };
 
   const labels = {
@@ -496,7 +511,7 @@ function checkMcpJson() {
   return [];
 }
 
-function main() {
+async function main() {
   const result = runDryRun();
   const files = result.files;
 
@@ -512,7 +527,7 @@ function main() {
     ...checkNoLegacyPaths(),
     ...checkNoInlineNode(),
     ...checkSizeBound(result.size),
-    ...checkReadmeCounts(),
+    ...checkReadmeCounts(await countShippedHooks(join(PLUGIN_DIR, 'hooks'))),
     ...checkCLAUDEMdTmpl(),
     ...checkSkillListings(),
     ...checkMcpJson(),
@@ -531,4 +546,5 @@ function main() {
   process.exit(0);
 }
 
-main();
+// Run as a script, not when a test imports the checks.
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

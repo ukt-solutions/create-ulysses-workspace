@@ -1,3 +1,5 @@
 *.test.mjs
 *.test.js
 *.test.cjs
+*.test.ts
+*.test.tsx

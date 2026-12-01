@@ -196,15 +196,38 @@ function entryViolations(root, hook) {
 }
 
 /**
+ * What is wrong with a hooks.json "modules" value, one message per problem:
+ * it must be a non-empty array, and each entry a "./"-relative path to a
+ * .ts, .tsx, .js or .mjs file that exists in hooks/ — the folder the engine
+ * resolves the path against.
+ */
+function modulesViolations(root, modules) {
+  if (!Array.isArray(modules) || modules.length === 0) {
+    return [`"modules" must be a non-empty array of module paths — got ${JSON.stringify(modules)}`];
+  }
+  const messages = [];
+  for (const entry of modules) {
+    if (typeof entry !== 'string' || !/^\.\/(?!.*\.\.)[^\\]+\.(?:tsx?|m?js)$/.test(entry)) {
+      messages.push(`"modules" entry ${JSON.stringify(entry)} must be a "./" path to a .ts, .tsx, .js or .mjs file in hooks/`);
+      continue;
+    }
+    if (!isFile(join(root, HOOKS_DIR, entry))) messages.push(`"modules" entry ${entry} names no file in hooks/ — the engine would load no module from it`);
+  }
+  return messages;
+}
+
+/**
  * The hooks the plugin registers: in the shape Claude Code reads, and each
  * in exec form.
  *
  * A plugin's hooks.json holds its events under one "hooks" key. At the top
  * level of the file — the shape the value of a settings.json "hooks" key
  * has — they are not hooks at all: `claude plugin validate` rejects the file
- * (HOOKS_MISSING_WRAPPER), and the plugin loads with none. Only "hooks" and
- * a "description" belong at the top level; any other key there, an event
- * that missed the wrapper included, is refused the same way.
+ * (HOOKS_MISSING_WRAPPER), and the plugin loads with none. Beside "hooks"
+ * the top level holds only a "description" and "modules", the hooks modules
+ * whose function hooks the engine runs in-process (Claude Code 2.1.331 on);
+ * any other key there, an event that missed the wrapper included, is refused
+ * the same way.
  *
  * Under the key, each hook is a program and an argument array. The template
  * used to register them in settings.json as one shell command line per hook,
@@ -237,9 +260,13 @@ export function checkHooksExecForm(root = REPO_ROOT) {
   }
   for (const key of keys) {
     if (key === 'hooks' || key === 'description') continue;
+    if (key === 'modules') {
+      violations.push(...modulesViolations(root, document.modules).map((details) => ({ kind: 'hooks-exec-form', details: `${file}: ${details}` })));
+      continue;
+    }
     violations.push({
       kind: 'hooks-exec-form',
-      details: `${file}: "${key}" is declared at the top level, outside the "hooks" object — Claude Code refuses the file for it; only "hooks" and "description" belong there`,
+      details: `${file}: "${key}" is declared at the top level, outside the "hooks" object — Claude Code refuses the file for it; only "hooks", "modules" and "description" belong there`,
     });
   }
 
