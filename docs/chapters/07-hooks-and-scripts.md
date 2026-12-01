@@ -20,7 +20,7 @@ The workspace ships with nine hook scripts. The plugin registers them in its own
 | `SubagentStart` | `subagent-start.mjs` |
 | `PreCompact` | `pre-compact.mjs` |
 | `PostCompact` | `post-compact.mjs` |
-| `PreToolUse` | `workspace-update-check.mjs`, `repo-write-detection.mjs`, `bash-output-advisory.mjs` |
+| `PreToolUse` | `workspace-update-check.mjs`, `bash-output-advisory.mjs`; `repo-write-detection.mjs` for Bash only |
 | `SessionEnd` | `session-end.mjs` |
 
 ### Where hooks are registered
@@ -53,7 +53,16 @@ Each hook is registered in **exec form**: the program and its arguments are sepa
 - **`${CLAUDE_PLUGIN_ROOT}`** is replaced with the plugin's own folder when a hook runs, so the one registration finds the script in every workspace, wherever it lives. Claude Code substitutes it in a plugin's hook registration and in a plugin skill's own `SKILL.md`. It is not substituted in text read as a file — a rule, CLAUDE.md, a recipe, a supporting file — which arrives as written, and it is not exported to the shell. That is why everything else names a script by its workspace path, `.claude/skills/ulysses/scripts/<name>.mjs`.
 - **`timeout` is in seconds.** Each hook gets 5, except `session-start`, which gets 30, and `session-end`, which gets 15.
 
-All the events sit under one `hooks` key, and beside it only a `description` is allowed. An event written at the top level of the file is not read: `claude plugin validate` rejects a file shaped that way, and the plugin loads with no hooks.
+All the events sit under one `hooks` key. Beside it only `modules` and a `description` are allowed. An event written at the top level of the file is not read: `claude plugin validate` rejects a file shaped that way, and the plugin loads with no hooks.
+
+`modules` names the plugin's **hooks module**, `hooks/register.tsx`. It holds function hooks, which Claude Code runs inside its own process from 2.1.331 on, so a function hook starts no `node` on the tool call it judges. The manifest declares that floor under `engines`. The module's hooks sit beside the command hooks: a hook moves into the module on its own, keeping its name, and `hooks/_function-hooks.mjs` lists the names that have moved so the audits still count and check them. The Edit and Write half of `repo-write-detection` is the first, and the Bash half stays a command hook for now. The module's own tests, `hooks/register.test.tsx`, run with `claude plugin test`.
+
+```json
+{
+  "modules": ["./register.tsx"],
+  "hooks": { "...": "the command hooks, as above" }
+}
+```
 
 The workspace's own `.claude/settings.json` registers none of these hooks. It did before 0.30, when each hook sat in `.claude/hooks/` and was registered there; the plugin's registration replaced those entries. A workspace should not add one back, because the hook would then fire twice.
 
@@ -137,7 +146,7 @@ The full conversation is still in front of the summarizer when this hook fires, 
 
 ### repo-write-detection
 
-**Fires:** On every tool call (`PreToolUse`). It acts only on Bash, Edit and Write.
+**Fires:** Before every Bash, Edit and Write call. Bash goes to the command hook, which `hooks.json` registers on `PreToolUse` with a `Bash` matcher. Edit and Write go to a function hook in the hooks module, which judges them in-process and tells you with a toast as well as telling Claude.
 
 **Does:** Enforces write restrictions when running from the workspace root (the launcher, on its default branch). Only `workspace-scratchpad/`, `local-only-*` files and the task model's worktrees (`repos/{repo}/.claude/worktrees/{slug}/` and `.claude/worktrees/{slug}/`) are writable from the root. Attempts to write to the source clones in `repos/`, to `workspace-context/`, or to the template files under `.claude/` trigger a warning telling Claude that work belongs in a worktree. So do attempts to write under `work-sessions/`, where a workspace may still hold folders from the session lifecycle of earlier versions. A Bash command is judged by what it writes, never by the paths it only mentions. The hook reads the command in pieces:
 - It follows `cd`, `NAME=value` assignments, `~`, `if`/`then`/`do`/`{ }`/`( )`, backslash-newline continuations, and the directory Claude Code says the command runs in.
@@ -149,7 +158,7 @@ Reads also pass, as do `git pull`, `fetch`, `push`, `tag` and `stash`, discardin
 
 The reading is not a shell. It does not judge what it cannot resolve: a command substitution or an unknown variable, and everything after a `cd` to one of those. Nor does it judge a program it does not know, such as a script that writes files itself, `xargs`, or `bash -c`. The Edit and Write tools are judged by the file they write.
 
-The hook takes the workspace from the directory the chat runs in — the one Claude Code names for the session — and never from its own location, so it needs no copy of `.claude/` beside it. Inside a worktree that the old session lifecycle left behind, the worktree is therefore its root, and the same warning fires. There the warning carries one line more: this checkout is a leftover session worktree, and `/migrate-sessions`, run from the workspace root, is what to do with it. The hook finds that root from the folder layout alone, and only looks when a warning is due, so the common path pays nothing for it.
+Both halves take the workspace from the session's project directory — the one Claude Code names for the session — and never from their own location, so they need no copy of `.claude/` beside them, and both judge a relative path from the directory the command or edit runs in. A chat opened inside a worktree that the old session lifecycle left behind therefore has that worktree as its workspace, and gets the same warning with one line more: this checkout is a leftover session worktree, and `/migrate-sessions`, run from the workspace root, is what to do with it. That root is found from the folder layout alone, and only when a warning is due, so the common path pays nothing for it.
 
 ### bash-output-advisory
 

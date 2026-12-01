@@ -5,5 +5,9 @@
     "name": "UKT Solutions"
   },
   "homepage": "https://github.com/ukt-solutions/create-ulysses-workspace",
-  "license": "MIT"
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "engines": {
+    "claude-code": ">=2.1.331"
+  }
 }
