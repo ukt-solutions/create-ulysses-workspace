@@ -921,12 +921,16 @@ function baselineHookNames(baseline) {
     .filter((name) => !name.startsWith('_') && !name.endsWith('.test')));
 }
 
-// The hooks the plugin registers, by script name, read from the payload's
-// hooks.json. Empty when it cannot be read.
+// The hooks the plugin ships, by name, as the payload says: each script its
+// hooks.json registers, and each hook its hooks module runs in-process, which
+// hooks/_function-hooks.mjs lists because hooks.json no longer names them.
+// The list is read as text, as the names in its FUNCTION_HOOKS array literal:
+// this runs synchronously, and the file is the template's own. Empty when
+// neither can be read.
 function payloadHookNames(absPayload) {
+  const names = new Set();
   try {
     const document = JSON.parse(readFileSync(join(absPayload, PLUGIN_ROOT, 'hooks', 'hooks.json'), 'utf8'));
-    const names = new Set();
     for (const groups of Object.values(isPlainObject(document?.hooks) ? document.hooks : {})) {
       for (const group of Array.isArray(groups) ? groups : []) {
         for (const hook of isPlainObject(group) && Array.isArray(group.hooks) ? group.hooks : []) {
@@ -937,10 +941,17 @@ function payloadHookNames(absPayload) {
         }
       }
     }
-    return names;
   } catch {
-    return new Set(); // no readable registration: nothing is known to ship
+    // no readable registration: no command hook is known to ship
   }
+  try {
+    const source = readFileSync(join(absPayload, PLUGIN_ROOT, 'hooks', '_function-hooks.mjs'), 'utf8');
+    const list = /FUNCTION_HOOKS\s*=\s*Object\.freeze\(\[([^\]]*)\]\)/.exec(source)?.[1] ?? '';
+    for (const [, name] of list.matchAll(/['"]([a-z0-9-]+)['"]/g)) names.add(name);
+  } catch {
+    // no list: no hook runs in the hooks module
+  }
+  return names;
 }
 
 function shippedHookNames(absRoot, absPayload, baseline) {

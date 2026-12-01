@@ -3550,6 +3550,59 @@ console.log('# classify-update');
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
+  // ---- functionHooksCountAsShipped ----
+  // A hook that moved into the plugin's hooks module has no command
+  // registration left in hooks.json. The payload's hooks/_function-hooks.mjs
+  // names it, so with no baseline it is still the template's: its old
+  // settings.json registration is retired rather than kept as the workspace's
+  // own, and the all-off answer still disables it. The payload carries the
+  // template's own _function-hooks.mjs, so the format it is read in is pinned.
+  {
+    const functionHooksSource = readFileSync(join(here, '..', 'hooks', '_function-hooks.mjs'), 'utf8');
+    const { FUNCTION_HOOKS } = await import('../hooks/_function-hooks.mjs');
+    assertTrue(FUNCTION_HOOKS.includes('bash-output-advisory'), 'functionHooksCountAsShipped: the fixture rests on bash-output-advisory being a function hook');
+    const moduleOnly = (payload, extra = {}) => {
+      putJson(payload, `${PLUGIN}/hooks/hooks.json`, {
+        modules: ['./register.tsx'],
+        hooks: {
+          SessionStart: [{ hooks: [execHook('workspace-update-check'), execHook('session-start')] }],
+          PreToolUse: [{ matcher: 'Bash', hooks: [execHook('repo-write-detection')] }],
+          ...extra,
+        },
+      });
+      put(payload, `${PLUGIN}/hooks/_function-hooks.mjs`, functionHooksSource);
+    };
+
+    const { root, payload } = setup029();
+    rmSync(join(root, '.claude', '.template-baseline.json'));
+    moduleOnly(payload);
+    const result = classifyUpdate({ root });
+    assertTrue(result.hookMigration.retire.some((entry) => entry.hook === 'bash-output-advisory'),
+      'functionHooksCountAsShipped: with no baseline, a function hook\'s old registration is retired');
+    assertEq(result.hookMigration.keep, [], 'functionHooksCountAsShipped: no shipped hook is kept as the workspace\'s own');
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+    const off = setup029();
+    for (const name of ['version-freshness-check', 'subagent-start', 'pre-compact', 'post-compact', 'session-end']) {
+      put(off.root, legacy(`hooks/${name}.mjs`), `// ${name} v1\n`);
+    }
+    moduleOnly(off.payload, {
+      SessionStart: [{ hooks: [execHook('workspace-update-check'), execHook('session-start'), execHook('version-freshness-check')] }],
+      SubagentStart: [{ hooks: [execHook('subagent-start')] }],
+      PreCompact: [{ hooks: [execHook('pre-compact')] }],
+      PostCompact: [{ hooks: [execHook('post-compact')] }],
+      SessionEnd: [{ hooks: [execHook('session-end')] }],
+    });
+    putJson(off.root, '.claude/settings.json', { hooks: {} });
+    const r = runCli(['--apply-hook-migration', '--root', off.root, '--all-hooks-off']);
+    assertEq(r.status, 0, `functionHooksCountAsShipped: --all-hooks-off exits 0 (stderr: ${r.stderr.trim().slice(0, 200)})`);
+    assertEq(readJson(off.root, 'workspace.json').workspace.disabledHooks, [
+      'bash-output-advisory', 'post-compact', 'pre-compact', 'repo-write-detection', 'session-end', 'session-start',
+      'subagent-start', 'version-freshness-check', 'workspace-update-check',
+    ], 'functionHooksCountAsShipped: the all-off answer disables the function hooks too, each once');
+    rmSync(off.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+
   // ---- allHooksOffRefusedWhenRegistered ----
   // --all-hooks-off answers the workspace that registers none of the shipped
   // hooks. Where one is still registered — as it shipped, or changed — the

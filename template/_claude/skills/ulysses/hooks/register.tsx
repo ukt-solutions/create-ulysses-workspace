@@ -15,12 +15,17 @@
 // SessionStart command hook gives (_update-notice.mjs builds both), and to the
 // person on this plugin's status line until the payload is gone.
 //
+// bash-output-advisory, before every Bash call. A command likely to flood the
+// context (_noisy-bash.mjs says which) gets a one-line hint to scope it. The
+// hint is for the model alone, so it raises no toast.
+//
 // The module has no Node built-ins: files are read through $.fs, paths are
 // forward-slash strings (_paths.mjs), and symlinks are resolved with
 // $.fs.stat({ resolve: true }). Every hook here is advisory: a failure lets
 // the call through, and nothing is denied.
 import type { EngineInterface, Register } from 'claude-code'
 
+import { detectNoisyPattern } from './_noisy-bash.mjs'
 import { fold, inside, joinPath } from './_paths.mjs'
 import { chatStartedAt, updateNotice } from './_update-notice.mjs'
 
@@ -85,6 +90,16 @@ export async function findWorkspace($: EngineInterface): Promise<Workspace | nul
     dir = parentOf(dir)
   }
   return null
+}
+
+/**
+ * Whether workspace.json at the session's project root lists `name` in
+ * disabledHooks — the root and the file the command hooks read the switch
+ * from. Anything but a list switches nothing off.
+ */
+async function disabledAtRoot($: EngineInterface, name: string): Promise<boolean> {
+  const disabled = (await readConfig($, fold(await $.session.root())))?.workspace?.disabledHooks
+  return Array.isArray(disabled) && disabled.includes(name)
 }
 
 /** True when writing `target` changes a guarded folder of the launcher, as repo-write-detection.mjs judges it. */
@@ -184,6 +199,13 @@ async function pendingUpdate($: EngineInterface): Promise<string | null> {
   return notice
 }
 
+/** The advisory for a Bash command likely to flood the context, or null when it is scoped or the check is off. */
+async function bashAdvisory($: EngineInterface, command: string): Promise<string | null> {
+  const advisory = detectNoisyPattern(command.trim())
+  if (advisory === null || (await disabledAtRoot($, 'bash-output-advisory'))) return null
+  return `Bash advisory: ${advisory} Consider scoping the command (path, filter, or pipe to head/tail/grep) before running.`
+}
+
 // The engine takes one tool.call hook per module without a matcher, so the
 // checks share it. Each fails on its own — a check that throws says nothing —
 // and the tool runs exactly once, after them.
@@ -191,7 +213,8 @@ export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     const update = await pendingUpdate($).catch(() => null)
     const write = e.tool === 'Edit' || e.tool === 'Write' ? await judgeWrite($, e.file_path).catch(() => null) : null
-    const notes = [update, write].filter((n): n is string => n !== null)
+    const advisory = e.tool === 'Bash' ? await bashAdvisory($, e.command ?? '').catch(() => null) : null
+    const notes = [update, write, advisory].filter((n): n is string => n !== null)
     if (notes.length === 0) return next(e)
 
     if (write !== null) $.ui.toast(TOAST)

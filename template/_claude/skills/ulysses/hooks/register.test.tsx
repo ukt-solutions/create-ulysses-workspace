@@ -344,3 +344,51 @@ test('a pending payload and a launcher write: the model is told both', async ($,
   expect(ran.context).toContain(UPGRADE_NOTICE)
   expect(toasts).toHaveLength(1)
 })
+
+// bash-output-advisory: a hint to the model before a Bash command likely to
+// flood the context. No toast — it is for the model alone.
+const ADVISORY =
+  'Bash advisory: Bare test-runner invocation will produce all-tests output. Consider scoping the command (path, filter, or pipe to head/tail/grep) before running.'
+
+test('a bare npm test gets the advisory context, and no toast', async ($, on) => {
+  const { toasts } = world(on)
+  const ran = await $.tool.call(bash('npm test'))
+
+  expect(ran.context).toEqual([ADVISORY])
+  expect(toasts).toHaveLength(0)
+})
+
+test('npm test | tail gets none', async ($, on) => {
+  world(on)
+  const ran = await $.tool.call(bash('npm test | tail -20'))
+
+  expect(ran.context ?? []).toHaveLength(0)
+})
+
+test('a command padded with whitespace is judged trimmed, as the command hook did', async ($, on) => {
+  world(on)
+  const ran = await $.tool.call(bash('  npm test  '))
+
+  expect(ran.context).toEqual([ADVISORY])
+})
+
+test('disabledHooks: bash-output-advisory silences it', async ($, on) => {
+  world(on, { disabledHooks: ['bash-output-advisory'] })
+  const ran = await $.tool.call(bash('npm test'))
+
+  expect(ran.context ?? []).toHaveLength(0)
+})
+
+test('a disabledHooks that is not a list is no switch: the advisory still comes', async ($, on) => {
+  world(on, workspaceAt('/ws', JSON.stringify({ workspace: { disabledHooks: 'bash-output-advisory' } })))
+  const ran = await $.tool.call(bash('npm test'))
+
+  expect(ran.context).toEqual([ADVISORY])
+})
+
+test('no workspace.json at all: the advisory still comes', async ($, on) => {
+  world(on, { files: {}, dirs: ['/ws'] })
+  const ran = await $.tool.call(bash('npm test'))
+
+  expect(ran.context).toEqual([ADVISORY])
+})

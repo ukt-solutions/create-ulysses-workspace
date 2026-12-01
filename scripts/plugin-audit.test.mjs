@@ -1023,11 +1023,11 @@ console.log('# the plugin this repo ships');
       SubagentStart: [[null, [['subagent-start.mjs', 5, 'Loading shared context...']]]],
       PreCompact: [[null, [['pre-compact.mjs', 5, 'Asking the summary to list uncaptured work...']]]],
       PostCompact: [[null, [['post-compact.mjs', 5, null]]]],
-      // The hooks module gives the workspace-update-check notice before every
-      // tool call and judges Edit and Write for repo-write-detection; the
-      // command hook of the latter is left the Bash half alone.
+      // The hooks module gives the workspace-update-check notice and the
+      // bash-output-advisory hint, and judges Edit and Write for
+      // repo-write-detection; the command hook of the latter is left the Bash
+      // half alone.
       PreToolUse: [
-        [null, [['bash-output-advisory.mjs', 5, null]]],
         ['Bash', [['repo-write-detection.mjs', 5, null]]],
       ],
       SessionEnd: [[null, [['session-end.mjs', 15, 'Saving session state...']]]],
