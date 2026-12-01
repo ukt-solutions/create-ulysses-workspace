@@ -1000,34 +1000,40 @@ console.log('# the plugin this repo ships');
   // while it runs. A change here is a change to what every workspace runs.
   const document = JSON.parse(readFileSync(join(REPO_ROOT, HOOKS), 'utf8'));
   // Claude Code reads the events from under one "hooks" key. Anywhere else,
-  // the plugin is rejected and loads with no hooks at all.
-  check('the shipped hooks.json holds its events under the "hooks" key, with nothing beside it but a description',
+  // the plugin is rejected and loads with no hooks at all. Beside it sit the
+  // hooks module and, optionally, a description.
+  check('the shipped hooks.json holds its events under the "hooks" key, with the hooks module beside it',
     isPlainObject(document) && isPlainObject(document.hooks)
-    && Object.keys(document).every((key) => key === 'hooks' || key === 'description'),
+    && Object.keys(document).every((key) => ['hooks', 'modules', 'description'].includes(key))
+    && JSON.stringify(document.modules) === JSON.stringify(['./register.tsx']),
     JSON.stringify(Object.keys(document)));
   const hooks = document.hooks ?? {};
-  // hooks.json groups each event's entries; the table below lists them flat.
-  const oneGroup = (events) => Object.fromEntries(Object.entries(events).map(([event, entries]) => [event, [entries]]));
-  const shape = Object.fromEntries(Object.entries(hooks).map(([event, groups]) => [event, groups.map((g) => g.hooks.map((h) => [
+  // Each event's groups, each with its matcher (null for none) and its
+  // entries: the hook it runs, its timeout in seconds, its status message.
+  const shape = Object.fromEntries(Object.entries(hooks).map(([event, groups]) => [event, groups.map((g) => [g.matcher ?? null, g.hooks.map((h) => [
     h.args[0].replace('${CLAUDE_PLUGIN_ROOT}/hooks/', ''), h.timeout, h.statusMessage ?? null,
-  ]))]));
+  ])])]));
   check('hooks.json registers the nine hooks on their events, in order, with timeouts in seconds',
-    JSON.stringify(shape) === JSON.stringify(oneGroup({
-      SessionStart: [
+    JSON.stringify(shape) === JSON.stringify({
+      SessionStart: [[null, [
         ['workspace-update-check.mjs', 5, 'Checking for workspace updates...'],
         ['session-start.mjs', 30, 'Syncing workspace...'],
         ['version-freshness-check.mjs', 5, 'Checking template freshness...'],
-      ],
-      SubagentStart: [['subagent-start.mjs', 5, 'Loading shared context...']],
-      PreCompact: [['pre-compact.mjs', 5, 'Asking the summary to list uncaptured work...']],
-      PostCompact: [['post-compact.mjs', 5, null]],
+      ]]],
+      SubagentStart: [[null, [['subagent-start.mjs', 5, 'Loading shared context...']]]],
+      PreCompact: [[null, [['pre-compact.mjs', 5, 'Asking the summary to list uncaptured work...']]]],
+      PostCompact: [[null, [['post-compact.mjs', 5, null]]]],
+      // repo-write-detection judges Edit and Write in the hooks module; its
+      // command hook is left the Bash half alone.
       PreToolUse: [
-        ['workspace-update-check.mjs', 5, null],
-        ['repo-write-detection.mjs', 5, null],
-        ['bash-output-advisory.mjs', 5, null],
+        [null, [
+          ['workspace-update-check.mjs', 5, null],
+          ['bash-output-advisory.mjs', 5, null],
+        ]],
+        ['Bash', [['repo-write-detection.mjs', 5, null]]],
       ],
-      SessionEnd: [['session-end.mjs', 15, 'Saving session state...']],
-    })),
+      SessionEnd: [[null, [['session-end.mjs', 15, 'Saving session state...']]]],
+    }),
     JSON.stringify(shape, null, 1));
 
   // Every hook the plugin ships is registered, and nothing else is.

@@ -45,3 +45,37 @@ jobs:
           git config --global init.defaultBranch main
 
       - run: npm test
+
+  # The plugin's hooks module (template/_claude/skills/ulysses/hooks/
+  # register.tsx) is checked by Claude Code itself: `validate` type-checks it
+  # and `test` runs hooks/register.test.tsx. The CLI is pinned to the floor
+  # the plugin's manifest declares under `engines`, so a module that only a
+  # newer host could load fails here. Neither command signs in.
+  plugin:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+
+      - run: npm install --global @anthropic-ai/claude-code@2.1.331
+
+      # validate reports a type error as a warning and still exits 0, so the
+      # step fails on the text itself.
+      - name: Validate the plugin
+        shell: bash
+        run: |
+          claude plugin validate template/_claude/skills/ulysses | tee validate.txt
+          if grep -q 'error TS' validate.txt; then
+            echo "::error::the hooks module does not type-check"
+            exit 1
+          fi
+
+      - name: Test the hooks module
+        run: claude plugin test template/_claude/skills/ulysses
