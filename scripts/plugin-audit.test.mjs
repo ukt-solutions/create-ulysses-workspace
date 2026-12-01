@@ -231,6 +231,33 @@ console.log('# checkHooksExecForm');
 }
 
 {
+  // A "modules" list names hooks modules: function hooks the engine runs
+  // in-process, beside the command hooks under "hooks". Each entry is a
+  // relative path to a module file in hooks/.
+  const root = makeRoot();
+  write(root, join(PLUGIN, 'hooks', 'register.tsx'), 'export const register = () => {}\n');
+  write(root, HOOKS, wrapped(EVENTS, { modules: ['./register.tsx'] }));
+  check('a hooks.json with "modules" naming an existing ./register.tsx reports nothing',
+    JSON.stringify(checkHooksExecForm(root)) === '[]', JSON.stringify(checkHooksExecForm(root)));
+
+  write(root, HOOKS, wrapped(EVENTS, { modules: ['./register.tsx', './missing.tsx'] }));
+  const missing = checkHooksExecForm(root);
+  check('a "modules" entry naming a missing file is reported, once, by name',
+    missing.length === 1 && missing[0].kind === 'hooks-exec-form' && missing[0].details.includes('./missing.tsx'),
+    JSON.stringify(missing, null, 1));
+
+  for (const modules of ['./register.tsx', [], [42], ['../outside.tsx'], ['./register.md'], ['/abs/register.tsx']]) {
+    write(root, HOOKS, wrapped(EVENTS, { modules }));
+    const violations = checkHooksExecForm(root);
+    check(`"modules" of ${JSON.stringify(modules)} is reported`,
+      violations.length === 1 && violations[0].kind === 'hooks-exec-form' && violations[0].details.includes('"modules"')
+      && !violations[0].details.includes('outside the "hooks" object'),
+      JSON.stringify(violations, null, 1));
+  }
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+{
   // The key must hold the events, an object. Anything else is no registration.
   for (const hooks of [[], 'SessionStart', null]) {
     const root = makeRoot();

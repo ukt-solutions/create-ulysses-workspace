@@ -950,7 +950,9 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
     writeFileSync(join(payloadClaude, 'lib', f), readFileSync(join(here, '..', 'lib', f), 'utf8'));
   }
   mkdirSync(join(payloadClaude, 'hooks'), { recursive: true });
-  writeFileSync(join(payloadClaude, 'hooks', '_utils.mjs'), readFileSync(join(here, '..', 'hooks', '_utils.mjs'), 'utf8'));
+  for (const f of ['_utils.mjs', '_function-hooks.mjs']) {
+    writeFileSync(join(payloadClaude, 'hooks', f), readFileSync(join(here, '..', 'hooks', f), 'utf8'));
+  }
   const r = spawnSync(
     process.execPath,
     [join(nestedScripts, 'maintenance-audit.mjs'), '--root', root, '--offline'],
@@ -1868,6 +1870,28 @@ function teamWorkspace(team = TEAM) {
     assertEq(disabled(await audit(root)), [], `a disabledHooks of ${JSON.stringify(hooks)} reports nothing`);
     cleanup(root);
   }
+
+  // A function hook runs in-process from the plugin's hooks module and has no
+  // .mjs file of its own; hooks/_function-hooks.mjs lists it by name. A copy
+  // of the audit whose hooks/ holds that list and no .mjs hook at all still
+  // knows the name, and still reports the one that matches nothing.
+  const fnRoot = withDisabledHooks(['some-function-hook', 'no-such-hook']);
+  const copy = join(fnRoot, '.workspace-update', '.claude');
+  mkdirSync(join(copy, 'scripts'), { recursive: true });
+  for (const f of ['maintenance-audit.mjs', 'context-footprint.mjs', 'build-workspace-context.mjs', 'template-baseline.mjs', 'template-modifications.mjs', 'plugin-move.mjs', 'write-identity.mjs']) {
+    writeFileSync(join(copy, 'scripts', f), readFileSync(join(here, f), 'utf8'));
+  }
+  mkdirSync(join(copy, 'lib'), { recursive: true });
+  for (const f of ['freshness.mjs', 'registry-check.mjs', 'require-node.mjs', 'session-frontmatter.mjs', 'team-roster.mjs']) {
+    writeFileSync(join(copy, 'lib', f), readFileSync(join(here, '..', 'lib', f), 'utf8'));
+  }
+  mkdirSync(join(copy, 'hooks'), { recursive: true });
+  writeFileSync(join(copy, 'hooks', '_utils.mjs'), readFileSync(join(here, '..', 'hooks', '_utils.mjs'), 'utf8'));
+  writeFileSync(join(copy, 'hooks', '_function-hooks.mjs'), "export const FUNCTION_HOOKS = Object.freeze(['some-function-hook']);\n");
+  const fn = spawnSync(process.execPath, [join(copy, 'scripts', 'maintenance-audit.mjs'), '--root', fnRoot, '--offline'], { cwd: tmpdir(), encoding: 'utf8' });
+  assertTrue(fn.stdout.includes(UNKNOWN('no-such-hook')), `a function hook list is read: the unknown name is still reported (stderr: ${fn.stderr.slice(0, 200)})`);
+  assertTrue(!fn.stdout.includes(UNKNOWN('some-function-hook')), 'a disabledHooks entry naming a function hook is not reported');
+  cleanup(fnRoot);
 }
 
 // 8a. no roster → no findings, one ✓ line that says the checks are off
