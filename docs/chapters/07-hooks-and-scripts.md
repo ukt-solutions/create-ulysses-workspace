@@ -12,7 +12,7 @@ A hook is a Node.js script in the `ulysses` plugin's `hooks/` folder — `.claud
 
 Hooks communicate with Claude through a simple mechanism: they can return an `additionalContext` string that gets injected into Claude's context, at session start, when a subagent starts, or alongside a tool call. This is how hooks influence behavior without requiring user action. The string goes where Claude Code's hooks documentation says it does: under `hookSpecificOutput`, with `hookEventName` naming the event that fired. The shared `respond()` helper in `hooks/_utils.mjs` builds that shape from the event each hook passes it. Before v0.32 it printed the string at the top level, which Claude Code does not read, so none of these hooks reached the model. A hook can say "this workspace still has sessions to drain" or "you are about to write to a repo outside a worktree" and Claude will see that information and act on it.
 
-The workspace ships with nine hook scripts. The plugin registers them in its own `hooks/hooks.json` across six Claude Code events; one of them, `workspace-update-check`, is registered on two:
+The workspace ships with nine hooks. The plugin registers their scripts in its own `hooks/hooks.json` across six Claude Code events, and its hooks module runs the before-tool-call checks in-process (see below):
 
 | Event | Hooks |
 |---|---|
@@ -20,7 +20,7 @@ The workspace ships with nine hook scripts. The plugin registers them in its own
 | `SubagentStart` | `subagent-start.mjs` |
 | `PreCompact` | `pre-compact.mjs` |
 | `PostCompact` | `post-compact.mjs` |
-| `PreToolUse` | `workspace-update-check.mjs`, `bash-output-advisory.mjs`; `repo-write-detection.mjs` for Bash only |
+| `PreToolUse` | `bash-output-advisory.mjs`; `repo-write-detection.mjs` for Bash only; the hooks module for `workspace-update-check` and the Edit and Write half of `repo-write-detection` |
 | `SessionEnd` | `session-end.mjs` |
 
 ### Where hooks are registered
@@ -55,7 +55,7 @@ Each hook is registered in **exec form**: the program and its arguments are sepa
 
 All the events sit under one `hooks` key. Beside it only `modules` and a `description` are allowed. An event written at the top level of the file is not read: `claude plugin validate` rejects a file shaped that way, and the plugin loads with no hooks.
 
-`modules` names the plugin's **hooks module**, `hooks/register.tsx`. It holds function hooks, which Claude Code runs inside its own process from 2.1.331 on, so a function hook starts no `node` on the tool call it judges. The manifest declares that floor under `engines`. The module's hooks sit beside the command hooks: a hook moves into the module on its own, keeping its name, and `hooks/_function-hooks.mjs` lists the names that have moved so the audits still count and check them. The Edit and Write half of `repo-write-detection` is the first, and the Bash half stays a command hook for now. The module's own tests, `hooks/register.test.tsx`, run with `claude plugin test`.
+`modules` names the plugin's **hooks module**, `hooks/register.tsx`. It holds function hooks, which Claude Code runs inside its own process from 2.1.331 on, so a function hook starts no `node` on the tool call it judges. The manifest declares that floor under `engines`. The module's hooks sit beside the command hooks: a hook moves into the module on its own, keeping its name, and `hooks/_function-hooks.mjs` lists the names that have moved so the audits still count and check them. Claude Code takes one tool-call hook per module, so the checks that have moved share it, each failing on its own without holding up the call. Two have moved so far: the before-tool-call half of `workspace-update-check`, whose session-start half stays a command hook, and the Edit and Write half of `repo-write-detection`, whose Bash half stays one for now. The module's own tests, `hooks/register.test.tsx`, run with `claude plugin test`.
 
 ```json
 {
@@ -78,7 +78,7 @@ The plugin registers the hooks, and a workspace cannot unregister what a plugin 
 }
 ```
 
-An entry is a hook's name: its script's file name without `.mjs`. The nine are `bash-output-advisory`, `post-compact`, `pre-compact`, `repo-write-detection`, `session-end`, `session-start`, `subagent-start`, `version-freshness-check` and `workspace-update-check`. Because the switch works by name, one entry covers every event the hook is registered on: `workspace-update-check` is off for `SessionStart` and `PreToolUse` alike.
+An entry is a hook's name: its script's file name without `.mjs`. The nine are `bash-output-advisory`, `post-compact`, `pre-compact`, `repo-write-detection`, `session-end`, `session-start`, `subagent-start`, `version-freshness-check` and `workspace-update-check`. Because the switch works by name, one entry covers every place the hook runs: `workspace-update-check` is off at session start and before tool calls alike, in its command hook and in the hooks module.
 
 Three edges of the list are worth knowing:
 
@@ -88,13 +88,13 @@ Three edges of the list are worth knowing:
 
 ## Hook Inventory
 
-The hooks below follow that table, so each entry can be checked against `hooks.json`. `workspace-update-check` has one entry although it is registered on two events.
+The hooks below follow that table, so each entry can be checked against `hooks.json`. `workspace-update-check` has one entry although it runs in two places.
 
 ### workspace-update-check
 
-**Fires:** When a Claude Code conversation begins, and then on every tool call (`SessionStart` and `PreToolUse`).
+**Fires:** When a Claude Code conversation begins (`SessionStart`, as a command hook), and then before every tool call (in the hooks module).
 
-**Does:** Checks whether a `.workspace-update/` directory exists. That directory means the CLI has staged a template payload — a first-time init or an upgrade — that has not been applied yet. If there is none, the hook exits without saying anything. If there is, it reads the payload's manifest and injects a message marked `MANDATORY`: read the staged skill's `SKILL.md` (`workspace-init` for an init payload, `workspace-update` for an upgrade) and follow it before doing anything else. An upgrade message names both versions. A payload staged before the current chat began is called out as one that survived a previous session; the chat's start is the first record of its transcript. One that this chat staged and is applying is not, however long the update takes. [Chapter 10](10-installation-and-upgrades.md) covers the upgrade flow.
+**Does:** Checks whether a `.workspace-update/` directory exists. That directory means the CLI has staged a template payload — a first-time init or an upgrade — that has not been applied yet. If there is none, the hook says nothing. If there is, it reads the payload's manifest and injects a message marked `MANDATORY`: read the staged skill's `SKILL.md` (`workspace-init` for an init payload, `workspace-update` for an upgrade) and follow it before doing anything else. An upgrade message names both versions. A payload staged before the current chat began is called out as one that survived a previous session; the chat's start is the first record of its transcript. One that this chat staged and is applying is not, however long the update takes. Both halves build the message with `hooks/_update-notice.mjs`, so it reads the same at session start and before a tool call. Before a tool call you see it too: the plugin's status line reads "Workspace update pending — run /workspace-update" until the payload is gone. [Chapter 10](10-installation-and-upgrades.md) covers the upgrade flow.
 
 ### session-start
 

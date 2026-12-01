@@ -72,12 +72,6 @@
           {
             "type": "command",
             "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/workspace-update-check.mjs"],
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/bash-output-advisory.mjs"],
             "timeout": 5
           }

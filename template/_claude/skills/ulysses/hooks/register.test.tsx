@@ -21,6 +21,8 @@ type World = {
   disabledHooks?: string[]
   /** Every fs call throws, as a disk that has gone away would. */
   failFs?: boolean
+  /** The chat's transcript file ($.session.info().transcriptPath); its contents go in `files`. */
+  transcriptPath?: string
 }
 
 /** A workspace at `base`: a source clone with a task worktree, team context and the scratchpad. */
@@ -65,6 +67,7 @@ function world(on: On, opts: World = {}) {
     return p
   }
   const toasts: string[] = []
+  const statuses: (string | undefined)[] = []
 
   on('session.root', () => ({ value: root }))
   on('session.cwd', () => ({ value: opts.cwd ?? root }))
@@ -85,10 +88,16 @@ function world(on: On, opts: World = {}) {
     toasts.push(e.text)
     return { value: undefined }
   })
+  on('ui.status', (_, e) => {
+    statuses.push(e.text)
+    return { value: undefined }
+  })
+  on('session.info', () => ({ value: { transcriptPath: opts.transcriptPath ?? '' } }))
   // The tool itself: answers every call without touching anything.
   on('tool.call', () => ({ result: undefined as never, text: 'ok' }))
 
-  return { toasts }
+  // The disk is returned live, so a test can change it between calls.
+  return { toasts, statuses, files, dirs }
 }
 
 const edit = (file_path: string) => ({ tool: 'Edit' as const, file_path, old_string: 'a', new_string: 'b' })
@@ -243,4 +252,95 @@ test('a failing check lets the call through without a warning', async ($, on) =>
   expect(ran.text).toBe('ok')
   expect(ran.context ?? []).toHaveLength(0)
   expect(toasts).toHaveLength(0)
+})
+
+// workspace-update-check: a payload staged in .workspace-update/ is announced
+// before every tool call until it is applied.
+const STAGED = '2026-12-01T10:00:00.000Z'
+const UPGRADE_NOTICE = `MANDATORY: A workspace upgrade payload (v1.0.0-rc.3 → v1.0.0-rc.4) is pending at .workspace-update/.
+Read .workspace-update/.claude/skills/ulysses/skills/workspace-update/SKILL.md and follow it before doing anything else.
+Do not proceed with the user's request until the update is complete.`
+const STATUS = 'Workspace update pending — run /workspace-update'
+const bash = (command: string) => ({ tool: 'Bash' as const, command })
+
+/** A workspace at /ws with an upgrade payload staged, and a transcript whose first record is `chatStart`. */
+function pendingUpdate(workspace: object, chatStart = '2026-12-01T09:00:00.000Z') {
+  const ws = workspaceAt('/ws', JSON.stringify(workspace))
+  return {
+    files: {
+      ...ws.files,
+      '/ws/.workspace-update/.manifest.json': JSON.stringify({ action: 'upgrade', fromVersion: '1.0.0-rc.3', templateVersion: '1.0.0-rc.4', timestamp: STAGED }),
+      '/home/chat.jsonl': `${JSON.stringify({ type: 'user', timestamp: chatStart })}\n`,
+    },
+    dirs: [...ws.dirs, '/ws/.workspace-update'],
+    transcriptPath: '/home/chat.jsonl',
+  }
+}
+
+test('a pending payload adds the MANDATORY context to every tool call and sets the status line', async ($, on) => {
+  const { statuses, toasts } = world(on, pendingUpdate({ workspace: { initialized: true } }))
+
+  const first = await $.tool.call(bash('ls'))
+  expect(first.text).toBe('ok')
+  expect(first.context).toEqual([UPGRADE_NOTICE])
+  const second = await $.tool.call({ tool: 'Read' as const, file_path: '/ws/README.md' })
+  expect(second.context).toEqual([UPGRADE_NOTICE])
+
+  expect(statuses.at(-1)).toBe(STATUS)
+  expect(toasts).toHaveLength(0)
+})
+
+test('a payload staged before the chat began is reported as left over from a previous session', async ($, on) => {
+  world(on, pendingUpdate({ workspace: { initialized: true } }, '2026-12-01T11:00:00.000Z'))
+  const ran = await $.tool.call(bash('ls'))
+
+  expect(ran.context?.[0]).toMatch(/^MANDATORY: URGENT: This update payload has been pending since 2026-12-01T10:00:00.000Z\./)
+})
+
+test('an unreadable transcript claims nothing about the payload’s age', async ($, on) => {
+  const setup = pendingUpdate({ workspace: { initialized: true } })
+  world(on, { ...setup, transcriptPath: '/home/missing.jsonl' })
+  const ran = await $.tool.call(bash('ls'))
+
+  expect(ran.context).toEqual([UPGRADE_NOTICE])
+})
+
+test('a payload in a workspace with no workspace.json asks for the init skill', async ($, on) => {
+  const setup = pendingUpdate({})
+  delete (setup.files as Record<string, string>)['/ws/workspace.json']
+  world(on, setup)
+  const ran = await $.tool.call(bash('ls'))
+
+  expect(ran.context?.[0]).toMatch(/^MANDATORY: A workspace init payload \(template v1\.0\.0-rc\.4\)/)
+})
+
+test('no .workspace-update: no context, and a status line set earlier is cleared', async ($, on) => {
+  const { statuses, dirs } = world(on, pendingUpdate({ workspace: { initialized: true } }))
+  await $.tool.call(bash('ls'))
+  expect(statuses.at(-1)).toBe(STATUS)
+
+  // The update is applied and its payload removed.
+  dirs.splice(dirs.indexOf('/ws/.workspace-update'), 1)
+  const ran = await $.tool.call(bash('ls'))
+
+  expect(ran.context ?? []).toHaveLength(0)
+  expect(statuses.at(-1)).toBeUndefined()
+})
+
+test('disabledHooks: workspace-update-check silences it', async ($, on) => {
+  const { statuses } = world(on, pendingUpdate({ workspace: { initialized: true, disabledHooks: ['workspace-update-check'] } }))
+  const ran = await $.tool.call(bash('ls'))
+
+  expect(ran.context ?? []).toHaveLength(0)
+  expect(statuses.filter(s => s !== undefined)).toHaveLength(0)
+})
+
+test('a pending payload and a launcher write: the model is told both', async ($, on) => {
+  const { toasts } = world(on, pendingUpdate({ workspace: { initialized: true } }))
+  const ran = await $.tool.call(edit('/ws/repos/app/src/a.ts'))
+
+  expect(ran.context).toHaveLength(2)
+  expect(ran.context).toContain(WARNING)
+  expect(ran.context).toContain(UPGRADE_NOTICE)
+  expect(toasts).toHaveLength(1)
 })
