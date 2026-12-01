@@ -45,10 +45,17 @@ function world(on: On, opts: World = {}) {
   const files = opts.files ?? fallback.files
   const dirs = opts.dirs ?? fallback.dirs
   const links = opts.links ?? {}
-  // A drive path is absolute only on a Windows host. Elsewhere the engine
-  // resolves it against the plugin's folder before a hook sees it, so the fake
-  // disk takes the drive path back out, as a Windows host would pass it.
-  const host = (p: string) => p.replace(/\\/g, '/').replace(/^.*\/(?=[A-Za-z]:\/)/, '')
+  // The engine hands the hooks a path resolved for the host it runs on. A
+  // drive path is absolute only on Windows: elsewhere it arrives resolved
+  // against the plugin's folder, so the fake disk takes the drive path back
+  // out. A POSIX path is drive-relative on Windows and arrives on the current
+  // drive (D:\ws), so a POSIX-rooted world drops that drive again. Either way
+  // the fixture's own spelling is what is looked up.
+  const posixWorld = !/^[A-Za-z]:/.test(root)
+  const host = (p: string) => {
+    const slashed = p.replace(/\\/g, '/').replace(/^.*\/(?=[A-Za-z]:\/)/, '')
+    return posixWorld ? slashed.replace(/^[A-Za-z]:(?=\/)/, '') : slashed
+  }
   const real = (raw: string) => {
     if (opts.failFs) throw new Error('disk gone')
     const p = host(raw)
