@@ -1,7 +1,7 @@
 // The hooks module against a fake workspace, run by `claude plugin test`.
 // The test kit puts nothing beneath $.fs or $.session, so the hooks below
 // stand in for the disk and the session.
-import { expect, test } from 'claude-code/testing'
+import { expect, test, type Engine } from 'claude-code/testing'
 import type { FsStat, On } from 'claude-code'
 
 const WARNING =
@@ -23,6 +23,10 @@ type World = {
   failFs?: boolean
   /** The chat's transcript file ($.session.info().transcriptPath); its contents go in `files`. */
   transcriptPath?: string
+  /** What git says about the launcher: an origin, the branch checked out, origin's HEAD. No origin by default. */
+  git?: { origin?: boolean; head?: string; remoteHead?: string }
+  /** HOME ($.env.get); '' for none. */
+  home?: string
 }
 
 /** A workspace at `base`: a source clone with a task worktree, team context and the scratchpad. */
@@ -93,11 +97,24 @@ function world(on: On, opts: World = {}) {
     return { value: undefined }
   })
   on('session.info', () => ({ value: { transcriptPath: opts.transcriptPath ?? '' } }))
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? (opts.home ?? '/home/me') || undefined : undefined }))
+  // git, as the launcher check asks it: `git -C <root> …`.
+  const git = opts.git ?? {}
+  const gitCalls: string[][] = []
+  on('process.run', (_, e) => {
+    gitCalls.push([...e.argv])
+    const args = e.argv.slice(3).join(' ')
+    const out = (exitCode: number, stdout = '') => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (args === 'remote get-url origin') return git.origin ? out(0, 'https://example.invalid/ws.git\n') : out(2)
+    if (args === 'symbolic-ref --quiet --short HEAD') return git.head ? out(0, `${git.head}\n`) : out(1)
+    if (args === 'symbolic-ref --quiet --short refs/remotes/origin/HEAD') return git.remoteHead ? out(0, `origin/${git.remoteHead}\n`) : out(1)
+    return out(1)
+  })
   // The tool itself: answers every call without touching anything.
   on('tool.call', () => ({ result: undefined as never, text: 'ok' }))
 
   // The disk is returned live, so a test can change it between calls.
-  return { toasts, statuses, files, dirs }
+  return { toasts, statuses, files, dirs, gitCalls }
 }
 
 const edit = (file_path: string) => ({ tool: 'Edit' as const, file_path, old_string: 'a', new_string: 'b' })
@@ -391,4 +408,250 @@ test('no workspace.json at all: the advisory still comes', async ($, on) => {
   const ran = await $.tool.call(bash('npm test'))
 
   expect(ran.context).toEqual([ADVISORY])
+})
+
+// repo-write-detection for Bash: a command is judged by what it writes and
+// which repositories its git commands change (gh:245), never by the paths it
+// merely mentions. These are the command hook's cases, moved here with it.
+const WT = '/ws/repos/app/.claude/worktrees/feature-x'
+const WS_WT = '/ws/.claude/worktrees/ws-task'
+
+/** The default workspace, plus a workspace task worktree and one tracked file under .claude/. */
+function bashWorld(on: On, opts: World = {}) {
+  const ws = workspaceAt('/ws', JSON.stringify({ workspace: { disabledHooks: opts.disabledHooks ?? [] } }))
+  return world(on, {
+    files: { ...ws.files, '/ws/.claude/kept/x.md': 'x\n' },
+    dirs: [...ws.dirs, '/ws/.claude', WS_WT, '/ws/.claude/kept'],
+    ...opts,
+  })
+}
+
+/** Each command against the module: [command, whether the model was warned]. */
+async function verdicts($: Engine, commands: string[]) {
+  const out: [string, boolean][] = []
+  for (const command of commands) {
+    const ran = await $.tool.call(bash(command))
+    out.push([command, (ran.context ?? []).includes(WARNING)])
+  }
+  return out
+}
+const all = (commands: string[], warned: boolean) => commands.map(c => [c, warned])
+
+test('Bash: a write into a source clone warns the person and the model', async ($, on) => {
+  const { toasts } = bashWorld(on)
+  const ran = await $.tool.call(bash('rm -rf repos/app/src'))
+
+  expect(ran.context).toEqual([WARNING])
+  expect(toasts).toHaveLength(1)
+})
+
+test('Bash: a worktree write passes, and a command that also writes the launcher is judged on that', async ($, on) => {
+  bashWorld(on)
+  expect(await verdicts($, [
+    `rm -rf "${WT}/src" && rm -rf "/ws/repos/app/src"`,
+    `cp "${WT}/a" .claude/settings.json`,
+    `rm -rf "${WS_WT}/src" && rm -rf "/ws/.claude/rules/x.md"`,
+  ])).toEqual(all([
+    `rm -rf "${WT}/src" && rm -rf "/ws/repos/app/src"`,
+    `cp "${WT}/a" .claude/settings.json`,
+    `rm -rf "${WS_WT}/src" && rm -rf "/ws/.claude/rules/x.md"`,
+  ], true))
+  expect(await verdicts($, [`rm -rf "${WT}/src"`, `touch "${WS_WT}/README.md"`])).toEqual(all([`rm -rf "${WT}/src"`, `touch "${WS_WT}/README.md"`], false))
+})
+
+test('Bash: running a script under .claude/ is not a write, in either spelling; redirecting into .claude/ is', async ($, on) => {
+  bashWorld(on)
+  const scripts = [
+    '/ws/.claude/skills/ulysses/scripts/build-workspace-context.mjs',
+    '/ws/.workspace-update/.claude/skills/ulysses/scripts/classify-update.mjs',
+    '/ws/.claude/scripts/own-helper.mjs',
+    '/ws/.claude/skills/some-skill/run.mjs',
+  ].flatMap(p => [p, p.replace(/\//g, '\\')])
+  const runs = scripts.map(s => `node "${s}" --root .`)
+  expect(await verdicts($, runs)).toEqual(all(runs, false))
+  const redirects = ['/ws/.claude/skills/some-skill/run.mjs', '\\ws\\.claude\\skills\\some-skill\\run.mjs'].map(s => `node "${s}" > .claude/out.json`)
+  expect(await verdicts($, redirects)).toEqual(all(redirects, true))
+})
+
+test('Bash: commands that write nothing at the launcher pass, as the 0.32 dogfood ran them', async ($, on) => {
+  bashWorld(on)
+  const sanctioned = [
+    'R=repos/app; S=.claude/skills/ulysses/scripts; git -C $R pull --ff-only -q; node -e "import(\'x\')"; git -C $R log --oneline -1',
+    `S=.claude/skills/ulysses/scripts; node $S/task-worktree.mjs --root . --create --repo app --branch 'release/x' && cd "${WT}" && npm version 1.0.0 --no-git-tag-version && git commit -qam 'chore: release'`,
+    "SP=/tmp/sp && cat > $SP/issue.md <<'EOF'\nThe launcher's repos/app and .claude/rules/x.md are named here, in data.\nEOF\ngh issue create --body-file $SP/issue.md",
+    'gh pr checks 170 --repo acme/app | sort | uniq -c',
+    'git checkout -- .claude/skills/ulysses/skills/workspace-update && git clean -f -- .claude/skills/ulysses/skills/workspace-update && git pull --ff-only -q',
+    'ls repos/ .claude/ && cat workspace-context/index.md | head -3',
+  ]
+  expect(await verdicts($, sanctioned)).toEqual(all(sanctioned, false))
+})
+
+test('Bash: launcher writes warn — behind a variable, a cd, a Windows spelling or a sed -i', async ($, on) => {
+  bashWorld(on)
+  const writes = [
+    'git status && rm -rf repos/app/src',
+    'echo hi > .claude/settings.json',
+    'R=repos/app; rm -rf $R/src',
+    'cd repos/app && touch new.txt',
+    'git -C repos/app commit -m x',
+    'git -C repos/app checkout -b feature/x',
+    'rm -rf .claude\\rules\\x.md',
+    "sed -i '' 's/a/b/' workspace-context/shared/x.md",
+  ]
+  expect(await verdicts($, writes)).toEqual(all(writes, true))
+})
+
+test('Bash: what the reading must not trip on — unresolved, discarded, or outside the launcher', async ($, on) => {
+  bashWorld(on)
+  const quiet = [
+    'WT=$(node s.mjs); git -C "$WT" commit -m x',
+    'tmp=$(mktemp -d); cd $tmp; git init; git add .; git commit -m x; rm -rf .claude',
+    'git -C repos/app stash list && git -C repos/app stash push -u -m start-work-x && git -C repos/app stash drop stash@{0}',
+    'git -C repos/app apply --check fix.patch',
+    'git checkout .claude/kept/x.md',
+    'cd ~ && rm -rf .claude/settings.json',
+    'tee /tmp/x <<< hi',
+  ]
+  expect(await verdicts($, quiet)).toEqual(all(quiet, false))
+})
+
+test('Bash: and what it must not miss', async ($, on) => {
+  bashWorld(on)
+  const caught = [
+    'if [ -d repos/app/x ]; then rm -rf repos/app/x; fi',
+    '{ rm .claude/y; }',
+    '( cd .claude && rm y )',
+    'git -C repos/app \\\n  commit -m x',
+    'tee /tmp/x <<< hi\nrm .claude/y',
+    'git commit -m "fix <<EOF handling" -q || true\nrm .claude/x',
+    'find .claude/rules -name "*.md" -delete',
+    'chmod -x .claude/hooks.sh',
+    'cp -t .claude/rules notes.md',
+  ]
+  expect(await verdicts($, caught)).toEqual(all(caught, true))
+})
+
+test('Bash: a launcher commit warns only on its default branch with an origin', async ($, on) => {
+  const commits = ['git commit -am "x"', 'cd workspace-context && git commit -am "x"']
+  const noOrigin = bashWorld(on, { git: { origin: false, head: 'main' } })
+  expect(await verdicts($, commits)).toEqual(all(commits, false))
+  expect(noOrigin.gitCalls.every(c => c.slice(0, 3).join(' ') === 'git -C /ws')).toBe(true)
+})
+
+test('Bash: on main with an origin, a launcher commit warns, from its root or a subfolder', async ($, on) => {
+  bashWorld(on, { git: { origin: true, head: 'main', remoteHead: 'main' } })
+  const commits = ['git commit -am "x"', 'cd workspace-context && git commit -am "x"']
+  expect(await verdicts($, commits)).toEqual(all(commits, true))
+})
+
+test('Bash: with no origin HEAD recorded, main is the default branch', async ($, on) => {
+  bashWorld(on, { git: { origin: true, head: 'main' } })
+  expect(await verdicts($, ['git commit -am "x"'])).toEqual(all(['git commit -am "x"'], true))
+})
+
+test('Bash: on another branch, as /workspace-init commits, it does not', async ($, on) => {
+  const { gitCalls } = bashWorld(on, { git: { origin: true, head: 'chore/workspace-init', remoteHead: 'main' } })
+  expect(await verdicts($, ['git commit -am "x"'])).toEqual(all(['git commit -am "x"'], false))
+  expect(gitCalls.length).toBeGreaterThan(0)
+})
+
+test('Bash: git is not asked when no git write targets the launcher', async ($, on) => {
+  const { gitCalls } = bashWorld(on, { git: { origin: true, head: 'main', remoteHead: 'main' } })
+  await verdicts($, ['ls', 'git -C repos/app commit -m x', 'rm -rf repos/app/src', `git -C "${WT}" commit -m x`])
+  expect(gitCalls).toHaveLength(0)
+})
+
+test('Bash: a command run from a task worktree cwd does not warn', async ($, on) => {
+  bashWorld(on, { cwd: WT, git: { origin: true, head: 'main', remoteHead: 'main' } })
+  expect(await verdicts($, ['touch new.txt && git commit -qam x'])).toEqual(all(['touch new.txt && git commit -qam x'], false))
+})
+
+test('Bash: a Windows workspace warns on a backslash-spelled source clone write', async ($, on) => {
+  const ws = workspaceAt('C:/ws', JSON.stringify({ workspace: {} }))
+  bashWorld(on, { root: 'c:/ws', files: ws.files, dirs: ws.dirs })
+  const writes = ['rm -rf repos\\app\\src', 'git -C C:\\ws\\repos\\app commit -m x', 'touch c:/WS/workspace-context/a.md']
+  expect(await verdicts($, writes)).toEqual(all(writes, true))
+  expect(await verdicts($, ['rm -rf repos\\app\\.claude\\worktrees\\feature-x\\src'])).toEqual(all(['rm -rf repos\\app\\.claude\\worktrees\\feature-x\\src'], false))
+})
+
+test('Bash: a workspace reached through a symlink is still guarded', async ($, on) => {
+  bashWorld(on, { root: '/link', links: { '/link': '/ws' } })
+  expect(await verdicts($, ['rm -rf /ws/repos/app/src', 'rm -rf /link/repos/app/src'])).toEqual(all(['rm -rf /ws/repos/app/src', 'rm -rf /link/repos/app/src'], true))
+  expect(await verdicts($, [`rm -rf /link/repos/app/.claude/worktrees/feature-x/a`])).toEqual(all([`rm -rf /link/repos/app/.claude/worktrees/feature-x/a`], false))
+})
+
+test('Bash: disabledHooks turns the guard off, and a value that is not a list does not', async ($, on) => {
+  const { toasts } = bashWorld(on, { disabledHooks: ['repo-write-detection'] })
+  expect(await verdicts($, ['rm -rf repos/app/src'])).toEqual(all(['rm -rf repos/app/src'], false))
+  expect(toasts).toHaveLength(0)
+})
+
+test('Bash: a disabledHooks string is no switch', async ($, on) => {
+  const ws = workspaceAt('/ws', JSON.stringify({ workspace: { disabledHooks: 'repo-write-detection' } }))
+  bashWorld(on, { files: ws.files, dirs: ws.dirs })
+  expect(await verdicts($, ['rm -rf repos/app/src'])).toEqual(all(['rm -rf repos/app/src'], true))
+})
+
+test('Bash: a chat in a leftover session worktree is told where to go', async ($, on) => {
+  const launcher = workspaceAt('/ws', JSON.stringify({ workspace: {} }))
+  const session = workspaceAt('/ws/work-sessions/old/workspace', JSON.stringify({ workspace: {} }))
+  world(on, {
+    root: '/ws/work-sessions/old/workspace',
+    files: { ...launcher.files, ...session.files },
+    dirs: [...launcher.dirs, '/ws/work-sessions', '/ws/work-sessions/old', ...session.dirs],
+  })
+  const ran = await $.tool.call(bash('rm -rf repos/app/src'))
+
+  expect(ran.context).toEqual([
+    `${WARNING}\nThis checkout is a session worktree from the old session lifecycle, inside work-sessions/. No skill resumes or completes a session now — run /migrate-sessions from the workspace root: /ws`,
+  ])
+})
+
+test('Bash: a launcher write and a noisy command: the model gets the warning and the advisory', async ($, on) => {
+  bashWorld(on)
+  const ran = await $.tool.call(bash('cat build.log; rm -rf repos/app/src'))
+
+  expect(ran.context).toContain(WARNING)
+  expect(ran.context).toHaveLength(2)
+})
+
+// The rest of the command hook's cases, for the Edit and Write half.
+test('an edit to a .claude/rules file warns', async ($, on) => {
+  bashWorld(on)
+  const ran = await $.tool.call(edit('/ws/.claude/rules/x.md'))
+  expect(ran.context).toEqual([WARNING])
+})
+
+test('a real root is guarded against a symlinked spelling, and a symlinked worktree path passes', async ($, on) => {
+  world(on, { links: { '/link': '/ws' } })
+  const warned = await $.tool.call(edit('/link/repos/app/src/y.ts'))
+  const passed = await $.tool.call(edit('/link/repos/app/.claude/worktrees/feature-x/new.ts'))
+
+  expect(warned.context).toEqual([WARNING])
+  expect(passed.context ?? []).toHaveLength(0)
+})
+
+test('the leftover-session line: from deep inside one, under a configured workSessionsDir, and only when a warning is due', async ($, on) => {
+  const launcher = workspaceAt('/ws', JSON.stringify({ workspace: { workSessionsDir: 'old-sessions' } }))
+  const session = workspaceAt('/ws/old-sessions/beta/workspace', JSON.stringify({ workspace: {} }))
+  const { toasts } = world(on, {
+    root: '/ws/old-sessions/beta/workspace',
+    cwd: '/ws/old-sessions/beta/workspace/repos/app/src',
+    files: { ...launcher.files, ...session.files },
+    dirs: [...launcher.dirs, '/ws/old-sessions', '/ws/old-sessions/beta', ...session.dirs],
+  })
+  const warned = await $.tool.call(edit('a.ts'))
+  expect(warned.context).toEqual([
+    `${WARNING}\nThis checkout is a session worktree from the old session lifecycle, inside old-sessions/. No skill resumes or completes a session now — run /migrate-sessions from the workspace root: /ws`,
+  ])
+  const quiet = await $.tool.call(write('/ws/old-sessions/beta/workspace/workspace-scratchpad/note.md'))
+  expect(quiet.context ?? []).toHaveLength(0)
+  expect(toasts).toHaveLength(1)
+})
+
+test('the launcher itself gets the warning without the leftover-session line', async ($, on) => {
+  const ws = workspaceAt('/ws', JSON.stringify({ workspace: { workSessionsDir: 'old-sessions' } }))
+  world(on, { files: ws.files, dirs: [...ws.dirs, '/ws/old-sessions', '/ws/work-sessions'] })
+  const ran = await $.tool.call(edit('/ws/repos/app/src/a.ts'))
+  expect(ran.context).toEqual([WARNING])
 })

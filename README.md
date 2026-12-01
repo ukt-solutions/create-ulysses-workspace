@@ -133,7 +133,7 @@ The plugin registers its hooks itself, and a workspace cannot unregister what a 
 { "workspace": { "disabledHooks": ["bash-output-advisory"] } }
 ```
 
-An entry is a hook's name, which is its script's file name without `.mjs`. Because the switch works by name, one entry covers every event that hook is registered on. The nine names are `bash-output-advisory`, `post-compact`, `pre-compact`, `repo-write-detection`, `session-end`, `session-start`, `subagent-start`, `version-freshness-check` and `workspace-update-check`. Any other entry disables nothing, and `/maintenance` reports it.
+An entry is a hook's name, as the hooks chapter lists it: for a command hook, its script's file name without `.mjs`. Because the switch works by name, one entry covers every event that hook is registered on. The nine names are `bash-output-advisory`, `post-compact`, `pre-compact`, `repo-write-detection`, `session-end`, `session-start`, `subagent-start`, `version-freshness-check` and `workspace-update-check`. Any other entry disables nothing, and `/maintenance` reports it.
 
 ## Supported hosts
 
