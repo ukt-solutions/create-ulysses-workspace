@@ -22,9 +22,9 @@ Rules that hold throughout:
 The scripted drain, `migrate-sessions.mjs`, shipped with the template through v0.31.0-beta.0 and was then taken out of the package: only a workspace that still holds sessions needs it, and such a workspace usually has it in its own git history. Restore it from there, in a read-only checkout beside the launcher, so everything it imports comes with it.
 
 1. **Clear a leftover checkout.** If `workspace-scratchpad/drain-tooling` is still registered from an interrupted run (`git worktree list` names it), remove it first with `git worktree remove --force 'workspace-scratchpad/drain-tooling'`. It is a read-only checkout of history; nothing of the operator's lives there.
-2. **Find the last commit of this workspace that had it.** Renames count, so the commit that moved it into the plugin is found too:
+2. **Find the last commit of this workspace that had it.** Renames count, so the commit that moved it into the plugin is found too. `--full-history` looks inside merged branches as well: an update merged with a merge commit may have added the script and taken it away again on its own branch, and without the flag git passes over that branch, because the merge looks no different from the commit before it:
    ```bash
-   git log -1 --format=%H --diff-filter=AMR -- ':(glob).claude/**/migrate-sessions.mjs'
+   git log -1 --full-history --format=%H --diff-filter=AMR -- ':(glob).claude/**/migrate-sessions.mjs'
    ```
 3. **If that printed a commit**, check it out detached under the scratchpad (gitignored) and find the script in it:
    ```bash
