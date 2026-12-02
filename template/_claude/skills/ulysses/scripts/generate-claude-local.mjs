@@ -18,7 +18,7 @@
 //   1 — error (missing settings, settings missing user, refusal to overwrite)
 
 import { readFileSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -91,8 +91,14 @@ function generateClaudeLocal(root, { force = false } = {}) {
 // importer for a missing file leaves a dangling @-import. Regenerate the
 // workspace-context artifacts here, where the importer is created, rather
 // than leaving the gap for /workspace-init to remember.
+//
+// The builder is the one beside this script, so the rebuild works wherever
+// the plugin lives: since 1.0 that is .claude/skills/ulysses/scripts/, not
+// the .claude/scripts/ it was once looked for at (gh:263).
+const BUILDER = join(dirname(fileURLToPath(import.meta.url)), 'build-workspace-context.mjs');
+
 function ensurePerUserIndex(root) {
-  const builder = join(root, '.claude', 'scripts', 'build-workspace-context.mjs');
+  const builder = BUILDER;
   if (!existsSync(builder)) return { regenerated: false, reason: 'builder not present' };
   const r = spawnSync(process.execPath, [builder, '--write', '--root', root], {
     encoding: 'utf-8',
