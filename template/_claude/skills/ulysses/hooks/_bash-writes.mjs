@@ -18,11 +18,15 @@
 // node or python script may write anything, and the Edit and Write tools are
 // judged by path elsewhere. After a `cd` or `git -C` it cannot resolve, the
 // directory is unknown, and nothing relative is judged until a `cd` it can
-// resolve. Paths come back resolved and absolute.
+// resolve. Paths come back absolute in one spelling on every platform:
+// forward slashes, `.` and `..` folded, the drive letter upper-cased
+// (_paths.mjs).
+//
+// The hooks module runs it in-process, where there is no Node: the home
+// directory and the one existence check it needs are handed in, and nothing
+// is imported beyond _paths.mjs.
 
-import { resolve, isAbsolute, join } from 'node:path';
-import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { fold, isAbsolutePath, joinPath } from './_paths.mjs';
 
 // Programs whose every non-option argument is written (created, changed or
 // removed).
@@ -145,8 +149,8 @@ function words(segment) {
 
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
 
-function expand(word, vars) {
-  const tilde = word === '~' || word.startsWith('~/') ? homedir() + word.slice(1) : word;
+function expand(word, vars, home) {
+  const tilde = home && (word === '~' || word.startsWith('~/')) ? home + word.slice(1) : word;
   return tilde.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (m, a, b) => {
     const name = a ?? b;
     return Object.prototype.hasOwnProperty.call(vars, name) && vars[name] !== null ? vars[name] : m;
@@ -154,32 +158,40 @@ function expand(word, vars) {
 }
 
 const isOption = (w) => w.startsWith('-') && w !== '-';
-const unresolved = (p) => p === '' || p.includes('$') || p.includes('`') || p.includes('(');
+// A leading ~ is still there only when no home was known.
+const unresolved = (p) => p === '' || p.includes('$') || p.includes('`') || p.includes('(') || p === '~' || p.startsWith('~/');
 
 /**
  * What a Bash command writes: { paths, repos }. `paths` are the files and
  * directories it creates, changes or removes; `repos` the directories whose
  * git committed state, index or branch it changes. Both are absolute,
  * resolved from `cwd` (where the command starts) through every `cd`.
+ *
+ * `env.home` is the home directory for `~`, `$HOME` and a bare `cd`; empty
+ * when unknown, and then none of those is judged. `env.exists(path)` tells a
+ * `git checkout` of paths (which discards changes) from one of a branch; it
+ * may answer with a promise.
  */
-export function bashWrites(command, cwd) {
+export async function bashWrites(command, cwd, env) {
+  const home = env.home ? fold(env.home) : '';
   // A backslash before a path character is a Windows separator, not an
   // escape that matters here: read it as `/` so `.claude\rules\x.md` is the
   // path it names on every platform. `<<\EOF` keeps its backslash.
   command = String(command).replace(/(?<!<<)\\(?=[\w.~-])/g, '/');
-  const vars = { PWD: cwd, HOME: homedir() };
+  cwd = fold(cwd);
+  const vars = { PWD: cwd, HOME: home || null };
   const paths = [];
   const repos = [];
   let dir = cwd; // null once a cd goes somewhere this reading cannot follow
   const at = (p) => {
     if (unresolved(p)) return null;
-    if (isAbsolute(p)) return resolve(p);
-    return dir === null ? null : resolve(dir, p);
+    if (isAbsolutePath(p)) return fold(p);
+    return dir === null ? null : joinPath(dir, p);
   };
   const addPath = (p) => { const abs = at(p); if (abs) paths.push(abs); };
 
   for (const seg of segments(command)) {
-    let ws = words(seg).map((w) => expand(w, vars));
+    let ws = words(seg).map((w) => expand(w, vars, home));
     // Redirects: the word after an output operator is written, unless it
     // duplicates a descriptor (2>&1) or is /dev/null.
     const rest = [];
@@ -213,7 +225,7 @@ export function bashWrites(command, cwd) {
     const plain = args.filter((a) => !isOption(a));
 
     if (prog === 'cd' || prog === 'pushd') {
-      const target = plain[0] ?? homedir();
+      const target = plain[0] ?? (home || '~');
       dir = target === '-' ? null : at(target);
       vars.PWD = dir;
       continue;
@@ -266,7 +278,7 @@ export function bashWrites(command, cwd) {
       while (i < args.length && isOption(args[i])) {
         if (args[i] === '-C' && args[i + 1] !== undefined) {
           const next = args[i + 1];
-          repo = unresolved(next) || repo === null && !isAbsolute(next) ? null : resolve(repo ?? '/', next);
+          repo = unresolved(next) || repo === null && !isAbsolutePath(next) ? null : joinPath(repo ?? '/', next);
           i += 2;
           continue;
         }
@@ -279,13 +291,18 @@ export function bashWrites(command, cwd) {
       // A checkout naming only paths discards changes; one naming anything
       // else switches the branch.
       const named = subArgs.includes('--') ? [] : subArgs.filter((a) => !isOption(a));
-      const switchesBranch = sub === 'checkout' && named.length > 0 && named.some((a) => !existsSync(join(repo, a)));
+      let switchesBranch = false;
+      if (sub === 'checkout') {
+        for (const a of named) {
+          if (!(await env.exists(joinPath(repo, a)))) { switchesBranch = true; break; }
+        }
+      }
       const appliesPatch = sub === 'apply' && !subArgs.some((a) => a === '--check' || a === '--stat' || a === '--numstat');
       if (GIT_WRITES.has(sub) || switchesBranch || appliesPatch) repos.push(repo);
       continue;
     }
     if ((prog === 'npm' || prog === 'pnpm' || prog === 'yarn') && NPM_WRITES.has(plain[0])) {
-      if (dir !== null) paths.push(resolve(dir, 'package.json'));
+      if (dir !== null) paths.push(joinPath(dir, 'package.json'));
       continue;
     }
     // Anything else — a node or python script, gh, curl, xargs, a build tool

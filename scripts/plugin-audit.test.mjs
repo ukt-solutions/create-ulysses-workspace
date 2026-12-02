@@ -1013,7 +1013,10 @@ console.log('# the plugin this repo ships');
   const shape = Object.fromEntries(Object.entries(hooks).map(([event, groups]) => [event, groups.map((g) => [g.matcher ?? null, g.hooks.map((h) => [
     h.args[0].replace('${CLAUDE_PLUGIN_ROOT}/hooks/', ''), h.timeout, h.statusMessage ?? null,
   ])])]));
-  check('hooks.json registers the nine hooks on their events, in order, with timeouts in seconds',
+  // The before-tool-call hooks — workspace-update-check's notice,
+  // bash-output-advisory and repo-write-detection — run in the hooks module,
+  // so no PreToolUse command hook is left and no tool call starts node.
+  check('hooks.json registers the command hooks on their events, in order, with timeouts in seconds',
     JSON.stringify(shape) === JSON.stringify({
       SessionStart: [[null, [
         ['workspace-update-check.mjs', 5, 'Checking for workspace updates...'],
@@ -1023,13 +1026,6 @@ console.log('# the plugin this repo ships');
       SubagentStart: [[null, [['subagent-start.mjs', 5, 'Loading shared context...']]]],
       PreCompact: [[null, [['pre-compact.mjs', 5, 'Asking the summary to list uncaptured work...']]]],
       PostCompact: [[null, [['post-compact.mjs', 5, null]]]],
-      // The hooks module gives the workspace-update-check notice and the
-      // bash-output-advisory hint, and judges Edit and Write for
-      // repo-write-detection; the command hook of the latter is left the Bash
-      // half alone.
-      PreToolUse: [
-        ['Bash', [['repo-write-detection.mjs', 5, null]]],
-      ],
       SessionEnd: [[null, [['session-end.mjs', 15, 'Saving session state...']]]],
     }),
     JSON.stringify(shape, null, 1));

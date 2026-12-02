@@ -3,12 +3,15 @@
 // registers. A hook ported here is named in _function-hooks.mjs, so the audits
 // that count hooks and check workspace.disabledHooks know it.
 //
-// repo-write-detection, for Edit and Write. A write into the launcher's
+// repo-write-detection, for Edit, Write and Bash. A write into the launcher's
 // guarded folders — the source clones, team context, .claude/, leftover
-// sessions — belongs in a task worktree. The person is told with a toast and
-// the model with the warning text the command hook gave. The Bash half stays
-// a command hook (hooks.json matches it to Bash alone) until its parser is
-// ported off node:*.
+// sessions — belongs in a task worktree (_guard.mjs judges the path). Edit and
+// Write are judged by the file they write; a Bash command by what it writes
+// and which repositories its git commands change (_bash-writes.mjs reads it).
+// A git write at the launcher itself counts only while the launcher sits on
+// its default branch with an origin, which git is asked, and only then. The
+// person is told with a toast and the model with the warning text the command
+// hook gave.
 //
 // workspace-update-check, before every tool call. A payload staged in
 // .workspace-update/ is announced to the model with the MANDATORY text the
@@ -25,11 +28,12 @@
 // the call through, and nothing is denied.
 import type { EngineInterface, Register } from 'claude-code'
 
+import { bashWrites } from './_bash-writes.mjs'
+import { isLauncherPath, launcherRepo, rootIsTaskWorktree } from './_guard.mjs'
 import { detectNoisyPattern } from './_noisy-bash.mjs'
 import { fold, inside, joinPath } from './_paths.mjs'
 import { chatStartedAt, updateNotice } from './_update-notice.mjs'
 
-const GUARDED = ['repos', 'workspace-context', '.claude', 'work-sessions']
 const WARNING =
   "You're on main. All work should happen in a task worktree — repos/{repo}/.claude/worktrees/{slug}/, or .claude/worktrees/{slug}/ for the workspace repo itself. Run /start-work to start a task."
 const TOAST = 'Writing on the launcher, outside a task worktree. Run /start-work to start a task.'
@@ -102,22 +106,42 @@ async function disabledAtRoot($: EngineInterface, name: string): Promise<boolean
   return Array.isArray(disabled) && disabled.includes(name)
 }
 
-/** True when writing `target` changes a guarded folder of the launcher, as repo-write-detection.mjs judges it. */
+/** The workspace root and scratchpad as real paths, for _guard.mjs to compare against. */
+async function realWorkspace($: EngineInterface, ws: Workspace): Promise<{ root: string; scratch: string }> {
+  return { root: await realPathDeepest($, ws.root), scratch: await realPathDeepest($, ws.scratchpad) }
+}
+
+/** True when writing `target` changes a guarded folder of the launcher. */
 export async function isLauncherWrite($: EngineInterface, ws: Workspace, target: string): Promise<boolean> {
-  const root = await realPathDeepest($, ws.root)
-  // A chat launched inside a task worktree on purpose: its writes are the task's.
-  if (/\/\.claude\/worktrees\/[^/]+/.test(root)) return false
-  const rel = inside(root, await realPathDeepest($, target))
-  if (rel === null || rel === '') return false
-  const parts = rel.split('/')
-  if ((parts[parts.length - 1] ?? '').startsWith('local-only-')) return false
-  // Task worktrees: .claude/worktrees/{slug}/… and repos/{repo}/.claude/worktrees/{slug}/…
-  if (parts.length >= 3 && parts[0] === '.claude' && parts[1] === 'worktrees') return false
-  if (parts.length >= 5 && parts[0] === 'repos' && parts[2] === '.claude' && parts[3] === 'worktrees') return false
-  const scratch = inside(root, await realPathDeepest($, ws.scratchpad))
-  if (scratch !== null && scratch !== '' && (rel === scratch || rel.startsWith(`${scratch}/`))) return false
-  if (parts[0] === '.workspace-update') return false
-  return GUARDED.includes(parts[0] ?? '')
+  const { root, scratch } = await realWorkspace($, ws)
+  return isLauncherPath(root, await realPathDeepest($, target), scratch)
+}
+
+/**
+ * Whether the workspace repo at `root` sits on its default branch with an
+ * origin to land work through: the state in which a commit at the launcher is
+ * a commit on main (gh:245). A workspace with no origin commits its updates in
+ * place (/workspace-update's one sanctioned launcher commit), and one on
+ * another branch (/workspace-init's chore/workspace-init) is mid-setup.
+ */
+async function launcherOnDefaultBranch($: EngineInterface, root: string): Promise<boolean> {
+  const git = (...args: string[]) => $.process.run(['git', '-C', root, ...args], { timeoutMs: 5000 })
+  if ((await git('remote', 'get-url', 'origin')).exitCode !== 0) return false
+  const head = (await git('symbolic-ref', '--quiet', '--short', 'HEAD')).stdout.trim()
+  const remoteHead = (await git('symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD')).stdout.trim().replace(/^origin\//, '')
+  return head !== '' && head === (remoteHead || 'main')
+}
+
+/**
+ * True when a git write in `repoDir` changes a checkout that stays on its
+ * default branch: a source clone, or the launcher while it is on its default
+ * branch with an origin. git is asked only for the launcher.
+ */
+export async function isLauncherRepo($: EngineInterface, ws: Workspace, repoDir: string): Promise<boolean> {
+  const { root, scratch } = await realWorkspace($, ws)
+  const kind = launcherRepo(root, await realPathDeepest($, repoDir), scratch)
+  if (kind === null) return false
+  return kind === 'clone' || launcherOnDefaultBranch($, ws.root)
 }
 
 /**
@@ -153,12 +177,39 @@ async function warning($: EngineInterface, ws: Workspace): Promise<string> {
   return `${WARNING}\nThis checkout is a session worktree from the old session lifecycle, inside ${where}/. No skill resumes or completes a session now — run /migrate-sessions from the workspace root: ${native(leftover.launcher)}`
 }
 
-/** The warning for writing `filePath`, or null when the write is fine or the guard is off. */
-async function judgeWrite($: EngineInterface, filePath: string): Promise<string | null> {
+/**
+ * The workspace the write guard judges for, or null when it says nothing: no
+ * workspace, the guard switched off, or a chat launched inside a task
+ * worktree on purpose, whose writes are the task's.
+ */
+async function guardedWorkspace($: EngineInterface): Promise<Workspace | null> {
   const ws = await findWorkspace($)
   if (ws === null || ws.disabledHooks.includes('repo-write-detection')) return null
+  return rootIsTaskWorktree(await realPathDeepest($, ws.root)) ? null : ws
+}
+
+/** The warning for writing `filePath`, or null when the write is fine or the guard is off. */
+async function judgeWrite($: EngineInterface, filePath: string): Promise<string | null> {
+  const ws = await guardedWorkspace($)
+  if (ws === null) return null
   const target = joinPath(await $.session.cwd(), filePath)
   return (await isLauncherWrite($, ws, target)) ? warning($, ws) : null
+}
+
+/**
+ * The warning for a Bash command that writes the launcher, or null. It is
+ * judged by what it writes and which repositories its git commands change
+ * (gh:245), never by the paths it only mentions, from the session's working
+ * directory.
+ */
+async function judgeBash($: EngineInterface, command: string): Promise<string | null> {
+  const ws = await guardedWorkspace($)
+  if (ws === null) return null
+  const home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) || ''
+  const { paths, repos } = await bashWrites(command, await $.session.cwd(), { home, exists: p => $.fs.exists(p) })
+  for (const p of paths) if (await isLauncherWrite($, ws, p)) return warning($, ws)
+  for (const r of repos) if (await isLauncherRepo($, ws, r)) return warning($, ws)
+  return null
 }
 
 /** A JSON file's contents, or null when it is absent or does not parse. */
@@ -212,7 +263,12 @@ async function bashAdvisory($: EngineInterface, command: string): Promise<string
 export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     const update = await pendingUpdate($).catch(() => null)
-    const write = e.tool === 'Edit' || e.tool === 'Write' ? await judgeWrite($, e.file_path).catch(() => null) : null
+    const write =
+      e.tool === 'Edit' || e.tool === 'Write'
+        ? await judgeWrite($, e.file_path).catch(() => null)
+        : e.tool === 'Bash'
+          ? await judgeBash($, e.command ?? '').catch(() => null)
+          : null
     const advisory = e.tool === 'Bash' ? await bashAdvisory($, e.command ?? '').catch(() => null) : null
     const notes = [update, write, advisory].filter((n): n is string => n !== null)
     if (notes.length === 0) return next(e)
