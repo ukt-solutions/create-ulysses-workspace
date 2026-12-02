@@ -126,7 +126,8 @@ import { hashBytes, readBaseline } from './template-baseline.mjs';
 import { readTemplateModifications } from './template-modifications.mjs';
 import { parseWriteIdentity } from './write-identity.mjs';
 import { refreshIfStale } from '../lib/freshness.mjs';
-import { channelOf } from '../lib/registry-check.mjs';
+import { channelOf, compareVersions } from '../lib/registry-check.mjs';
+import { latestClaudeCodeVersion } from './workspace-diagnostics.mjs';
 import { parseSessionContent } from '../lib/session-frontmatter.mjs';
 import { listLegacySessions } from '../hooks/_utils.mjs';
 import {
@@ -261,7 +262,7 @@ function extractHeadingSection(text, heading) {
  * Run the audit. Returns { issues, summary }; throws only on filesystem
  * errors that make the whole run impossible, never for what it finds.
  * fetchFn/nowFn are injectable so tests never touch the network or the wall
- * clock.
+ * clock, and hostVersionFn so they never read the machine's transcripts.
  */
 export async function runAudit({
   root = '.',
@@ -269,6 +270,7 @@ export async function runAudit({
   offline = false,
   fetchFn = fetch,
   nowFn = () => new Date(),
+  hostVersionFn = (absRoot) => latestClaudeCodeVersion({ root: absRoot }),
   forgeLoginFn = (wsCfg) => readForgeLogin(wsCfg),
 } = {}) {
   const absRoot = resolve(root);
@@ -405,6 +407,32 @@ export async function runAudit({
   for (const dir of ['rules', 'skills']) {
     if (!existsSync(join(absRoot, '.claude', dir))) {
       add('structure', 'warning', `.claude/${dir}`, `.claude/${dir}/ does not exist — the workspace structure expects it`);
+    }
+  }
+
+  // The Claude Code floor the Ulysses plugin declares (gh:199). Below it the
+  // host takes the whole plugin off, skills and hooks alike, so nothing else
+  // says why /start-work is unknown. The host is the version the workspace's
+  // newest transcript names; an unknown one, or an engines range other than
+  // `>=X.Y.Z`, claims nothing.
+  {
+    const manifest = '.claude/skills/ulysses/.claude-plugin/plugin.json';
+    let range = null;
+    try {
+      range = JSON.parse(readFileSync(join(absRoot, manifest), 'utf8'))?.engines?.['claude-code'] ?? null;
+    } catch {
+      range = null; // no plugin, or a manifest section 3 reports elsewhere
+    }
+    const floor = typeof range === 'string' ? /^>=\s*(\d+\.\d+\.\d+)$/.exec(range.trim())?.[1] ?? null : null;
+    let host = null;
+    try {
+      host = floor === null ? null : hostVersionFn(absRoot);
+    } catch {
+      host = null;
+    }
+    if (floor !== null && typeof host === 'string' && /^\d+\.\d+\.\d+/.test(host) && compareVersions(host, floor) < 0) {
+      add('structure', 'warning', manifest,
+        `this workspace last ran on Claude Code ${host}, and the Ulysses plugin needs ${floor} or later — below it the plugin does not load: no Ulysses skills, and no hooks. Update Claude Code.`);
     }
   }
 
