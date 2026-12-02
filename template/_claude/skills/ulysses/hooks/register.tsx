@@ -22,11 +22,22 @@
 // context (_noisy-bash.mjs says which) gets a one-line hint to scope it. The
 // hint is for the model alone, so it raises no toast.
 //
+// The task band, above the prompt. One row for each task of this chat — its
+// issue, branch, repos and PR — read from the chat record whose sessionId is
+// this session's, as chat-record.mjs --whoami matches it. It is refreshed at
+// session start and at the end of each of the main loop's turns, never on a
+// timer, and never for a subagent's turn or a session that draws nothing. The
+// refresh runs after the hook returns, so it holds up neither the first prompt
+// nor a turn's end; gh is asked with a short timeout, so a slow or missing gh
+// says "no PR".
+//
 // The module has no Node built-ins: files are read through $.fs, paths are
 // forward-slash strings (_paths.mjs), and symlinks are resolved with
 // $.fs.stat({ resolve: true }). Every hook here is advisory: a failure lets
 // the call through, and nothing is denied.
+import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
+import type { TaskRow } from '../types'
 
 import { bashWrites } from './_bash-writes.mjs'
 import { isLauncherPath, launcherRepo, rootIsTaskWorktree } from './_guard.mjs'
@@ -38,6 +49,7 @@ const WARNING =
   "You're on main. All work should happen in a task worktree — repos/{repo}/.claude/worktrees/{slug}/, or .claude/worktrees/{slug}/ for the workspace repo itself. Run /start-work to start a task."
 const TOAST = 'Writing on the launcher, outside a task worktree. Run /start-work to start a task.'
 const UPDATE_STATUS = 'Workspace update pending — run /workspace-update'
+const tasksAtom = atom({ plugin: 'ulysses', key: 'tasks' } as const, [] as TaskRow[])
 
 type Workspace = { root: string; scratchpad: string; disabledHooks: string[] }
 type WorkspaceConfig = { workspace?: { scratchpadDir?: unknown; workSessionsDir?: unknown; disabledHooks?: unknown } }
@@ -257,6 +269,82 @@ async function bashAdvisory($: EngineInterface, command: string): Promise<string
   return `Bash advisory: ${advisory} Consider scoping the command (path, filter, or pipe to head/tail/grep) before running.`
 }
 
+/** A PR's state as the band shows it — "PR #187 open, checks 1/2" — or null when gh has none or cannot say. */
+async function prState($: EngineInterface, ws: Workspace, repo: string, branch: string): Promise<string | null> {
+  const cwd = repo === '.' ? ws.root : joinPath(ws.root, `repos/${repo}`)
+  const run = await $.process
+    .run(['gh', 'pr', 'view', branch, '--json', 'number,state,statusCheckRollup'], { cwd, timeoutMs: 4000 })
+    .catch(() => null)
+  if (!run || run.exitCode !== 0) return null
+  try {
+    const pr = JSON.parse(run.stdout) as { number: number; state: string; statusCheckRollup?: { conclusion?: string; state?: string }[] }
+    const checks = pr.statusCheckRollup ?? []
+    const passed = checks.filter(c => (c.conclusion ?? c.state) === 'SUCCESS').length
+    const tally = checks.length > 0 ? `, checks ${passed}/${checks.length}` : ''
+    return `PR #${pr.number} ${pr.state.toLowerCase()}${tally}`
+  } catch {
+    return null
+  }
+}
+
+type ChatRecord = { sessionId?: unknown; tasks?: unknown }
+type RecordTask = { workItem?: unknown; branch?: unknown; repo?: unknown }
+
+/**
+ * This chat's tasks, one row per branch with every repo it has a worktree in,
+ * from the chat record whose sessionId is this session's. A record that does
+ * not parse, or a task without a branch and a repo, is passed over.
+ */
+async function loadTasks($: EngineInterface): Promise<TaskRow[]> {
+  const ws = await findWorkspace($)
+  if (!ws) return []
+  const id = await $.session.id()
+  // Where chat-record.mjs writes the records: workspace-scratchpad/chats at
+  // the root, whatever scratchpadDir says.
+  const dir = joinPath(ws.root, 'workspace-scratchpad/chats')
+  for (const entry of await $.fs.list(dir).catch(() => [])) {
+    if (entry.kind !== 'file' || !entry.name.endsWith('.json')) continue
+    const record = (await readJson($, `${dir}/${entry.name}`)) as ChatRecord | null
+    if (record === null || typeof record !== 'object' || record.sessionId !== id) continue
+    const byBranch = new Map<string, TaskRow>()
+    for (const task of (Array.isArray(record.tasks) ? record.tasks : []) as RecordTask[]) {
+      if (typeof task?.branch !== 'string' || typeof task.repo !== 'string') continue
+      const row = byBranch.get(task.branch) ?? { workItem: typeof task.workItem === 'string' ? task.workItem : null, branch: task.branch, repos: [], pr: null }
+      row.repos.push(task.repo)
+      byBranch.set(task.branch, row)
+    }
+    // Every row and repo is asked at once; a row shows the first of its repos, in order, that has a PR.
+    const rows = [...byBranch.values()]
+    await Promise.all(
+      rows.map(async row => {
+        const states = await Promise.all(row.repos.map(repo => prState($, ws, repo, row.branch)))
+        row.pr = states.find(state => state !== null) ?? null
+      }),
+    )
+    return rows
+  }
+  return []
+}
+
+// Whether this session draws the band at all: a non-interactive one (claude -p)
+// draws nothing, so its turns run no gh. Set at session start, which a reload
+// runs again.
+let drawsBand = true
+// The newest refresh; an older one that lands after it is dropped, not drawn.
+let latestRefresh = 0
+
+/**
+ * Reload the band's rows, in the background: the caller does not wait. A
+ * failure leaves the last rows drawn.
+ */
+function refreshTasks($: EngineInterface): void {
+  const mine = ++latestRefresh
+  void (async () => {
+    const rows = await loadTasks($)
+    if (mine === latestRefresh) await update($, tasksAtom, () => rows)
+  })().catch(() => undefined)
+}
+
 // The engine takes one tool.call hook per module without a matcher, so the
 // checks share it. Each fails on its own — a check that throws says nothing —
 // and the tool runs exactly once, after them.
@@ -278,4 +366,34 @@ export const register: Register = on => {
     if (ran.deny !== undefined) return ran
     return { ...ran, context: [...(ran.context ?? []), ...notes] }
   }).catch(($, e, next) => next(e)) // advisory: a hook that fails before the tool runs lets the call through
+
+  on('session.start', async ($, e, next) => {
+    const result = await next(e)
+    drawsBand = e.isInteractive
+    if (drawsBand) refreshTasks($)
+    return result
+  })
+
+  // A subagent's turn ends too (e.agentId set); only the main loop's refresh the band.
+  on('turn.complete', async ($, e, next) => {
+    const result = await next(e)
+    if (drawsBand && e.agentId === undefined) refreshTasks($)
+    return result
+  })
+
+  // Box and Text only, the elements every surface draws.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const rows = await read($, tasksAtom)
+    if (e.props.hasSurvey || rows.length === 0) return next(e)
+    const { Box, Text } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="column">
+        {rows.map(row => (
+          <Text key={row.branch} dimColor>
+            {[row.workItem ?? 'no issue', row.branch, row.repos.join(', '), row.pr ?? 'no PR'].join(' · ')}
+          </Text>
+        ))}
+      </Box>
+    )
+  })
 }
