@@ -20,7 +20,7 @@ The workspace ships with nine hooks. The plugin registers their scripts in its o
 | `SubagentStart` | `subagent-start.mjs` |
 | `PreCompact` | `pre-compact.mjs` |
 | `PostCompact` | `post-compact.mjs` |
-| `PreToolUse` | `bash-output-advisory.mjs`; `repo-write-detection.mjs` for Bash only; the hooks module for `workspace-update-check` and the Edit and Write half of `repo-write-detection` |
+| `PreToolUse` | `repo-write-detection.mjs` for Bash only; the hooks module for `workspace-update-check`, `bash-output-advisory` and the Edit and Write half of `repo-write-detection` |
 | `SessionEnd` | `session-end.mjs` |
 
 ### Where hooks are registered
@@ -55,7 +55,7 @@ Each hook is registered in **exec form**: the program and its arguments are sepa
 
 All the events sit under one `hooks` key. Beside it only `modules` and a `description` are allowed. An event written at the top level of the file is not read: `claude plugin validate` rejects a file shaped that way, and the plugin loads with no hooks.
 
-`modules` names the plugin's **hooks module**, `hooks/register.tsx`. It holds function hooks, which Claude Code runs inside its own process from 2.1.331 on, so a function hook starts no `node` on the tool call it judges. The manifest declares that floor under `engines`. The module's hooks sit beside the command hooks: a hook moves into the module on its own, keeping its name, and `hooks/_function-hooks.mjs` lists the names that have moved so the audits still count and check them. Claude Code takes one tool-call hook per module, so the checks that have moved share it, each failing on its own without holding up the call. Two have moved so far: the before-tool-call half of `workspace-update-check`, whose session-start half stays a command hook, and the Edit and Write half of `repo-write-detection`, whose Bash half stays one for now. The module's own tests, `hooks/register.test.tsx`, run with `claude plugin test`.
+`modules` names the plugin's **hooks module**, `hooks/register.tsx`. It holds function hooks, which Claude Code runs inside its own process from 2.1.331 on, so a function hook starts no `node` on the tool call it judges. The manifest declares that floor under `engines`. The module's hooks sit beside the command hooks: a hook moves into the module on its own, keeping its name, and `hooks/_function-hooks.mjs` lists the names that have moved so the audits still count and check them. Claude Code takes one tool-call hook per module, so the checks that have moved share it, each failing on its own without holding up the call. Three have moved so far: `bash-output-advisory`, whole; the before-tool-call half of `workspace-update-check`, whose session-start half stays a command hook; and the Edit and Write half of `repo-write-detection`, whose Bash half stays one for now. The module's own tests, `hooks/register.test.tsx`, run with `claude plugin test`.
 
 ```json
 {
@@ -162,9 +162,9 @@ Both halves take the workspace from the session's project directory — the one 
 
 ### bash-output-advisory
 
-**Fires:** On every tool call (`PreToolUse`). It acts only on Bash.
+**Fires:** Before every Bash call, in the hooks module.
 
-**Does:** Gives a one-line advisory when a command is likely to flood the context with output. It recognizes four shapes: a test runner with nothing scoping it (`npm test`, `cargo test`), a recursive `grep` without `--include` or `--exclude`, `find` on `/` or the home directory without `-name` or `-path`, and `cat` on a `.log`, `.jsonl` or `.ndjson` file. The advisory suggests scoping the command — a path, a filter, or a pipe to `head`, `tail` or `grep`. A command already piped to a bounding command, or redirected to a file, gets none. The hook never modifies or blocks the command: the model decides what to do with the hint. Its patterns are deliberately narrow, because a false positive teaches the model to ignore the hook.
+**Does:** Gives the model a one-line advisory when a command is likely to flood the context with output. It recognizes four shapes: a test runner with nothing scoping it (`npm test`, `cargo test`), a recursive `grep` without `--include` or `--exclude`, `find` on `/` or the home directory without `-name` or `-path`, and `cat` on a `.log`, `.jsonl` or `.ndjson` file. The advisory suggests scoping the command — a path, a filter, or a pipe to `head`, `tail` or `grep`. A command already piped to a bounding command, or redirected to a file, gets none. The hook never modifies or blocks the command: the model decides what to do with the hint. Its patterns are deliberately narrow, because a false positive teaches the model to ignore the hook.
 
 ### session-end
 

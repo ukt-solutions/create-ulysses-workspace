@@ -3,4 +3,4 @@
 // their own. Each is named as workspace.json `disabledHooks` names it, so the
 // audits that count and check hooks by name see these beside the .mjs ones.
 // A name may be in both places while a hook is only partly ported.
-export const FUNCTION_HOOKS = Object.freeze(['repo-write-detection', 'workspace-update-check']);
+export const FUNCTION_HOOKS = Object.freeze(['bash-output-advisory', 'repo-write-detection', 'workspace-update-check']);

@@ -1,49 +1,12 @@
-#!/usr/bin/env node
-// PreToolUse hook — soft advisory for known-noisy bash commands.
+// Pattern detection for the bash-output-advisory check, which the hooks module
+// (register.tsx) runs before each Bash call. No imports, so the module's
+// sandbox can load it.
 //
-// Does NOT modify the command. Emits a one-line additionalContext nudge so
-// the model can choose to scope the command before executing. Patterns are
-// deliberately narrow — false positives train the model to ignore the hook.
-//
+// It never modifies the command: the advisory is a one-line nudge so the model
+// can choose to scope the command before running it. Patterns are
+// deliberately narrow — false positives train the model to ignore the hint.
 // Add patterns sparingly. The cost of a missed nudge is one bloated tool
-// result; the cost of crying wolf is a permanently-ignored hook.
-import { fileURLToPath } from 'url';
-import { realpathSync } from 'fs';
-import { getWorkspaceRoot, isHookDisabled, readStdin, respond } from './_utils.mjs';
-
-// Only run the hook body when invoked directly (not when imported by tests).
-// import.meta.url is the real file while argv[1] stays as the host typed it,
-// so through a symlinked workspace the two spellings differ. Compared
-// outright they never matched there and the hook did nothing at all; as real
-// paths they do — the same guard repo-write-detection.mjs uses.
-function isMainModule(metaUrl) {
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(fileURLToPath(metaUrl)) === realpathSync(process.argv[1]);
-  } catch { return false; }
-}
-if (isMainModule(import.meta.url)) {
-  const root = getWorkspaceRoot();
-  if (isHookDisabled(root, 'bash-output-advisory')) process.exit(0);
-  const input = await readStdin();
-  if (input.tool_name !== 'Bash') {
-    respond();
-    process.exit(0);
-  }
-
-  const command = (input.tool_input?.command || '').trim();
-  if (!command) {
-    respond();
-    process.exit(0);
-  }
-
-  const advisory = detectNoisyPattern(command);
-  if (advisory) {
-    respond(`Bash advisory: ${advisory} Consider scoping the command (path, filter, or pipe to head/tail/grep) before running.`, 'PreToolUse');
-  } else {
-    respond();
-  }
-}
+// result; the cost of crying wolf is a permanently-ignored advisory.
 
 export function detectNoisyPattern(command) {
   // Already piped to a bounding command — caller knows what they're doing.
