@@ -171,6 +171,24 @@ console.log('# CLI end-to-end');
 }
 
 {
+  // The per-user index is rebuilt by the catalog builder that sits beside
+  // this script, wherever the plugin lives (gh:263). The workspace here has
+  // nothing at .claude/scripts/, the location the builder had before the
+  // plugin move, so the rebuild can only come from the script's own folder.
+  const root = setupRoot({ workspace: { user: 'bob' } });
+  writeFileSync(join(root, 'workspace.json'), JSON.stringify({ workspace: { name: 'fixture' }, repos: {} }));
+  mkdirSync(join(root, 'workspace-context', 'team-member', 'bob'), { recursive: true });
+  writeFileSync(join(root, 'workspace-context', 'team-member', 'bob', 'notes.md'), '---\ndescription: Bob\'s notes.\n---\n# Notes\n');
+  const scriptPath = fileURLToPath(new URL('./generate-claude-local.mjs', import.meta.url));
+  const result = spawnSync('node', [scriptPath, '--root', root], { encoding: 'utf-8' });
+  assertEq(result.status, 0, 'CLI exits 0 with a per-user folder to index');
+  assertEq(JSON.parse(result.stdout || '{}').index, { regenerated: true }, 'the per-user index is rebuilt by the builder beside the script');
+  assert(existsSync(join(root, 'workspace-context', 'team-member', 'bob', 'index.md')), 'the index CLAUDE.local.md imports now exists');
+  assert(!existsSync(join(root, '.claude', 'scripts')), 'and nothing was looked for at the pre-plugin path');
+  cleanup(root);
+}
+
+{
   // CLI exits 1 on missing settings
   const root = mkdtempSync(join(tmpdir(), 'gcl-test-'));
   const scriptPath = fileURLToPath(new URL('./generate-claude-local.mjs', import.meta.url));
