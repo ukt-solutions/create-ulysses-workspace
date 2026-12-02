@@ -25,8 +25,11 @@
 // The task band, above the prompt. One row for each task of this chat — its
 // issue, branch, repos and PR — read from the chat record whose sessionId is
 // this session's, as chat-record.mjs --whoami matches it. It is refreshed at
-// session start and at the end of every turn, never on a timer, and gh is
-// asked with a timeout, so a slow or missing gh says "no PR".
+// session start and at the end of each of the main loop's turns, never on a
+// timer, and never for a subagent's turn or a session that draws nothing. The
+// refresh runs after the hook returns, so it holds up neither the first prompt
+// nor a turn's end; gh is asked with a short timeout, so a slow or missing gh
+// says "no PR".
 //
 // The module has no Node built-ins: files are read through $.fs, paths are
 // forward-slash strings (_paths.mjs), and symlinks are resolved with
@@ -270,7 +273,7 @@ async function bashAdvisory($: EngineInterface, command: string): Promise<string
 async function prState($: EngineInterface, ws: Workspace, repo: string, branch: string): Promise<string | null> {
   const cwd = repo === '.' ? ws.root : joinPath(ws.root, `repos/${repo}`)
   const run = await $.process
-    .run(['gh', 'pr', 'view', branch, '--json', 'number,state,statusCheckRollup'], { cwd, timeoutMs: 10_000 })
+    .run(['gh', 'pr', 'view', branch, '--json', 'number,state,statusCheckRollup'], { cwd, timeoutMs: 4000 })
     .catch(() => null)
   if (!run || run.exitCode !== 0) return null
   try {
@@ -296,7 +299,9 @@ async function loadTasks($: EngineInterface): Promise<TaskRow[]> {
   const ws = await findWorkspace($)
   if (!ws) return []
   const id = await $.session.id()
-  const dir = `${ws.scratchpad}/chats`
+  // Where chat-record.mjs writes the records: workspace-scratchpad/chats at
+  // the root, whatever scratchpadDir says.
+  const dir = joinPath(ws.root, 'workspace-scratchpad/chats')
   for (const entry of await $.fs.list(dir).catch(() => [])) {
     if (entry.kind !== 'file' || !entry.name.endsWith('.json')) continue
     const record = (await readJson($, `${dir}/${entry.name}`)) as ChatRecord | null
@@ -308,22 +313,36 @@ async function loadTasks($: EngineInterface): Promise<TaskRow[]> {
       row.repos.push(task.repo)
       byBranch.set(task.branch, row)
     }
+    // Every row and repo is asked at once; a row shows the first of its repos, in order, that has a PR.
     const rows = [...byBranch.values()]
-    for (const row of rows) {
-      for (const repo of row.repos) {
-        row.pr = await prState($, ws, repo, row.branch)
-        if (row.pr) break
-      }
-    }
+    await Promise.all(
+      rows.map(async row => {
+        const states = await Promise.all(row.repos.map(repo => prState($, ws, repo, row.branch)))
+        row.pr = states.find(state => state !== null) ?? null
+      }),
+    )
     return rows
   }
   return []
 }
 
-/** Reload the band's rows; a failure leaves the last ones drawn. */
-async function refreshTasks($: EngineInterface): Promise<void> {
-  const rows = await loadTasks($).catch(() => null)
-  if (rows !== null) await update($, tasksAtom, () => rows)
+// Whether this session draws the band at all: a non-interactive one (claude -p)
+// draws nothing, so its turns run no gh. Set at session start, which a reload
+// runs again.
+let drawsBand = true
+// The newest refresh; an older one that lands after it is dropped, not drawn.
+let latestRefresh = 0
+
+/**
+ * Reload the band's rows, in the background: the caller does not wait. A
+ * failure leaves the last rows drawn.
+ */
+function refreshTasks($: EngineInterface): void {
+  const mine = ++latestRefresh
+  void (async () => {
+    const rows = await loadTasks($)
+    if (mine === latestRefresh) await update($, tasksAtom, () => rows)
+  })().catch(() => undefined)
 }
 
 // The engine takes one tool.call hook per module without a matcher, so the
@@ -350,13 +369,15 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     const result = await next(e)
-    await refreshTasks($)
+    drawsBand = e.isInteractive
+    if (drawsBand) refreshTasks($)
     return result
   })
 
+  // A subagent's turn ends too (e.agentId set); only the main loop's refresh the band.
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    await refreshTasks($)
+    if (drawsBand && e.agentId === undefined) refreshTasks($)
     return result
   })
 

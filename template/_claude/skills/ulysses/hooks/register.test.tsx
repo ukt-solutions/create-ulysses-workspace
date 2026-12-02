@@ -29,8 +29,8 @@ type World = {
   home?: string
   /** This session's id ($.session.id), which the band matches a chat record by. */
   session?: string
-  /** What `gh pr view` answers: its exit code and output. Exit 1, no PR, by default. */
-  gh?: { exitCode: number; stdout?: string }
+  /** What `gh pr view` answers: its exit code and output. Exit 1, no PR, by default. `hold`, when given, is awaited first, as a slow gh would be. */
+  gh?: { exitCode: number; stdout?: string; hold?: Promise<void> }
 }
 
 /** A workspace at `base`: a source clone with a task worktree, team context and the scratchpad. */
@@ -114,11 +114,12 @@ function world(on: On, opts: World = {}) {
   // git, as the launcher check asks it: `git -C <root> …`.
   const git = opts.git ?? {}
   const gitCalls: string[][] = []
-  const ghCalls: { argv: string[]; cwd: string | undefined }[] = []
-  on('process.run', (_, e) => {
+  const ghCalls: { argv: string[]; cwd: string | undefined; timeoutMs: number | undefined }[] = []
+  on('process.run', async (_, e) => {
     if (e.argv[0] === 'gh') {
-      ghCalls.push({ argv: [...e.argv], cwd: e.init?.cwd })
+      ghCalls.push({ argv: [...e.argv], cwd: e.init?.cwd, timeoutMs: e.init?.timeoutMs })
       const gh = opts.gh ?? { exitCode: 1 }
+      if (gh.hold) await gh.hold
       return { value: { exitCode: gh.exitCode, stdout: gh.stdout ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
     gitCalls.push([...e.argv])
@@ -691,10 +692,18 @@ function bandWorld(on: On, record: string, opts: World = {}) {
 const recordOf = (tasks: object[], sessionId = 'session-1') => JSON.stringify({ chat: 'demo', sessionId, tasks })
 const ONE_TASK = recordOf([{ workItem: 'gh:199', branch: 'feature/x', repo: 'app' }])
 
-async function startSession($: Engine, on: On, surface: 'terminal' | 'desktop' = 'terminal') {
+async function startSession($: Engine, on: On, surface: 'terminal' | 'desktop' = 'terminal', isInteractive = true) {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/ws', surface, isInteractive: true })
+  await $.session.start({ cwd: '/ws', surface, isInteractive })
+  await settle()
 }
+
+// The test runner has timers; the module's typings, written for its sandbox, do not declare them.
+declare const setTimeout: (fn: () => void, ms: number) => unknown
+
+/** The band refreshes after its hook returns, so a test waits for the refresh to land. */
+const settle = () => new Promise<void>(resolve => setTimeout(resolve, 50))
+const turnEnd = (agentId?: string) => ({ answer: 'done', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' as const, ...(agentId ? { agentId } : {}) })
 
 /** The band's rows as drawn on `surface`: the text of each Text, none when the band draws nothing. */
 async function bandRows($: Engine, surface: 'terminal' | 'desktop' = 'terminal', props = BAND_PROPS) {
@@ -779,7 +788,59 @@ test('the end of a turn refreshes the band: a task started during the turn appea
   expect(await bandRows($)).toEqual([])
 
   files['/ws/workspace-scratchpad/chats/demo.json'] = ONE_TASK
-  await $.turn.complete({ answer: 'done', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+  await $.turn.complete(turnEnd())
+  await settle()
+
+  expect(await bandRows($)).toEqual(['gh:199 · feature/x · app · no PR'])
+})
+
+test('gh is asked with a short timeout, and the band’s rows are asked together', async ($, on) => {
+  const { ghCalls } = bandWorld(on, recordOf([
+    { workItem: 'gh:199', branch: 'feature/x', repo: 'app' },
+    { workItem: 'gh:200', branch: 'feature/y', repo: 'app' },
+  ]))
+  await startSession($, on)
+
+  expect(ghCalls.map(c => c.timeoutMs)).toEqual([4000, 4000])
+})
+
+test('a subagent’s turn end does not refresh the band: no gh is run for it', async ($, on) => {
+  const { ghCalls } = bandWorld(on, ONE_TASK)
+  await startSession($, on)
+  const before = ghCalls.length
+
+  await $.turn.complete(turnEnd('subagent-1'))
+  await settle()
+
+  expect(ghCalls).toHaveLength(before)
+})
+
+test('a non-interactive session draws no band and runs no gh', async ($, on) => {
+  const { ghCalls } = bandWorld(on, ONE_TASK)
+  await startSession($, on, 'terminal', false)
+
+  expect(ghCalls).toHaveLength(0)
+  expect(await bandRows($)).toEqual([])
+})
+
+test('a gh that hangs holds up neither the session start nor the turn end', async ($, on) => {
+  let release = () => {}
+  const hold = new Promise<void>(resolve => { release = resolve })
+  bandWorld(on, ONE_TASK, { gh: { exitCode: 0, stdout: PR_187, hold } })
+
+  await startSession($, on)
+  await $.turn.complete(turnEnd())
+  expect(await bandRows($)).toEqual([])
+
+  release()
+  await settle()
+  expect(await bandRows($)).toEqual(['gh:199 · feature/x · app · PR #187 open, checks 1/2'])
+})
+
+test('a configured scratchpadDir: the band still reads the records where chat-record.mjs writes them', async ($, on) => {
+  const ws = workspaceAt('/ws', JSON.stringify({ workspace: { scratchpadDir: 'scratch' } }))
+  world(on, { files: { ...ws.files, '/ws/workspace-scratchpad/chats/demo.json': ONE_TASK }, dirs: [...ws.dirs, '/ws/scratch'] })
+  await startSession($, on)
 
   expect(await bandRows($)).toEqual(['gh:199 · feature/x · app · no PR'])
 })

@@ -178,9 +178,9 @@ The band is not a hook in the list above and has no name in `disabledHooks`. It 
 
 **Shows:** One dim row above the prompt for each task of the chat. A row gives the task's tracker issue (`no issue` when it has none), its branch, the repos the branch has a worktree in, and its pull request with its checks, such as `gh:199 · feature/x · app · PR #187 open, checks 3/3`. A branch open in several repos is one row. A chat with no tasks shows no band, and the band steps aside while Claude Code shows a survey.
 
-**Reads:** The chat record in `workspace-scratchpad/chats/` whose `sessionId` is the session's own, which is how `chat-record.mjs --whoami` finds it. It asks `gh pr view` in the repo's source clone, or at the workspace root for the workspace repo. A record that does not parse draws nothing. When `gh` is missing, signed out, fails, or takes more than 10 seconds, the row says `no PR`.
+**Reads:** The chat record in `workspace-scratchpad/chats/` whose `sessionId` is the session's own, which is how `chat-record.mjs --whoami` finds it. It asks `gh pr view` in the repo's source clone, or at the workspace root for the workspace repo. A record that does not parse draws nothing. When `gh` is missing, signed out, fails, or takes more than 4 seconds, the row says `no PR`.
 
-**Refreshes:** When the session starts and at the end of every turn. Nothing runs between turns, so a task started or a PR opened mid-turn appears once the turn ends.
+**Refreshes:** When the session starts and at the end of each of Claude's own turns. A subagent's turn does not refresh it, and a session that draws nothing, such as `claude -p`, never asks `gh` at all. The refresh runs in the background, so it holds up neither the first prompt nor the end of a turn. Nothing runs between turns, so a task started or a PR opened mid-turn appears shortly after the turn ends.
 
 ## What Scripts Are
 
