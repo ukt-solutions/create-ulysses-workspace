@@ -119,8 +119,11 @@ function cleanup(root) {
 const CURRENT = async () => ({ ok: true, json: async () => ({ latest: '0.1.0' }) });
 const NOW = new Date('2026-10-01T12:00:00.000Z');
 
+// hostVersionFn stands for the Claude Code version the workspace's newest
+// transcript names: none, unless a test says otherwise, so no test reads the
+// machine's real transcripts.
 async function audit(root, opts = {}) {
-  return runAudit({ root, offline: true, nowFn: () => NOW, ...opts });
+  return runAudit({ root, offline: true, nowFn: () => NOW, hostVersionFn: () => null, ...opts });
 }
 
 function bySection(result, section) {
@@ -942,7 +945,7 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
   const nestedScripts = join(payloadClaude, 'scripts');
   mkdirSync(nestedScripts, { recursive: true });
   // plugin-move.mjs comes along for template-baseline.mjs, which imports it.
-  for (const f of ['maintenance-audit.mjs', 'context-footprint.mjs', 'build-workspace-context.mjs', 'template-baseline.mjs', 'template-modifications.mjs', 'plugin-move.mjs', 'write-identity.mjs']) {
+  for (const f of ['maintenance-audit.mjs', 'context-footprint.mjs', 'build-workspace-context.mjs', 'template-baseline.mjs', 'template-modifications.mjs', 'plugin-move.mjs', 'write-identity.mjs', 'workspace-diagnostics.mjs']) {
     writeFileSync(join(nestedScripts, f), readFileSync(join(here, f), 'utf8'));
   }
   mkdirSync(join(payloadClaude, 'lib'), { recursive: true });
@@ -1878,7 +1881,7 @@ function teamWorkspace(team = TEAM) {
   const fnRoot = withDisabledHooks(['some-function-hook', 'no-such-hook']);
   const copy = join(fnRoot, '.workspace-update', '.claude');
   mkdirSync(join(copy, 'scripts'), { recursive: true });
-  for (const f of ['maintenance-audit.mjs', 'context-footprint.mjs', 'build-workspace-context.mjs', 'template-baseline.mjs', 'template-modifications.mjs', 'plugin-move.mjs', 'write-identity.mjs']) {
+  for (const f of ['maintenance-audit.mjs', 'context-footprint.mjs', 'build-workspace-context.mjs', 'template-baseline.mjs', 'template-modifications.mjs', 'plugin-move.mjs', 'write-identity.mjs', 'workspace-diagnostics.mjs']) {
     writeFileSync(join(copy, 'scripts', f), readFileSync(join(here, f), 'utf8'));
   }
   mkdirSync(join(copy, 'lib'), { recursive: true });
@@ -2080,6 +2083,34 @@ function teamWorkspace(team = TEAM) {
       + "    If it's a new address of yours: node .claude/skills/ulysses/scripts/team-roster.mjs --add sam --email laptop@example.com --root .",
   ), 'the unknown-email finding renders its two fixes on their own lines');
   cleanup(root);
+}
+
+// Section 3: a host below the plugin's engines floor (gh:199). Claude Code
+// takes the whole plugin off there, skills and hooks alike, so the audit says
+// so, from the version the workspace's newest transcript names. A version it
+// cannot learn, or a floor it does not read, says nothing.
+{
+  const withFloor = (engines) => (r) => {
+    mkdirSync(join(r, '.claude', 'skills', 'ulysses', '.claude-plugin'), { recursive: true });
+    writeFileSync(join(r, '.claude', 'skills', 'ulysses', '.claude-plugin', 'plugin.json'),
+      JSON.stringify({ name: 'ulysses', ...(engines === undefined ? {} : { engines: { 'claude-code': engines } }) }) + '\n');
+  };
+  const floorFindings = (result) => bySection(result, 'structure').filter((f) => f.file === '.claude/skills/ulysses/.claude-plugin/plugin.json');
+
+  const root = makeWorkspace({}, withFloor('>=2.1.331'));
+  const below = floorFindings(await audit(root, { hostVersionFn: () => '2.1.330' }));
+  assertEq(below.map((f) => f.severity), ['warning'], 'a host below the engines floor is a warning');
+  assertTrue(below[0]?.message.includes('2.1.330') && below[0]?.message.includes('2.1.331'), 'which names the host version and the floor');
+  assertEq(floorFindings(await audit(root, { hostVersionFn: () => '2.1.331' })), [], 'a host at the floor is fine');
+  assertEq(floorFindings(await audit(root, { hostVersionFn: () => '2.2.0' })), [], 'and one above it');
+  assertEq(floorFindings(await audit(root, { hostVersionFn: () => null })), [], 'an unknown host version says nothing');
+  cleanup(root);
+
+  for (const [what, engines] of [['no engines field', undefined], ['a range it does not read', '^2.1.0']]) {
+    const r = makeWorkspace({}, withFloor(engines));
+    assertEq(floorFindings(await audit(r, { hostVersionFn: () => '1.0.0' })), [], `${what}: nothing is claimed`);
+    cleanup(r);
+  }
 }
 
 console.log('');
