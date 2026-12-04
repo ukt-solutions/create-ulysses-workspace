@@ -326,10 +326,14 @@ async function loadTasks($: EngineInterface): Promise<TaskRow[]> {
   return []
 }
 
-// Whether this session draws the band at all: a non-interactive one (claude -p)
-// draws nothing, so its turns run no gh. Set at session start, which a reload
-// runs again.
-let drawsBand = true
+// Whether any surface draws this session: a terminal, the desktop app, an editor
+// or a phone. claude -p has none, so its turns run no gh. Asked at each refresh
+// rather than kept from session start, because isInteractive is false for every
+// SDK host, Claude Desktop included, and surfaces attach and leave mid-session.
+// A host that cannot say counts as drawing: a band nobody sees costs one gh call.
+async function drawsSomewhere($: EngineInterface): Promise<boolean> {
+  return $.session.surfaces().then(surfaces => surfaces.length > 0, () => true)
+}
 // The newest refresh; an older one that lands after it is dropped, not drawn.
 let latestRefresh = 0
 
@@ -369,15 +373,14 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     const result = await next(e)
-    drawsBand = e.isInteractive
-    if (drawsBand) refreshTasks($)
+    if (await drawsSomewhere($)) refreshTasks($)
     return result
   })
 
   // A subagent's turn ends too (e.agentId set); only the main loop's refresh the band.
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    if (drawsBand && e.agentId === undefined) refreshTasks($)
+    if (e.agentId === undefined && (await drawsSomewhere($))) refreshTasks($)
     return result
   })
 
