@@ -483,6 +483,12 @@ export function selectCanonicalContent(items, budgetBytes, opts) {
   };
 }
 
+/**
+ * Read every locked file into a selection item: { name, priority, full, trimmed,
+ * stub }. Writes nothing to stderr. Whether a reference file without trim
+ * markers is worth a warning depends on the canonical budget, which this
+ * function does not read, so regenerateAll reports those.
+ */
 function buildCanonical(workspaceRoot) {
   const lockedDir = join(workspaceRoot, WC_DIR, SHARED_DIR, LOCKED_DIR);
   if (!existsSync(lockedDir)) return [];
@@ -511,9 +517,6 @@ function buildCanonical(workspaceRoot) {
       // No parseable frontmatter — keep default 'critical'.
     }
     const variants = extractCanonicalVariants({ name, rawContent });
-    if (priority === 'reference' && variants.trimmed === variants.full) {
-      process.stderr.write(`warning: reference file '${name}' has no canonical:trim markers; trimming is a no-op for it\n`);
-    }
     items.push({ name, priority, full: variants.full, trimmed: variants.trimmed, stub: variants.stub });
   }
   return items;
@@ -654,6 +657,17 @@ function regenerateAll(workspaceRoot) {
 
   const canonicalItems = buildCanonical(workspaceRoot);
   const budget = readWorkspaceBudget(workspaceRoot);
+  // A reference file without canonical:trim markers stays whole through the trim
+  // stage and is dropped whole at the stub stage, so under a budget its author
+  // should hear about it. With the budget off nothing is ever trimmed, and the
+  // same line on every rebuild would only be noise.
+  if (budget > 0) {
+    for (const item of canonicalItems) {
+      if (item.priority === 'reference' && item.trimmed === item.full) {
+        process.stderr.write(`warning: reference file '${item.name}' has no canonical:trim markers; trimming is a no-op for it\n`);
+      }
+    }
+  }
   const { resolvedItems, selection } = selectCanonicalContent(canonicalItems, budget, {
     measureBodyBytes: (resolved) => Buffer.byteLength(renderCanonicalBody(resolved), 'utf-8'),
   });
