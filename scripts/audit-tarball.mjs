@@ -226,6 +226,9 @@ function checkShellExec(files) {
 function checkRequiredFiles(files) {
   const required = [
     'bin/create.mjs',
+    // bin/create.mjs reads its command line through it before anything else,
+    // so without it no invocation runs, --help included.
+    'lib/cli-args.mjs',
     'lib/init.mjs',
     'lib/upgrade.mjs',
     'template/CLAUDE.md.tmpl',
