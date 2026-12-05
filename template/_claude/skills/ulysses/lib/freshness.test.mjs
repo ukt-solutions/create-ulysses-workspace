@@ -44,6 +44,15 @@ function fakeFetchTags(tags) {
 
 const fakeFetchErr = async () => { throw new Error('offline'); };
 
+// The banner an outdated check writes for a workspace on `version`, as it
+// sits on disk after the update it offered has landed.
+function writeBanner(root, version) {
+  writeFileSync(
+    join(root, 'local-only-template-freshness.md'),
+    `## Template update available\n\nYour workspace is on template v${version}; latest on npm is v9.9.9.\nRun \`/maintenance\` for details or \`npx @ulysses-ai/create-workspace@9.9.9 --upgrade\` to apply.\n`,
+  );
+}
+
 console.log('# refreshIfStale');
 
 // Outdated stable workspace, fresh fetch, banner written
@@ -350,6 +359,143 @@ console.log('# refreshIfStale');
     nowFn: () => new Date('2026-04-24T21:00:00Z'),
   });
   assertEq(result.status, 'unknown', 'unknown when no cache and offline');
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+// A banner outlives the update it offered. It says which version the
+// workspace was on, and that needs no registry to check: templateVersion has
+// moved on, so the banner describes an install that is gone and is deleted,
+// though the check itself is unknown. This is the sequence as it happens.
+{
+  const root = setupWorkspace({ templateVersion: '1.0.0-rc.4' });
+  const before = await refreshIfStale({
+    workspaceRoot: root,
+    ttlMs: 86400000,
+    fetchFn: fakeFetchTags({ latest: '0.26.0-beta.0', rc: '1.0.0-rc.5' }),
+    nowFn: () => new Date('2026-04-24T21:00:00Z'),
+  });
+  assertEq(before.status, 'outdated', 'the workspace is outdated before the update');
+  assertEq(existsSync(join(root, 'local-only-template-freshness.md')), true, 'the outdated check wrote its banner');
+  // The update lands: templateVersion moves on, and the next check finds no
+  // cache and no registry.
+  writeFileSync(join(root, 'workspace.json'), JSON.stringify({
+    workspace: { name: 'test', scratchpadDir: 'workspace-scratchpad', templateVersion: '1.0.0-rc.5' },
+    repos: {},
+  }));
+  rmSync(join(root, 'workspace-scratchpad'), { recursive: true, force: true });
+  const after = await refreshIfStale({
+    workspaceRoot: root,
+    ttlMs: 86400000,
+    fetchFn: fakeFetchErr,
+    nowFn: () => new Date('2026-04-25T09:00:00Z'),
+  });
+  assertEq(after, { status: 'unknown', current: '1.0.0-rc.5', latest: null, checkedAt: null, bannerCleared: true },
+    'unknown without a registry, with the banner the update left behind reported cleared');
+  assertEq(existsSync(join(root, 'local-only-template-freshness.md')), false, 'the banner the update left behind is deleted');
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+// No cache + offline, a banner naming a version older than templateVersion:
+// deleted
+{
+  const root = setupWorkspace({ templateVersion: '1.0.0-rc.5' });
+  writeBanner(root, '1.0.0-rc.4');
+  const result = await refreshIfStale({
+    workspaceRoot: root,
+    ttlMs: 86400000,
+    fetchFn: fakeFetchErr,
+    nowFn: () => new Date('2026-04-24T21:00:00Z'),
+  });
+  assertEq(result.status, 'unknown', 'still unknown: nothing was compared');
+  assertEq(result.bannerCleared, true, 'the cleared banner is reported');
+  assertEq(existsSync(join(root, 'local-only-template-freshness.md')), false, 'banner naming the version before an update is deleted');
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+// No cache + offline, a banner naming the current templateVersion: kept,
+// there being nothing to disprove it with
+{
+  const root = setupWorkspace({ templateVersion: '1.0.0-rc.5' });
+  writeBanner(root, '1.0.0-rc.5');
+  const result = await refreshIfStale({
+    workspaceRoot: root,
+    ttlMs: 86400000,
+    fetchFn: fakeFetchErr,
+    nowFn: () => new Date('2026-04-24T21:00:00Z'),
+  });
+  assertEq(result, { status: 'unknown', current: '1.0.0-rc.5', latest: null, checkedAt: null }, 'unknown, and nothing reported cleared');
+  assertEq(existsSync(join(root, 'local-only-template-freshness.md')), true, 'banner naming the current version is kept');
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+// A banner whose version cannot be read is as good as naming another one
+{
+  const root = setupWorkspace({ templateVersion: '1.0.0-rc.5' });
+  writeFileSync(join(root, 'local-only-template-freshness.md'), '## stale banner');
+  const result = await refreshIfStale({
+    workspaceRoot: root,
+    ttlMs: 86400000,
+    fetchFn: fakeFetchErr,
+    nowFn: () => new Date('2026-04-24T21:00:00Z'),
+  });
+  assertEq(result.bannerCleared, true, 'an unreadable banner is reported cleared');
+  assertEq(existsSync(join(root, 'local-only-template-freshness.md')), false, 'banner with no version to read is deleted');
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+// No cache + offline and no banner: the result carries no bannerCleared
+{
+  const root = setupWorkspace({ templateVersion: '1.0.0-rc.5' });
+  const result = await refreshIfStale({
+    workspaceRoot: root,
+    ttlMs: 86400000,
+    fetchFn: fakeFetchErr,
+    nowFn: () => new Date('2026-04-24T21:00:00Z'),
+  });
+  assertEq(result, { status: 'unknown', current: '1.0.0-rc.5', latest: null, checkedAt: null }, 'result shape unchanged with no banner to clear');
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+// The other unknown: cached tags with nothing comparable for the channel.
+// The banner rule is the same, and the cache's own check time is reported
+{
+  const root = setupWorkspace({
+    templateVersion: '1.0.0',
+    cache: { tags: { beta: '1.1.0-beta.0' }, checkedAt: '2026-04-24T20:00:00Z' }, // no latest for a stable install
+  });
+  writeBanner(root, '0.26.0');
+  const result = await refreshIfStale({
+    workspaceRoot: root,
+    ttlMs: 86400000,
+    fetchFn: fakeFetchErr,
+    nowFn: () => new Date('2026-04-24T21:00:00Z'),
+  });
+  assertEq(result, { status: 'unknown', current: '1.0.0', latest: null, checkedAt: '2026-04-24T20:00:00Z', bannerCleared: true },
+    'unknown with nothing comparable cached, the banner cleared');
+  assertEq(existsSync(join(root, 'local-only-template-freshness.md')), false, 'banner naming the version before an update is deleted from the cache alone');
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+// A fresh cache naming the new templateVersion settles it by comparison:
+// the workspace is current and the banner the old version left is deleted,
+// with no fetch
+{
+  const root = setupWorkspace({
+    templateVersion: '1.0.0-rc.5',
+    cache: { tags: { latest: '0.26.0-beta.0', rc: '1.0.0-rc.5' }, checkedAt: '2026-04-24T20:00:00Z' },
+  });
+  writeBanner(root, '1.0.0-rc.4');
+  let fetchCalled = false;
+  const result = await refreshIfStale({
+    workspaceRoot: root,
+    ttlMs: 86400000,
+    fetchFn: async () => { fetchCalled = true; throw new Error('must not fetch'); },
+    nowFn: () => new Date('2026-04-24T21:00:00Z'),
+  });
+  assertEq(fetchCalled, false, 'fresh cache skips fetch');
+  assertEq(result.status, 'current', 'the workspace is on the version the cache names');
+  assertEq(result.latest, '1.0.0-rc.5', 'the rc tag was compared against');
+  assertEq(existsSync(join(root, 'local-only-template-freshness.md')), false, 'banner naming the version before an update is deleted');
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
