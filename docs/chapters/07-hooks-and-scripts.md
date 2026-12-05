@@ -169,7 +169,7 @@ Scripts are Node.js files in the plugin's `scripts/` folder, `.claude/skills/uly
 
 A script is named by its workspace path, `.claude/skills/ulysses/scripts/<name>.mjs`, which reads the same from a rule, from CLAUDE.md and from a file read with the Read tool. In a plugin skill's own `SKILL.md` the same script is written with `${CLAUDE_PLUGIN_ROOT}` in place of `.claude/skills/ulysses`, which Claude Code substitutes when it loads the skill.
 
-The command scripts take explicit arguments, fail loudly on errors, and print a JSON result for the calling skill to parse. Those that the task lifecycle and the maintenance skills use are listed below.
+The command scripts take explicit arguments, fail loudly on errors, and print a JSON result for the calling skill to parse. Those that the task lifecycle and the maintenance and update skills use are listed below.
 
 Two of these files are adapter layers rather than command sequences: `.claude/skills/ulysses/scripts/forges/interface.mjs` and `.claude/skills/ulysses/scripts/trackers/interface.mjs`. Skills never call `gh` or `glab` directly for pull-request, release, workflow-run, or issue operations — they call `createForge()` / `createTracker()`, which dispatch to a `github` or `gitlab` module behind a single method surface. The adapter choice lives in `workspace.json` (`workspace.forge.type`, with `workspace.forge.host` naming a self-managed GitLab), and when no type is set, each repo's own origin host picks its adapter — so one workspace can mix GitHub and GitLab repos.
 
@@ -241,6 +241,16 @@ Such a remote exists to be matched, nothing more. Its push URL is the sentinel `
 One run brings the remotes in step with `repos/`: it adds a remote for a clone that has none, updates one whose clone's origin has changed, adopts a `repo-{name}` remote that was made by hand with the same sentinel as its push URL, and removes one when the clone's directory is gone. Only a missing directory removes a remote. A clone that is there but cannot be read at that moment — git timed out, or its `.git` or its origin is missing — keeps the remote it has and is reported as skipped, so a slow moment never takes a remote away only for the next launch to add it back. It is safe to run at any time, and a second run changes nothing. The session-start hook runs it at every launch, and `/workspace-init` runs it after cloning, so there is rarely a reason to run it yourself. Without `--json` it prints one line per change, and nothing when nothing changed.
 
 `workspace.repoRemotes: false` in `workspace.json` turns the feature off by undoing it: from then on the session-start hook removes every `repo-{name}` remote the script made or adopted, and adds none. Every other remote is left as it is. `--remove-all` does the same once, whatever `workspace.json` says.
+
+### refresh-template-banner.mjs
+
+Refreshes the template-freshness banner that [version-freshness-check](#version-freshness-check) maintains, as the last step of `/workspace-update`. The banner says which version the workspace is on, so once an update has landed it offers the very update just applied, and nothing would rewrite it before the next session start — or at all while `workspace.versionCheck.ambient` is `false`, which switches the hook off. The script runs the hook's check as an explicit operator step, whatever that setting says: the version cache is reused for 24 hours, and the registry is asked at most once.
+
+```bash
+node .claude/skills/ulysses/scripts/refresh-template-banner.mjs --root .
+```
+
+The result is printed as JSON. An `outdated` result has rewritten the banner for a newer template it found; a `current` one has deleted the banner; an `unknown` one — the registry could not be reached and nothing usable was cached — deletes the banner when it names a version the workspace is no longer on, and leaves it when it names the current one, which nothing disproves. A check that cannot run prints `{ "error": "…" }` and still exits 0, because a stale banner must never fail an update. Only a bad argument exits non-zero.
 
 ## How Hooks and Scripts Work Together
 
