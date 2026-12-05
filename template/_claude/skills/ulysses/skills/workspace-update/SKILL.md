@@ -308,7 +308,7 @@ Report: "Post-update verification: {N} issues found" or "Post-update verificatio
 
 ### Step 6: Cleanup
 
-Delete the `.workspace-update/` directory at the launcher — in the worktree flow (Step 1) that happens after the merge and pull in Step 7. The payload has been fully processed and is no longer needed. That one deletion also removes the `.template-base/` and `.merged/` staging this update created — both live inside `.workspace-update/`, nowhere else.
+Delete the `.workspace-update/` directory at the launcher — in the worktree flow (Step 1) that is the last thing Step 7 does, once the PR/MR is merged and the launcher pulled. Until then it stays: Step 7 restores the launcher's skill copy before the merge, and from that point until the pull the payload's own copy of this skill is the one the `workspace-update-check` hook points at. The payload has been fully processed and is no longer needed. That one deletion also removes the `.template-base/` and `.merged/` staging this update created — both live inside `.workspace-update/`, nowhere else.
 
 ### Step 7: Commit
 
@@ -319,22 +319,27 @@ Where the commit lands was decided in Step 1 — the launcher's default branch i
   git add -A
   git commit -m 'chore: update workspace from template v{fromVersion} to v{templateVersion}'
   ```
-- **`origin` exists:** from the task worktree created in Step 1, commit the applied update, push the branch, and open the PR/MR through `node {scripts}/task-pr.mjs` (`{scripts}` resolves as in Step 1 — the payload's copy whenever the workspace's own is missing). The workspace repo is addressed as `.`, so pass its PR body as `--body-file '.={path}'` (a repo with commits to merge but no body file is an error). If task-pr reports the forge unsupported, open the MR with the forge's own CLI (for GitLab, `glab mr create`) from the worktree and say so in the report. After the PR/MR merges, at the launcher and in this order:
-  1. Restore the bootstrapped skill — `--upgrade` replaced this skill's copy in the launcher (a tracked modification), and the merged PR delivers the same content or takes the copy away, so a dirty launcher blocks the pull. The copy sits where `--upgrade` put it: `.claude/skills/ulysses/skills/workspace-update/` in a workspace that already had the plugin, `.claude/skills/workspace-update/` in one that had not — and in that second case the update has just moved the skill into the plugin, so the merged PR removes the old folder. If `SKILL.md.local-backup` sits there (a customised skill the CLI backed up), move it somewhere safe first (e.g. `workspace-scratchpad/`), then, with `{skill}` that folder:
+- **`origin` exists:** one sequence, in this order — it opens in the task worktree created in Step 1, moves to the launcher ahead of the merge, and ends with the payload:
+  1. From the worktree, commit the applied update, push the branch, and open the PR/MR through `node {scripts}/task-pr.mjs --create --root '{launcher}'` (`{scripts}` resolves as in Step 1 — the payload's copy whenever the workspace's own is missing; `--root` names the launcher even though the command runs from the worktree, because the script derives the worktree's path from it). The workspace repo is addressed as `.`, so pass its PR body as `--body-file '.={path}'` (a repo with commits to merge but no body file is an error). Have the run's JSON written with `--out` under `{launcher}/workspace-scratchpad/` — outside the worktree and gitignored, so it dirties neither — because step 3 hands that file back to `--merge` as `--prs`. If task-pr reports the forge unsupported, open the MR with the forge's own CLI (for GitLab, `glab mr create`) from the worktree and say so in the report.
+  2. At the launcher, before the merge, restore the bootstrapped skill. `--upgrade` replaced this skill's copy in the launcher — a tracked modification — and a dirty launcher blocks the pull task-pr runs once the PR/MR is merged. Restoring it this early loses nothing: the merged PR delivers the same content or takes the old folder away, the running session has already loaded the skill, and the payload still holds its own copy, the one the `workspace-update-check` hook points at for as long as the payload exists. The copy sits where `--upgrade` put it: `.claude/skills/ulysses/skills/workspace-update/` in a workspace that already had the plugin, `.claude/skills/workspace-update/` in one that had not — and in that second case the update has just moved the skill into the plugin, so the merged PR removes the old folder. If `SKILL.md.local-backup` sits there (a customised skill the CLI backed up), move it somewhere safe first (e.g. `workspace-scratchpad/`), then, with `{skill}` that folder:
      ```bash
      git -C {launcher} checkout -- '{skill}'
      git -C {launcher} clean -f -- '{skill}'
      ```
-  2. `git -C {launcher} pull --ff-only`
-  3. Rebuild the catalogs — the pull can delete the gitignored per-user `workspace-context/team-member/{user}/index.md` (tracked before this update, untracked by it) that `CLAUDE.local.md` imports:
+  3. Merge the PR/MR with task-pr's `--merge`, again with `--root '{launcher}'` and with `--prs` naming that file. Once the PR/MR is merged, task-pr pulls the launcher `--ff-only` itself, and the update is on the launcher, the new skill copy included. When task-pr did not open the PR/MR, or the operator merges it in the forge UI instead, it is merged without task-pr and nothing pulls the launcher.
+  4. Pull by hand only when task-pr did not pull — it reported `pullFailed`, or a `pullSkipped` other than `workspace merged locally` (the launcher already holds the update), or the merge happened without task-pr:
+     ```bash
+     git -C {launcher} pull --ff-only
+     ```
+  5. Rebuild the catalogs — the pull can delete the gitignored per-user `workspace-context/team-member/{user}/index.md` (tracked before this update, untracked by it) that `CLAUDE.local.md` imports:
      ```bash
      node {launcher}/.claude/skills/ulysses/scripts/build-workspace-context.mjs --write --root {launcher}
      ```
-  4. Remove the update worktree and its local branch:
+  6. Remove the update worktree and its local branch:
      ```bash
      node {launcher}/.claude/skills/ulysses/scripts/task-worktree.mjs --root {launcher} --remove --repo . --branch 'chore/template-update-{version}' --delete-branch
      ```
-  5. Delete the payload (Step 6).
+  7. Delete the payload (Step 6).
 
   Newly added skills appear only after this merge — start a new chat or `/reload` to pick them up.
 
@@ -346,7 +351,7 @@ Sessions left over from the old session model are work from before the task life
 
 ## Notes
 
-- The CLI (`npx @ulysses-ai/create-workspace@beta --upgrade`) stages the payload; installs the current copy of this skill before the operator runs it — into `.claude/skills/ulysses/skills/workspace-update/` in a workspace that has the plugin, and into `.claude/skills/workspace-update/` in one that does not yet, so `/workspace-update` runs the new procedure either way (a locally customised SKILL.md is backed up as `SKILL.md.local-backup` first); stages a reconstructed baseline inside the payload as `.template-baseline.reconstructed.json` when the workspace has none; and stages the installed version's template files as `.template-base/` (the merge base `differs` files are merged against) whenever that tarball could be fetched — the launcher itself gets no new untracked files, and Step 7 restores the launcher's skill copy before the post-merge pull, rebuilds the per-user catalogs the pull may delete, and removes the update worktree with its branch
+- The CLI (`npx @ulysses-ai/create-workspace@beta --upgrade`) stages the payload; installs the current copy of this skill before the operator runs it — into `.claude/skills/ulysses/skills/workspace-update/` in a workspace that has the plugin, and into `.claude/skills/workspace-update/` in one that does not yet, so `/workspace-update` runs the new procedure either way (a locally customised SKILL.md is backed up as `SKILL.md.local-backup` first); stages a reconstructed baseline inside the payload as `.template-baseline.reconstructed.json` when the workspace has none; and stages the installed version's template files as `.template-base/` (the merge base `differs` files are merged against) whenever that tarball could be fetched — the launcher itself gets no new untracked files, and Step 7 restores the launcher's skill copy before the merge, rebuilds the per-user catalogs the pull may delete, and removes the update worktree with its branch
 - This skill never uses the plugin-root variable. On a workspace that has no plugin yet it runs from the bootstrap copy, where nothing is substituted, so every script call names the payload's copy while the payload exists
 - From 0.30 the template's machinery is the Ulysses plugin at `.claude/skills/ulysses/`, and the update that takes a workspace there is a move, not a reinstall: each file is classified against the copy the workspace already holds, so unedited files move silently, locally edited ones keep their edits, and only a file edited on both sides is asked about. Skills and scripts of the workspace's own never move. Old hook registrations are retired because the plugin registers the same hooks, hooks the workspace had switched off are recorded in `workspace.disabledHooks`, and the registry's keys follow their files. The update is finished when the baseline is rewritten; re-running it after an interruption picks up where it stopped, since neither apply mode repeats work it has already done
 - Never overwrites without asking — `new` and `updated` files are batched behind one confirmation; `differs` files are three-way merged against the staged base when there is one (clean merges batch behind one confirmation, conflicts are resolved one file at a time with the operator's yes, files without a base fall back to the per-file ask); `config` files (`.mcp.json`, `.claude/settings.json`) are merged key by key (array-valued keys union-merged) and never copied wholesale; `localOnly` files are never asked about (local edits to files the template didn't touch)
