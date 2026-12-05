@@ -336,9 +336,9 @@ Where the commit lands was decided in Step 1 — the launcher's default branch i
      ```
   5. Delete the payload (Step 6).
 
-  Newly added skills appear only after this merge — start a new chat or `/reload` to pick them up.
+  Newly added skills appear only after this merge — start a new chat or `/reload-plugins` to pick them up.
 
-Report: "Workspace updated to v{templateVersion}." Then one of two closing lines. When this update moved machinery into the plugin or retired a hook registration — and only then — end with: "Restart Claude Code (or run /reload) so the plugin's hooks replace the old registrations." The running session keeps the registrations it started with, and the scripts they name are gone. Otherwise: "Restart Claude Code if rules or hooks changed."
+Report: "Workspace updated to v{templateVersion}." Then one of two closing lines. When this update moved machinery into the plugin or retired a hook registration — and only then — end with: "Restart Claude Code (or run /reload-plugins) so the plugin's hooks replace the old registrations." The running session keeps the registrations it started with, and the scripts they name are gone. Otherwise: "Restart Claude Code if rules or hooks changed."
 
 ### Step 8: Legacy-session nudge
 
