@@ -180,7 +180,7 @@ The band is not a hook in the list above and has no name in `disabledHooks`. It 
 
 **Reads:** The chat record in `workspace-scratchpad/chats/` whose `sessionId` is the session's own, which is how `chat-record.mjs --whoami` finds it. It asks `gh pr view` in the repo's source clone, or at the workspace root for the workspace repo. A record that does not parse draws nothing. When `gh` is missing, signed out, fails, or takes more than 4 seconds, the row says `no PR`.
 
-**Refreshes:** When the session starts and at the end of each of Claude's own turns. A subagent's turn does not refresh it, and a session that draws nothing, such as `claude -p`, never asks `gh` at all. The refresh runs in the background, so it holds up neither the first prompt nor the end of a turn. Nothing runs between turns, so a task started or a PR opened mid-turn appears shortly after the turn ends.
+**Refreshes:** When the session starts and at the end of each of Claude's own turns, whenever some surface is drawing the session. Claude Desktop runs its sessions through the SDK, so they count as non-interactive, but the app draws them, so they get the band. A session no surface draws, such as `claude -p`, never asks `gh` at all, and a subagent's turn does not refresh the band. The refresh runs in the background, so it holds up neither the first prompt nor the end of a turn. Nothing runs between turns, so a task started or a PR opened mid-turn appears shortly after the turn ends.
 
 ## What Scripts Are
 

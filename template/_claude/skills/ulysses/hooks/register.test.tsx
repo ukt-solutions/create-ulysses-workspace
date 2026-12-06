@@ -692,8 +692,9 @@ function bandWorld(on: On, record: string, opts: World = {}) {
 const recordOf = (tasks: object[], sessionId = 'session-1') => JSON.stringify({ chat: 'demo', sessionId, tasks })
 const ONE_TASK = recordOf([{ workItem: 'gh:199', branch: 'feature/x', repo: 'app' }])
 
-async function startSession($: Engine, on: On, surface: 'terminal' | 'desktop' = 'terminal', isInteractive = true) {
+async function startSession($: Engine, on: On, surface: 'terminal' | 'desktop' | null = 'terminal', isInteractive = true) {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.surfaces', () => ({ value: surface === null ? [] : [surface] }))
   await $.session.start({ cwd: '/ws', surface, isInteractive })
   await settle()
 }
@@ -815,12 +816,23 @@ test('a subagent’s turn end does not refresh the band: no gh is run for it', a
   expect(ghCalls).toHaveLength(before)
 })
 
-test('a non-interactive session draws no band and runs no gh', async ($, on) => {
+// Claude Desktop runs its sessions through the SDK, so they start non-interactive;
+// what decides the band is whether any surface draws, not isInteractive.
+test('a desktop session, which the SDK starts non-interactive, draws the band', async ($, on) => {
+  const { ghCalls } = bandWorld(on, ONE_TASK, { gh: { exitCode: 0, stdout: PR_187 } })
+  await startSession($, on, 'desktop', false)
+
+  expect(ghCalls.length).toBeGreaterThan(0)
+  expect(await bandRows($, 'desktop')).toEqual(['gh:199 · feature/x · app · PR #187 open, checks 1/2'])
+})
+
+test('a session nothing draws on (claude -p) runs no gh, at its start or its turns', async ($, on) => {
   const { ghCalls } = bandWorld(on, ONE_TASK)
-  await startSession($, on, 'terminal', false)
+  await startSession($, on, null, false)
+  await $.turn.complete(turnEnd())
+  await settle()
 
   expect(ghCalls).toHaveLength(0)
-  expect(await bandRows($)).toEqual([])
 })
 
 test('a gh that hangs holds up neither the session start nor the turn end', async ($, on) => {
