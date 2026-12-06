@@ -341,7 +341,7 @@ Where the commit lands was decided in Step 1 — the launcher's default branch i
      ```
   7. Delete the payload (Step 6).
 
-  Newly added skills appear only after this merge — start a new chat or `/reload` to pick them up.
+  Newly added skills appear only after this merge — start a new chat or `/reload-plugins` to pick them up.
 
 Once the update has landed — the commit in the no-`origin` flow, the pull in the `origin` one — refresh the launcher's freshness banner:
 
@@ -351,7 +351,7 @@ node {launcher}/.claude/skills/ulysses/scripts/refresh-template-banner.mjs --roo
 
 The banner (`local-only-template-freshness.md`, which CLAUDE.md imports) names the version the workspace was on, and only a session start or `/maintenance` would otherwise rewrite it, so the next chat would be told to install the update just applied. The command prints its result as JSON; a check that cannot run prints `{ "error": … }` and still exits 0, because a stale banner must never fail an update — mention it in the report, and leave the banner to the next session start or `/maintenance`.
 
-Report: "Workspace updated to v{templateVersion}." Then one of two closing lines. When this update moved machinery into the plugin or retired a hook registration — and only then — end with: "Restart Claude Code (or run /reload) so the plugin's hooks replace the old registrations." The running session keeps the registrations it started with, and the scripts they name are gone. Otherwise: "Restart Claude Code if rules or hooks changed."
+Report: "Workspace updated to v{templateVersion}." Then one of two closing lines. When this update moved machinery into the plugin or retired a hook registration — and only then — end with: "Restart Claude Code (or run /reload-plugins) so the plugin's hooks replace the old registrations." The running session keeps the registrations it started with, and the scripts they name are gone. Otherwise: "Restart Claude Code if rules or hooks changed."
 
 ### Step 8: Legacy-session nudge
 
