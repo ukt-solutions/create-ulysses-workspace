@@ -12,10 +12,42 @@ if (major < 20 || (major === 20 && minor < 9)) {
 import { runPrompts } from '../lib/prompts.mjs';
 import { scaffold } from '../lib/scaffold.mjs';
 import { initGit, cloneRepos } from '../lib/git.mjs';
-import { resolve } from 'path';
+import { parseCliArgs, usageText } from '../lib/cli-args.mjs';
+import { readFileSync } from 'fs';
+import { dirname, join, resolve } from 'path';
+import { fileURLToPath } from 'url';
+
+const banner = '\n  Ulysses Workspace\n';
 
 async function main() {
-  console.log('\n  Ulysses Workspace\n');
+  // The command line is read before anything else, so --help, --version and
+  // a mistyped flag are answered here and never reach the scaffold.
+  const { help, version, unknownFlags } = parseCliArgs(process.argv.slice(2));
+
+  if (help) {
+    console.log(banner);
+    console.log(usageText());
+    return;
+  }
+
+  if (version) {
+    // The package's own manifest, located from this file: the directory the
+    // command was run in is somewhere else.
+    const manifest = join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
+    console.log(JSON.parse(readFileSync(manifest, 'utf-8')).version);
+    return;
+  }
+
+  if (unknownFlags.length > 0) {
+    for (const flag of unknownFlags) console.error(`  Unknown option: ${flag}`);
+    console.error(`\n${usageText()}`);
+    // exitCode rather than exit(1), which can end the process before the
+    // usage has been written out.
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log(banner);
 
   const initFlag = process.argv.includes('--init');
   const upgradeFlag = process.argv.includes('--upgrade');

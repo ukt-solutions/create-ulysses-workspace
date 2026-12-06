@@ -149,6 +149,10 @@ An entry is a hook's name, which is its script's file name without `.mjs`. Becau
 | `npx @ulysses-ai/create-workspace@beta --init [dir]` | Non-interactive fresh install (pass dir directly) |
 | `npx @ulysses-ai/create-workspace@beta --upgrade [dir]` | Apply template updates to an existing workspace |
 | `npx @ulysses-ai/create-workspace@beta --upgrade [dir] --allow-downgrade` | Stage an update from an older template; without the flag, `--upgrade` refuses a downgrade |
+| `npx @ulysses-ai/create-workspace@beta --help` | Print usage and exit |
+| `npx @ulysses-ai/create-workspace@beta --version` | Print the CLI version and exit |
+
+Any other option is rejected with usage and a non-zero exit, so a mistyped flag never starts the interactive scaffolder.
 
 > **Why two forms?** `npm create <pkg>` resolves to `npx create-<pkg>`, but it consumes the `--init` flag for itself (npm's own subcommand alias). Use the bare `npm create` form for interactive scaffolding; use `npx` directly when you want to pass `--init <dir>` non-interactively.
 
