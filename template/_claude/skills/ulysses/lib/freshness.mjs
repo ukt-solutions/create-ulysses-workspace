@@ -6,6 +6,41 @@ import { compareVersions, getLatestVersion, pickComparisonVersion, readCache, wr
 const BANNER_FILENAME = 'local-only-template-freshness.md';
 const CACHE_FILENAME = '.version-check.json';
 
+// The banner's record of the version the workspace was on when it was
+// written: what follows this phrase, up to the semicolon after the version.
+const BANNER_VERSION = /Your workspace is on template v([^;\n]+);/;
+
+/**
+ * Whether the banner at `bannerPath` outlived the install it describes: it
+ * exists, and the version it names is not `current` — another version, or
+ * none that can be read from it. A missing banner does not qualify, as
+ * there is nothing to delete.
+ */
+function bannerOutlivedInstall(bannerPath, current) {
+  if (!existsSync(bannerPath)) return false;
+  let text;
+  try {
+    text = readFileSync(bannerPath, 'utf-8');
+  } catch {
+    text = null; // unreadable: no version can be read from it
+  }
+  const named = text === null ? null : BANNER_VERSION.exec(text);
+  return named === null || named[1] !== current;
+}
+
+/**
+ * The result of a check that had nothing to compare against, after removing
+ * a banner that outlived its install (see refreshIfStale).
+ */
+function unknownResult({ current, checkedAt, bannerPath }) {
+  const result = { status: 'unknown', current, latest: null, checkedAt };
+  if (bannerOutlivedInstall(bannerPath, current)) {
+    unlinkSync(bannerPath);
+    result.bannerCleared = true;
+  }
+  return result;
+}
+
 /**
  * Refresh the version cache if stale, then write or delete the banner file
  * based on a comparison of workspace.templateVersion to the npm dist-tag
@@ -14,6 +49,17 @@ const CACHE_FILENAME = '.version-check.json';
  * bare `npx @ulysses-ai/create-workspace` installs `latest`, which is not
  * maintained before 1.0.0 and can be older than the version just named.
  *
+ * The banner also says which version the workspace is on, and that much
+ * needs no registry. When there is nothing to compare against — no cache
+ * and the registry unreachable, or cached tags without one for the
+ * workspace's channel — the result is `unknown`, but a banner naming a
+ * version other than the current templateVersion, or one whose version
+ * cannot be read, is deleted all the same: it describes an install that is
+ * gone, an update that has landed, and would keep offering itself. A banner
+ * naming the current version is left alone, there being no basis to call it
+ * wrong. The result carries `bannerCleared: true` when a banner was deleted
+ * this way.
+ *
  * The cache stores the raw dist-tags rather than the chosen version, so a
  * channel switch between cache write and read (e.g. an upgrade from a beta
  * to a stable release inside the TTL) still picks the right tag.
@@ -21,8 +67,8 @@ const CACHE_FILENAME = '.version-check.json';
  * Returns:
  *   { status: 'outdated', current, latest, checkedAt }
  *   { status: 'current',  current, latest, prerelease, checkedAt }
- *   { status: 'unknown',  current, latest: null, checkedAt: null }
- *   { skipped: 'uninitialized' }
+ *   { status: 'unknown',  current, latest: null, checkedAt, bannerCleared? }
+ *   { skipped: 'no-workspace-json' } | { skipped: 'uninitialized' }
  *
  * `prerelease` on a current workspace is a pre-release dist-tag that
  * outruns the `latest` reported beside it, the version the workspace
@@ -71,16 +117,15 @@ export async function refreshIfStale({
   }
 
   if (!cache) {
-    // No cache and offline (or fetch error). Leave banner alone — we have no
-    // basis to write or delete it.
-    return { status: 'unknown', current, latest: null, checkedAt: null };
+    // No cache and offline (or fetch error).
+    return unknownResult({ current, checkedAt: null, bannerPath });
   }
 
   const { version: latest, prerelease } = pickComparisonVersion(current, cache.tags);
   if (!latest) {
     // Cached tags carry nothing comparable for this channel. Refuse to
     // guess rather than compare against the wrong tag.
-    return { status: 'unknown', current, latest: null, checkedAt: cache.checkedAt };
+    return unknownResult({ current, checkedAt: cache.checkedAt, bannerPath });
   }
   const cmp = compareVersions(current, latest);
   if (cmp < 0) {
