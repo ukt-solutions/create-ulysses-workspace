@@ -1,9 +1,12 @@
 #!/usr/bin/env node
-// Tests for writeIdentity (gh:254): forge and tracker writes under a
-// configured token, failing closed. An injected spawnFn stands in for the
-// token command, gh and glab — no subprocess runs.
+// Tests for writeIdentity (gh:254, gh:281): forge and tracker operations
+// under a configured token — the writes a list names, or "all" of them —
+// failing closed. An injected spawnFn stands in for the token command, gh
+// and glab — no subprocess runs.
 // Run: node template/_claude/skills/ulysses/scripts/write-identity.test.mjs
-import { parseWriteIdentity, mintToken, preflightWriteIdentity, workspaceRootFrom, IdentityError } from './write-identity.mjs';
+import {
+  parseWriteIdentity, applyWriteIdentity, mintToken, preflightWriteIdentity, workspaceRootFrom, IdentityError,
+} from './write-identity.mjs';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -53,9 +56,21 @@ console.log('# parseWriteIdentity');
   throws(() => parseWriteIdentity({ tokenCommand: TOKEN_CMD, operations: ['prCreat'] }, 'forge'),
     (e) => e instanceof IdentityError && /unknown operation\(s\) prCreat/.test(e.message), 'a misspelled operation is refused');
   throws(() => parseWriteIdentity({ tokenCommand: TOKEN_CMD, operations: ['claim'] }, 'tracker'),
-    (e) => e instanceof IdentityError && /claim/.test(e.message), 'claim is never allowed');
+    (e) => e instanceof IdentityError && /claim/.test(e.message), 'claim is never allowed in a list');
   throws(() => parseWriteIdentity({ tokenCommand: TOKEN_CMD, operations: [] }, 'forge'),
     (e) => e instanceof IdentityError, 'an empty operations list is refused');
+  const all = parseWriteIdentity({ tokenCommand: TOKEN_CMD, operations: 'all' }, 'forge');
+  assert(JSON.stringify(all.operations) === '"all"' && JSON.stringify(all.tokenCommand) === '["mint-token"]',
+    'operations "all" parses to the string itself beside a copy of tokenCommand');
+  throws(() => parseWriteIdentity({ tokenCommand: TOKEN_CMD, operations: 'writes' }, 'forge'),
+    (e) => e instanceof IdentityError && /workspace\.forge\.writeIdentity\.operations/.test(e.message)
+      && /array of operation names/.test(e.message) && /"all"/.test(e.message),
+    'any other string is refused, naming the field and the two shapes it takes');
+  throws(() => parseWriteIdentity({ tokenCommand: TOKEN_CMD, operations: ['all'] }, 'forge'),
+    (e) => e instanceof IdentityError && /unknown operation\(s\) all/.test(e.message),
+    'only the exact string is the whole surface: "all" inside a list is an unknown name');
+  throws(() => parseWriteIdentity({ tokenCommand: TOKEN_CMD, operations: ['comment', 'claim'] }, 'tracker'),
+    (e) => e instanceof IdentityError && /cannot include claim/.test(e.message), 'an explicit list holding claim is still refused');
 }
 
 console.log('# mintToken fails closed without leaking the token');
@@ -99,6 +114,8 @@ console.log('# workspaceRootFrom and preflightWriteIdentity');
   assert(quiet.minted() === 0, 'a preflight for operations the identity does not cover mints nothing');
   preflightWriteIdentity(identity, ['prCreate'], { spawnFn: quiet });
   assert(quiet.minted() === 1, 'a covered operation mints once');
+  preflightWriteIdentity(parseWriteIdentity({ tokenCommand: TOKEN_CMD, operations: 'all' }, 'forge'), [], { spawnFn: quiet });
+  assert(quiet.minted() === 2, 'under "all" the preflight mints whatever ops holds, an empty list included');
 }
 
 console.log('# GitHub forge: listed operations carry the token, others do not');
@@ -131,6 +148,66 @@ console.log('# a failing token command stops the write before gh runs');
   assert(writes(spawn, 'gh').length === 0, 'no gh call ran — nothing fell back to the logged-in account');
 }
 
+console.log('# GitHub forge under operations "all": every method runs as the identity, one token per adapter');
+{
+  const spawn = fakeSpawn({ responses: {
+    'gh pr view': JSON.stringify({ number: 7, url: 'u', state: 'OPEN' }),
+    'gh pr create': 'https://github.com/foo/bar/pull/7\n',
+  } });
+  const config = { type: 'github', repo: 'foo/bar', writeIdentity: { tokenCommand: TOKEN_CMD, operations: 'all' } };
+  const forge = createForge(config, { spawnFn: spawn, cwd: '/ws' });
+  assert(spawn.minted() === 0, 'nothing is minted until the first call');
+  await forge.prView({ id: 'foo/bar#7' });
+  const view = writes(spawn, 'gh').find((c) => c.args[1] === 'view');
+  assert(view.env?.GH_TOKEN === 'tok-1' && view.env?.GH_ENTERPRISE_TOKEN === 'tok-1', 'a read runs with the token');
+  await forge.prCreate({ title: 't', head: 'h', base: 'main' });
+  const create = writes(spawn, 'gh').find((c) => c.args[1] === 'create');
+  assert(create.env?.GH_TOKEN === 'tok-1', 'the next call on the adapter reuses that token');
+  assert(spawn.minted() === 1, 'two calls on one adapter mint once');
+  assert(!spawn.calls.some((c) => c.args.some((a) => String(a).startsWith('tok-'))), 'the token never appears in argv');
+  assert(typeof forge.identity === 'string' && forge.identity === 'github:foo/bar', 'the adapter\'s own identity getter survives the wrap');
+  const second = createForge(config, { spawnFn: spawn, cwd: '/ws' });
+  await second.prView({ id: 'foo/bar#7' });
+  assert(spawn.minted() === 2 && writes(spawn, 'gh').at(-1).env?.GH_TOKEN === 'tok-2', 'a second adapter mints a token of its own');
+}
+
+console.log('# under operations "all" a failed mint caches nothing: the next call mints again');
+{
+  let broken = true;
+  const spawn = fakeSpawn({
+    responses: { 'gh pr view': JSON.stringify({ number: 7, url: 'u', state: 'OPEN' }) },
+    token: (n) => (broken
+      ? { status: 1, stdout: '', stderr: 'AWS session expired' }
+      : { status: 0, stdout: `tok-${n}\n`, stderr: '' }),
+  });
+  const forge = createForge({ type: 'github', repo: 'foo/bar', writeIdentity: { tokenCommand: TOKEN_CMD, operations: 'all' } },
+    { spawnFn: spawn });
+  await rejects(() => forge.prView({ id: 'foo/bar#7' }),
+    (e) => e.code === 'IDENTITY_FAILED' && /AWS session expired/.test(e.message), 'the call fails with the mint\'s error');
+  assert(writes(spawn, 'gh').length === 0, 'gh never ran — nothing fell back to the logged-in account');
+  broken = false;
+  await forge.prView({ id: 'foo/bar#7' });
+  await forge.prView({ id: 'foo/bar#7' });
+  const views = writes(spawn, 'gh');
+  assert(views.length === 2 && views.every((c) => c.env?.GH_TOKEN === 'tok-2'), 'the next call mints again, and the one after it reuses that token');
+  assert(spawn.minted() === 2, 'the failed mint left nothing to reuse');
+}
+
+console.log('# an explicit list still mints a token per call');
+{
+  const spawn = fakeSpawn({ responses: {
+    'gh pr create': 'https://github.com/foo/bar/pull/7\n',
+    'gh pr merge': '',
+  } });
+  const forge = createForge({ type: 'github', repo: 'foo/bar', writeIdentity: { tokenCommand: TOKEN_CMD, operations: ['prCreate', 'prMerge'] } },
+    { spawnFn: spawn });
+  await forge.prCreate({ title: 't', head: 'h', base: 'main' });
+  await forge.prMerge({ id: 'foo/bar#7', strategy: 'squash' });
+  const create = writes(spawn, 'gh').find((c) => c.args[1] === 'create');
+  const merge = writes(spawn, 'gh').find((c) => c.args[1] === 'merge');
+  assert(spawn.minted() === 2 && create.env?.GH_TOKEN === 'tok-1' && merge.env?.GH_TOKEN === 'tok-2', 'each listed call mints a token of its own');
+}
+
 console.log('# malformed writeIdentity stops the adapter outright');
 throws(() => createForge({ type: 'github', repo: 'foo/bar', writeIdentity: { tokenCommand: TOKEN_CMD, operations: ['prMerj'] } }, { spawnFn: fakeSpawn() }),
   (e) => e.code === 'IDENTITY_FAILED', 'a typo in operations is not silently ignored');
@@ -146,7 +223,7 @@ console.log('# GitLab forge: GITLAB_TOKEN joins the adapter\'s own GITLAB_HOST')
   assert(create.env?.GITLAB_HOST === 'gitlab.example.com', 'the adapter\'s GITLAB_HOST is kept');
 }
 
-console.log('# GitHub tracker: closeIssue comments and closes under the identity; claim stays the person');
+console.log('# GitHub tracker: closeIssue comments and closes under the identity; an unlisted claim stays the person');
 {
   const spawn = fakeSpawn();
   const tracker = createTracker({ type: 'github-issues', repo: 'foo/bar', writeIdentity: { tokenCommand: TOKEN_CMD } },
@@ -157,6 +234,67 @@ console.log('# GitHub tracker: closeIssue comments and closes under the identity
   await tracker.claim('gh:5').catch(() => {});
   const claim = writes(spawn, 'gh').slice(2);
   assert(claim.length > 0 && claim.every(noToken), 'claim runs as the logged-in account');
+}
+
+console.log('# GitHub tracker under operations "all": claim assigns the issue to the identity');
+{
+  const issue = JSON.stringify({ number: 5, title: 't', state: 'open', assignees: [], labels: [], url: 'u' });
+  const spawn = fakeSpawn({ responses: { 'gh api user': 'bot-login\n', 'gh issue view': issue } });
+  const tracker = createTracker({ type: 'github-issues', repo: 'foo/bar', writeIdentity: { tokenCommand: TOKEN_CMD, operations: 'all' } },
+    { spawnFn: spawn });
+  await tracker.claim('gh:5');
+  const edit = writes(spawn, 'gh').find((c) => c.args[1] === 'edit');
+  assert(edit?.args.includes('bot-login'), 'claim resolves the login as the identity and assigns the issue to it');
+  await tracker.closeIssue('gh:5', { comment: 'Merged' });
+  const gh = writes(spawn, 'gh');
+  assert(gh.length > 0 && gh.every((c) => c.env?.GH_TOKEN === 'tok-1'), 'every call, claim and close alike, carries the one token');
+  assert(spawn.minted() === 1, 'one token serves the whole adapter');
+}
+
+console.log('# under operations "all" a synchronous method stays the original\'s: no Promise, no token');
+{
+  // task-pr.mjs uses a formatter's result on the spot, in a PR body's
+  // closing line (`Closes ${tracker.issueRef(..)}`), so under "all" it must
+  // still answer with a string — and it has no use for a token.
+  const spawn = fakeSpawn();
+  const makeAdapter = (spawnFn) => ({
+    async getIssue(id) { spawnFn('gh', ['issue', 'view', id]); return { id, title: 't' }; },
+    issueRef(id) { return `#${id.split(':')[1]}`; },
+    get identity() { return 'fake-issues:foo/bar'; },
+  });
+  const original = makeAdapter(spawn);
+  const tracker = applyWriteIdentity(original, makeAdapter, { tokenCommand: TOKEN_CMD, operations: 'all' }, { spawnFn: spawn });
+  const ref = tracker.issueRef('gh:5');
+  assert(ref === '#5', 'a synchronous method still returns its string');
+  assert(typeof ref?.then !== 'function', 'synchronously, not in a Promise');
+  assert(tracker.issueRef === original.issueRef, 'it is the original adapter\'s own method, not a wrapper');
+  assert(spawn.minted() === 0, 'a method that never reaches a CLI mints no token');
+  await tracker.getIssue('gh:5');
+  const view = writes(spawn, 'gh')[0];
+  assert(view.env?.GH_TOKEN === 'tok-1' && spawn.minted() === 1, 'an async method beside it still runs under the identity');
+
+  // The real adapters: their formatters answer with strings, and every
+  // other method is an async function — which is what tells the two apart.
+  const all = { tokenCommand: TOKEN_CMD, operations: 'all' };
+  const github = createTracker({ type: 'github-issues', repo: 'foo/bar', writeIdentity: all }, { spawnFn: spawn });
+  const gitlab = createTracker({ type: 'gitlab-issues', host: 'gitlab.example.com', repo: 'grp/app', writeIdentity: all },
+    { spawnFn: spawn });
+  assert(github.issueRef('gh:5', { fromRepo: 'other/repo' }) === 'foo/bar#5', 'a GitHub tracker\'s issueRef still answers with its reference');
+  assert(gitlab.issueRef('gl:3', { fromRepo: 'other/repo' }) === 'grp/app#3'
+    && gitlab.issueUrl('gl:3') === 'https://gitlab.example.com/grp/app/-/issues/3',
+    'a GitLab tracker\'s issueRef and issueUrl still answer with their strings');
+  assert(spawn.minted() === 1, 'no formatter minted a token');
+  const adapters = [
+    createForge({ type: 'github', repo: 'foo/bar', writeIdentity: all }, { spawnFn: spawn }),
+    createForge({ type: 'gitlab', host: 'gitlab.example.com', repo: 'grp/app', writeIdentity: all }, { spawnFn: spawn }),
+    github, gitlab,
+  ];
+  for (const adapter of adapters) {
+    const sync = Object.getOwnPropertyNames(adapter)
+      .filter((op) => typeof adapter[op] === 'function' && adapter[op].constructor.name !== 'AsyncFunction');
+    assert(sync.every((op) => ['issueRef', 'issueUrl'].includes(op)),
+      `only the formatters are synchronous on ${adapter.identity}: ${JSON.stringify(sync)}`);
+  }
 }
 
 console.log('# the minted token replaces a token already in the environment');

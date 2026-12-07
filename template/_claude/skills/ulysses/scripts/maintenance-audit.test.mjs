@@ -484,7 +484,8 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
 }
 
 // 4c. section 3 — a malformed writeIdentity is an issue naming the problem
-//     (gh:254); a well-formed one, or none, says nothing.
+//     (gh:254); a well-formed one — a list of operations, or "all" — or none
+//     says nothing.
 {
   const withIdentity = (forge) => (r) => {
     const p = join(r, 'workspace.json');
@@ -501,6 +502,10 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
   assertEq(bySection(await audit(good), 'structure').filter((f) => f.message.includes('writeIdentity')).length, 0,
     'a well-formed writeIdentity is quiet');
   cleanup(good);
+  const all = makeWorkspace({}, withIdentity({ type: 'github', writeIdentity: { tokenCommand: ['node', 'mint.mjs'], operations: 'all' } }));
+  assertEq(bySection(await audit(all), 'structure').filter((f) => f.message.includes('writeIdentity')).length, 0,
+    'operations "all" is well-formed, so the audit says nothing about it');
+  cleanup(all);
 }
 
 // 5. section 4 — git state

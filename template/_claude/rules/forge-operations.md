@@ -56,31 +56,65 @@ verifies the MR actually landed, throwing `MergeRejected` otherwise.
 
 ### Writing under another identity
 
-By default every write runs as whoever is logged in to `gh` or `glab`. On a repo whose default
-branch requires an approving review, a PR opened under a person's account is one they cannot
-approve. `writeIdentity` on `workspace.forge` and/or `workspace.tracker` names a command that
-prints a token for another identity (a GitHub App installation token, a bot account's token),
-and the adapter operations to run under it:
+By default every forge and tracker operation runs as whoever is logged in to `gh` or `glab`.
+`writeIdentity` on `workspace.forge` and/or `workspace.tracker` names a command that prints a
+token for another identity (a GitHub App installation token, a bot account's token), and says
+how much of the adapter runs under it: the operations a list names, or all of it.
+
+A list is for a repo whose default branch requires an approving review. There a PR opened under
+a person's account is one they cannot approve, so the operations that author content open
+under the identity instead:
 
 ```json
 "writeIdentity": { "tokenCommand": ["node", "tools/mint-token.mjs"], "operations": ["prCreate"] }
 ```
 
-- `tokenCommand` is an argv array run without a shell, so on Windows a `.cmd` shim needs its
-  interpreter (`["node", "script.mjs"]`). It runs from the workspace root, the nearest folder
-  holding `workspace.json`. It must print only the token, and finish within 30 seconds. Give it
-  secrets through its environment or a file, not its arguments. It is an execution surface at
-  the trust level of a hook.
-- A fresh token is minted per operation and reaches `gh` or `glab` only in its environment
-  (`GH_TOKEN` and `GH_ENTERPRISE_TOKEN`, or `GITLAB_TOKEN`), never in argv, a log or a file.
 - `operations` defaults to `prCreate` for a forge and to `createIssue`, `comment` and
   `closeIssue` for a tracker. `prMerge` stays with the person unless it is listed. `claim` is
-  refused, because it assigns the issue to whoever the CLI runs as.
-- It fails closed. A command that fails, times out or prints nothing stops the operation with
-  its error. `task-pr.mjs` mints a token before its first push (`--create`) and before its
-  first merge (`--merge`), so a broken command stops a task before it is half-done. Never work
-  around a refusal by running the operation as yourself. Fix the command, or ask the person.
-- A malformed block stops every operation of that adapter, and `/maintenance` reports it.
+  refused, because it assigns the issue to whoever the CLI runs as, and that has to be the
+  person.
+- Each listed operation mints a fresh token for each call, so a short-lived one never expires
+  partway through a task. Every other operation, the reads first of all, runs as the person.
+
+`"all"` is for a workspace whose repos only the other account can read. A list cannot help
+there: the reads that come before a write — finding the PR for a branch, its checks and merge
+state, the linked issue — would run as the person and get a 404, so `/complete-work` stops
+before it writes anything. Under `"all"` the identity is simply who the workspace runs as:
+
+```json
+"writeIdentity": { "tokenCommand": ["node", "tools/mint-token.mjs"], "operations": "all" }
+```
+
+- Every method of the adapter that reaches `gh` or `glab` runs under the token, reads and
+  writes alike. That includes `claim`: it assigns the issue to `@me`, and under `"all"` `@me` is
+  the identity. The formatters that only build a string from an id, such as `issueRef`, never
+  reach a CLI and stay as they are.
+- One token serves each adapter. It is minted on the adapter's first call and reused by every
+  later one, so it lasts as long as the adapter does. `task-pr.mjs` builds an adapter per step,
+  and a step is over in seconds — except a `--merge --wait`, which polls for as long as the
+  wait lasts. A token that expires during such a wait fails the run on its next call; re-run
+  once the checks have finished.
+- `task-pr.mjs` hands the token to the task's own `git push` too, the one write that is not an
+  adapter call. The push carries it in `GH_TOKEN` and `GH_ENTERPRISE_TOKEN`, which only an
+  https remote served by gh's credential helper honours. An SSH remote keeps using its key and
+  any other credential helper ignores the variables, so there the push is still the person's
+  while the PR is the identity's. `GH_TOKEN` is GitHub's, so the push is covered on GitHub
+  alone: a GitLab repo's push stays the person's.
+- The direct `gh` calls listed under "Deliberate exceptions" below never reach an adapter, so
+  they run as the active account whatever `writeIdentity` says.
+
+`tokenCommand` is an argv array run without a shell, so on Windows a `.cmd` shim needs its
+interpreter (`["node", "script.mjs"]`). It runs from the workspace root, the nearest folder
+holding `workspace.json`. It must print only the token, and finish within 30 seconds. Give it
+secrets through its environment or a file, not its arguments. It is an execution surface at the
+trust level of a hook. The token reaches `gh` or `glab` only in its environment (`GH_TOKEN` and
+`GH_ENTERPRISE_TOKEN`, or `GITLAB_TOKEN`), never in argv, a log or a file.
+
+It fails closed. A command that fails, times out or prints nothing stops the operation with its
+error. `task-pr.mjs` mints a token before its first push (`--create`) and before its first
+merge (`--merge`), so a broken command stops a task before it is half-done. Never work around a
+refusal by running the operation as yourself. Fix the command, or ask the person. A malformed
+block stops every operation of that adapter, and `/maintenance` reports it.
 
 ## Deliberate exceptions — do not "fix" these
 
