@@ -590,8 +590,8 @@ console.log('# --create with a failing writeIdentity token command stops before 
       await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--body-file', `app=${bodyFile}`]),
         { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
     } catch (e) { error = e; }
-    assert(error && error.code === 'IDENTITY_FAILED' && /exit 3/.test(error.message) && /no key/.test(error.message),
-      `--create refuses with the token command's error: ${error?.message}`);
+    assert(error && error.code === 'IDENTITY_FAILED' && /^workspace\.forge\.writeIdentity: token command '.+' failed with exit 3: no key$/.test(error.message),
+      `--create refuses with the token command's error, under the setting it was read from: ${error?.message}`);
     assert(!gitFn.calls.some((c) => c.intercepted), 'nothing was pushed');
     assert(!log.some((e) => e.op === 'prCreate'), 'no PR was opened');
   } finally { clean(root); bares.forEach(clean); }
@@ -815,8 +815,10 @@ console.log('# --merge with a tracker account gh cannot speak for stops before a
       await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', file, '--work-item', 'gh:9'],
         { gitFn: gitWith([pullOk]), forgeFactory: fakeForgeFactory(mergeLog), trackerFactory: fakeTrackerFactory(mergeLog), spawnFn });
     } catch (e) { error = e; }
-    assert(error && error.code === 'IDENTITY_FAILED' && /octo-wrok/.test(error.message),
-      `--merge refuses with gh's own error: ${error?.message}`);
+    assert(error && error.code === 'IDENTITY_FAILED'
+      && error.message === "workspace.tracker.account: token command 'gh' failed with exit 1: not logged in to github.com as octo-wrok"
+        + ' — the gh CLI must be installed, be version 2.40 or later, and be logged in to octo-wrok',
+    `--merge refuses with gh's own error, naming the setting and what gh has to be: ${error?.message}`);
     assertEq(asked, ['gh auth token --user octo-wrok'], 'the account was asked for by name, and nothing was switched');
     assert(!mergeLog.some((e) => e.op === 'prMerge'), 'no PR was merged, so the task is not left half-done');
   } finally { clean(root); bares.forEach(clean); }
@@ -848,8 +850,8 @@ console.log('# --create under operations "all" with a token command that fails: 
         '--body-file', `app=${bodyApp}`, '--body-file', `.=${bodyWs}`,
       ]), { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log), identityPreflight: () => {} });
     } catch (e) { error = e; }
-    assert(error && error.code === 'IDENTITY_FAILED' && /exit 5/.test(error.message) && /key rotated/.test(error.message),
-      `--create refuses with the token command's error: ${error?.message}`);
+    assert(error && error.code === 'IDENTITY_FAILED' && /^workspace\.forge\.writeIdentity: token command '.+' failed with exit 5: key rotated$/.test(error.message),
+      `--create refuses with the push's own mint error, naming the setting: ${error?.message}`);
     assert(!gitFn.calls.some((c) => c.intercepted), 'nothing was pushed — the first repo least of all, though its token minted');
     assert(!log.some((e) => e.op === 'prCreate'), 'no PR was opened');
   } finally { clean(root); bares.forEach(clean); }
@@ -922,8 +924,8 @@ console.log('# --merge with a failing tracker writeIdentity stops before anythin
       await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', file, '--work-item', 'gh:9'],
         { gitFn: gitWith([pullOk]), forgeFactory: fakeForgeFactory(mergeLog), trackerFactory: fakeTrackerFactory(mergeLog) });
     } catch (e) { error = e; }
-    assert(error && error.code === 'IDENTITY_FAILED' && /exit 4/.test(error.message),
-      `--merge refuses with the token command's error: ${error?.message}`);
+    assert(error && error.code === 'IDENTITY_FAILED' && /^workspace\.tracker\.writeIdentity: token command '.+' failed with exit 4$/.test(error.message),
+      `--merge refuses with the token command's error, naming the setting: ${error?.message}`);
     assert(!mergeLog.some((e) => e.op === 'prMerge'), 'no PR was merged, so the task is not left half-done');
   } finally { clean(root); bares.forEach(clean); }
 }

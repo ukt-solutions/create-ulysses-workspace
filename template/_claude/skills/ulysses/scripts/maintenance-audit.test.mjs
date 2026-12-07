@@ -544,6 +544,39 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
     cleanup(root);
   }
 
+  // A block that refuses gets its issue and nothing else about accounts: its
+  // account is no account the workspace runs as, so it is left out of the
+  // comparison with gh's active account, and gh is not asked for it.
+  for (const [why, workspace] of [
+    ['an account on a GitLab forge', { forge: { type: 'gitlab', account: 'octo-work' } }],
+    ['an account beside a writeIdentity, on the forge', { forge: { type: 'github', account: 'octo-work', writeIdentity: { tokenCommand: ['node', 'mint.mjs'] } } }],
+    ['an account beside a writeIdentity, on the tracker', { tracker: { type: 'github-issues', account: 'octo-work', writeIdentity: { tokenCommand: ['node', 'mint.mjs'] } } }],
+    ['an account on a GitLab forge, over a bare GitHub tracker', { forge: { type: 'gitlab', account: 'octo-work' }, tracker: { type: 'github-issues', repo: 'acme/tracker' } }],
+  ]) {
+    let asked = 0;
+    const root = makeWorkspace({}, setWorkspace(workspace));
+    const result = await audit(root, { activeLoginFn: () => { asked++; return 'octo-personal'; } });
+    assertEq(structure(result).filter((f) => f.message.includes('account')).map((f) => f.severity), ['issue'],
+      `${why}: the refusal is the one finding about accounts, with no warning beside it`);
+    assertEq(warnings(result), [], `${why}: no mismatch and no tracker warning on top of it`);
+    assertEq(asked, 0, `${why}: gh is not asked`);
+    cleanup(root);
+  }
+  {
+    let asked = 0;
+    const root = makeWorkspace({}, setWorkspace({
+      forge: { type: 'gitlab', account: 'octo-work' }, tracker: { type: 'github-issues', repo: 'acme/tracker', account: 'octo-bot' },
+    }));
+    const result = await audit(root, { activeLoginFn: () => { asked++; return 'octo-personal'; } });
+    assertEq(warnings(result).map((f) => f.message), [
+      "gh's active account is octo-personal; this workspace runs as octo-bot. "
+        + "Ulysses uses octo-bot's token for its own calls and pushes, but a bare gh command here acts as octo-personal.",
+    ], 'with one block refused, the sound one is compared on its own: the refused account is not named as one the workspace runs as');
+    assertEq(asked, 1, 'gh is asked for the sound block');
+    assertEq(result.summary.exitCode, 1, 'and the refusal still fails the audit');
+    cleanup(root);
+  }
+
   // Mismatch: gh's active account is none of the workspace's.
   {
     let asked = 0;
@@ -650,11 +683,77 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
       'the hint is one info on workspace.json under team identity, never marked "(from this update)"');
     assertEq(hints(result).map((f) => f.message), [
       "gh's active account is octo-personal here, but the roster gives alex the forge login alex-work — "
-        + 'when this workspace\'s repos belong to alex-work, set workspace.forge.account to "alex-work" '
-        + 'and its forge and tracker calls run as that account',
-    ], 'it names the user\'s roster entry — reached through an alias — both logins, and the setting');
+        + 'when this workspace\'s repos belong to alex-work, set workspace.forge.account to "alex-work", '
+        + 'so that its forge calls run as that account',
+    ], 'it names the user\'s roster entry — reached through an alias — both logins, and the setting, for the forge alone with no GitHub tracker');
     assertEq(asked, 1, "gh's active account is read once");
     assertEq(result.summary.exitCode, 0, 'an info does not fail the audit');
+    cleanup(root);
+  }
+  // The tracker sets its own identity, so with a github-issues tracker the
+  // hint names its setting too — for a GitLab tracker, which takes no
+  // account, it does not.
+  {
+    const root = withTeam(ALEX, 'alex', { tracker: { type: 'github-issues', repo: 'acme/tracker' } });
+    const result = await audit(root, { activeLoginFn: () => 'octo-personal' });
+    assertEq(hints(result).map((f) => f.message), [
+      "gh's active account is octo-personal here, but the roster gives alex the forge login alex-work — "
+        + 'when this workspace\'s repos belong to alex-work, set workspace.forge.account to "alex-work", '
+        + 'and workspace.tracker.account to "alex-work" too when the tracker repo belongs to alex-work, '
+        + 'so that its forge and issue calls run as that account',
+    ], 'with a github-issues tracker the hint names workspace.tracker.account beside workspace.forge.account');
+    cleanup(root);
+  }
+  {
+    const root = withTeam({ alex: { forge: ['alex-work', 'alex-alt'] } }, 'alex', { tracker: { type: 'github-issues', repo: 'acme/tracker' } });
+    const result = await audit(root, { activeLoginFn: () => 'octo-personal' });
+    assertEq(hints(result).map((f) => f.message), [
+      "gh's active account is octo-personal here, but the roster gives alex the forge logins alex-work, alex-alt — "
+        + 'when this workspace\'s repos belong to one of them, set workspace.forge.account to it, '
+        + 'and workspace.tracker.account to it too when the tracker repo belongs to one of them, '
+        + 'so that its forge and issue calls run as that account',
+    ], 'with several logins on the entry the hint offers the choice for both settings');
+    cleanup(root);
+  }
+  {
+    const root = withTeam(ALEX, 'alex', { tracker: { type: 'gitlab-issues', repo: 'acme/tracker' } });
+    const hintsFound = (await audit(root, { activeLoginFn: () => 'octo-personal' })).issues.filter((f) => f.message.includes('workspace.forge.account'));
+    assertEq(hintsFound.map((f) => f.message.includes('workspace.tracker.account')), [false],
+      'a GitLab tracker takes no account, so its setting is not named');
+    cleanup(root);
+  }
+  // identityFindings warns when the forge login belongs to another member.
+  // The hint would say the same thing a second time, so when that warning is
+  // reported the hint is not added.
+  {
+    const root = withTeam({ alex: { forge: 'alex-work' }, sam: { forge: 'sam-work' } }, 'alex');
+    const result = await audit(root, {
+      offline: false, fetchFn: CURRENT, forgeLoginFn: () => 'sam-work', activeLoginFn: () => 'sam-work',
+    });
+    assertTrue(bySection(result, 'team').some((f) => f.severity === 'warning' && f.message.includes('signed in to the forge as "sam-work"')),
+      'this machine is reported as signed in as another member');
+    assertEq(hints(result), [], 'so the roster hint, the same fact over again, is left out');
+    cleanup(root);
+  }
+  {
+    const root = withTeam({ alex: { forge: 'alex-work' }, sam: { forge: 'sam-work' } }, 'alex');
+    const result = await audit(root, {
+      offline: false, fetchFn: CURRENT, forgeLoginFn: () => 'octo-personal', activeLoginFn: () => 'octo-personal',
+    });
+    assertTrue(!bySection(result, 'team').some((f) => f.message.includes('signed in to the forge')),
+      'control: a forge login that is nobody\'s on the roster is no other member\'s, and is not reported as one');
+    assertEq(hints(result).map((f) => f.severity), ['info'], 'and then the hint is given');
+    cleanup(root);
+  }
+  {
+    // --offline does not read the forge login, so no warning says the
+    // machine is signed in as another member: nothing has been reported that
+    // the hint would repeat, and it stands on its own.
+    const root = withTeam({ alex: { forge: 'alex-work' }, sam: { forge: 'sam-work' } }, 'alex');
+    const result = await audit(root, { activeLoginFn: () => 'sam-work' });
+    assertTrue(!bySection(result, 'team').some((f) => f.message.includes('signed in to the forge')),
+      'offline, the other-member warning is not reported');
+    assertEq(hints(result).map((f) => f.severity), ['info'], 'so the hint is not held back for repeating it');
     cleanup(root);
   }
   // Each quiet case with the logins it needs: gh is asked only where there
@@ -674,12 +773,23 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
     ['the tracker has a writeIdentity', () => [withTeam(ALEX, 'alex', { tracker: { type: 'github-issues', repo: 'acme/tracker', writeIdentity: { tokenCommand: ['node', 'mint.mjs'] } } }), () => 'octo-personal', 0]],
     ['the forge is switched off', () => [withTeam(ALEX, 'alex', { forge: false }), () => 'octo-personal', 0]],
     ['the forge is GitLab\'s', () => [withTeam(ALEX, 'alex', { forge: { type: 'gitlab', host: 'gitlab.example.com' } }), () => 'octo-personal', 0]],
+    ['the forge names a self-managed GitLab host and no type', () => [withTeam(ALEX, 'alex', { forge: { host: 'gitlab.example.com' } }), () => 'octo-personal', 0]],
   ]) {
     const [root, answer, wantedAsks] = build();
     let asked = 0;
     const result = await audit(root, { activeLoginFn: () => { asked++; return answer(); } });
     assertEq(hints(result), [], `${why}: no roster hint`);
     assertEq(asked, wantedAsks, `${why}: gh is asked ${wantedAsks} time(s)`);
+    cleanup(root);
+  }
+  // A GitHub forge with no type — the common shape — still gets the hint
+  // over a GitLab tracker: only the forge's own setting is GitHub's.
+  {
+    const root = withTeam(ALEX, 'alex', { forge: {}, tracker: { type: 'gitlab-issues', repo: 'acme/tracker' } });
+    let asked = 0;
+    const result = await audit(root, { activeLoginFn: () => { asked++; return 'octo-personal'; } });
+    assertEq(hints(result).map((f) => f.severity), ['info'], 'an untyped forge block is not a GitLab host');
+    assertEq(asked, 1, 'and gh is asked');
     cleanup(root);
   }
 }

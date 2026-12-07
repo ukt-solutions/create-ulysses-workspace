@@ -458,14 +458,26 @@ export function readForgeLogin(ws = {}, { spawnFn = nodeSpawnSync, timeoutMs = 5
 
 // ---------- the gh account a workspace runs as ----------
 
-// A GitHub login: letters and digits with single hyphens between them, at
-// most 39 characters — the shape GitHub itself requires of a username. An
-// `account` setting must be one, and so must an answer from gh before it is
-// repeated to anyone. A login cannot begin with a hyphen, so it can never
-// read as a flag on gh's command line; it cannot be an underscore-bearing
-// or 40-character token either.
+// The shapes of GitHub's own tokens: the classic 40 hex characters, and the
+// prefixed ones. No login has either — a plain username is at most 39
+// characters, a managed user's carries an underscore, and the shortcode that
+// ends it is short — so refusing them here costs no login.
+const GITHUB_TOKEN_SHAPES = [/^[0-9a-f]{40}$/, /^(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}$/];
+
+// A GitHub login: a letter or a digit first, then letters, digits,
+// underscores and single hyphens, and no hyphen last, at most 100
+// characters. That is the shape GitHub requires of a username, and of the
+// login of a managed user — the handle, an underscore and the enterprise's
+// shortcode, as alice_acme — so an underscore may follow the first character
+// and the cap leaves room for both. An `account` setting must be a login,
+// and so must an answer from gh before it is repeated to anyone. A login
+// cannot begin with a hyphen, so it can never read as a flag on gh's command
+// line, and none is shaped like a token, so a token pasted as an account or
+// printed where a login was asked for is refused.
 export function isGitHubLogin(value) {
-  return typeof value === 'string' && value.length <= 39 && /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(value);
+  return typeof value === 'string' && value.length <= 100
+    && /^[A-Za-z0-9](?:[A-Za-z0-9_]|-(?=[A-Za-z0-9_]))*$/.test(value)
+    && !GITHUB_TOKEN_SHAPES.some((shape) => shape.test(value));
 }
 
 // How long gh may take to answer from its config file before the answer is

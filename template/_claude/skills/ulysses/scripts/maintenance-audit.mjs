@@ -74,7 +74,9 @@
 //                         with it. No roster, no checks — one ✓ line says so.
 //                         With no account set anywhere and a forge login on
 //                         workspace.user's entry that gh does not have
-//                         active, one info hints at workspace.forge.account
+//                         active, one info hints at workspace.forge.account,
+//                         and at workspace.tracker.account over a
+//                         github-issues tracker
 //
 // Severity, and what each means for the exit code:
 //   issue   — broken references, unparseable files, structural violations:
@@ -415,13 +417,18 @@ export async function runAudit({
   // A malformed writeIdentity or account (gh:254, gh:278) stops every forge
   // or tracker operation at adapter construction — failing closed by design
   // — so the audit names it before the next /complete-work runs into it.
+  // The block's type is workspace.json's alone here: a GitLab type an
+  // adapter would infer from a repo's origin is not read, so an account on
+  // such a forge passes this check and is refused when the forge is built.
   const blockOf = (kind) => (ws[kind] && typeof ws[kind] === 'object' ? ws[kind] : null);
   const forge = blockOf('forge');
   const tracker = blockOf('tracker');
+  const refused = new Set();
   for (const kind of ['forge', 'tracker']) {
     try {
       identityFor(blockOf(kind) ?? undefined, kind);
     } catch (err) {
+      refused.add(kind);
       add('structure', 'issue', 'workspace.json', `${err.message} — every ${kind} operation refuses until it is fixed`);
     }
   }
@@ -433,8 +440,10 @@ export async function runAudit({
   // its own identity — the tracker takes nothing from the forge — so a forge
   // account over a GitHub tracker with no identity of its own leaves the
   // issue operations on the active account. Both are warnings: nothing is
-  // broken until a call is made that the active account cannot make.
-  const accounts = workspaceAccounts(wsConfig);
+  // broken until a call is made that the active account cannot make. A block
+  // that refused above takes part in neither: its account is not one the
+  // workspace runs as, and the issue has said all there is to say about it.
+  const accounts = workspaceAccounts(wsConfig).filter((a) => !refused.has(a.kind));
   if (accounts.length > 0) {
     const mismatch = accountMismatchLine(accounts, ghAccount());
     if (mismatch) add('structure', 'warning', 'workspace.json', mismatch, { noFromUpdate: true });
@@ -1244,35 +1253,54 @@ export async function runAudit({
     } catch {
       // No settings.local.json is the setup hint's business, not this section's.
     }
+    // Whether this machine has been reported as signed in as another
+    // member: the roster hint below would then say the same thing again.
+    let signedInAsAnotherMember = false;
     if (localUser) {
       const forgeLogin = offline ? null : forgeLoginFn(ws);
       const gitEmail = readGitEmail(identityRoot);
       for (const f of identityFindings(roster, { user: localUser, forgeLogin, gitEmail })) {
+        if (f.code === 'forge-mismatch') signedInAsAnotherMember = true;
         add('team', f.severity, '.claude/settings.local.json', f.message, { noFromUpdate: true });
       }
     }
     // A person with two GitHub accounts may have this workspace's repos on
     // the one gh does not have active, and no `account` for it. When the
     // roster gives workspace.user a forge login that is not the active
-    // account, one info line points at workspace.forge.account — a hint, not
-    // drift: each account may be exactly where it belongs. Nothing is said
-    // where the setting could not be taken — a block already has an account
-    // or a writeIdentity, which an account cannot accompany, or the forge is
-    // off or GitLab's — nor where there is nothing to go on: no roster entry
-    // for this user, no forge login in it, or no active login to read.
+    // account, one info line points at workspace.forge.account — and, over a
+    // github-issues tracker, at workspace.tracker.account, which the tracker
+    // sets for itself. It is a hint, not drift: each account may be exactly
+    // where it belongs. Nothing is said where the setting could not be
+    // taken — a block already has an account or a writeIdentity, which an
+    // account cannot accompany, or the forge is off or GitLab's, by its type
+    // or by a `host` with no type, which names a self-managed one — nor where
+    // there is nothing to go on: no roster entry for this user, no forge
+    // login in it, no active login to read, or a machine already reported as
+    // signed in as another member, which is another problem and has had its
+    // warning.
     const member = localUser ? lookup(roster, localUser)?.member ?? null : null;
+    const forgeType = typeof forge?.type === 'string' && forge.type ? forge.type : null;
+    const forgeIsGitLab = forgeType === 'gitlab'
+      || (forgeType === null && typeof forge?.host === 'string' && forge.host !== '');
     const noAccount = forge?.account == null && tracker?.account == null;
-    if (noAccount && member?.forge.length > 0
+    if (!signedInAsAnotherMember && noAccount && member?.forge.length > 0
       && forge?.writeIdentity == null && tracker?.writeIdentity == null
-      && ws.forge !== false && forge?.type !== 'gitlab') {
+      && ws.forge !== false && !forgeIsGitLab) {
       const active = ghAccount();
       if (active && memberByForge(roster, active) !== member) {
-        const [only, ...others] = member.forge;
-        const whose = others.length === 0
-          ? `the forge login ${only} — when this workspace's repos belong to ${only}, set workspace.forge.account to "${only}"`
-          : `the forge logins ${member.forge.join(', ')} — when this workspace's repos belong to one of them, set workspace.forge.account to it`;
+        const [only, ...more] = member.forge;
+        const [logins, chosen] = more.length === 0
+          ? [`the forge login ${only}`, `"${only}"`]
+          : [`the forge logins ${member.forge.join(', ')}`, 'it'];
+        const belongTo = more.length === 0 ? only : 'one of them';
+        const githubTracker = tracker?.type === 'github-issues';
+        const trackerSetting = githubTracker
+          ? `, and workspace.tracker.account to ${chosen} too when the tracker repo belongs to ${belongTo}`
+          : '';
         add('team', 'info', 'workspace.json',
-          `gh's active account is ${active} here, but the roster gives ${member.key} ${whose} and its forge and tracker calls run as that account`,
+          `gh's active account is ${active} here, but the roster gives ${member.key} ${logins} — `
+            + `when this workspace's repos belong to ${belongTo}, set workspace.forge.account to ${chosen}${trackerSetting}, `
+            + `so that its ${githubTracker ? 'forge and issue' : 'forge'} calls run as that account`,
           { noFromUpdate: true });
       }
     }

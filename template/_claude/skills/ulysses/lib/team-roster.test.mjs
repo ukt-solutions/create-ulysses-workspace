@@ -346,14 +346,37 @@ const roster = normalizeRoster(TEAM);
 // ---------- the gh account a workspace runs as (gh:278) ----------
 
 // A GitHub login is what `account` takes and what gh's answer has to look
-// like: letters and digits with single hyphens between them, at most 39
-// characters. A leading hyphen could read as a flag, so it is not one.
+// like. It begins with a letter or a digit and goes on with letters, digits,
+// underscores and single hyphens, and it does not end in a hyphen: the shape
+// GitHub requires of a username, and of the login of a managed user, which
+// is the handle, an underscore and the enterprise's shortcode (alice_acme).
+// So an underscore may follow the first character, and 100 characters fit.
+// Neither an empty string nor a value of another type is a login; a caller
+// reads null and undefined as "no account".
 {
-  for (const login of ['octocat', 'octo-cat', 'a', 'A1-b2', 'a'.repeat(39)]) {
+  for (const login of [
+    'octocat', 'octo-cat', 'a', 'A1-b2', 'a'.repeat(100),
+    'alice_acme', 'a_b-c_d', 'alice_acme-2', 'alice__acme', 'alice_acme_',
+  ]) {
     assert(isGitHubLogin(login), `${login} is a GitHub login`);
   }
-  for (const notLogin of ['', '-x', 'x-', 'a--b', 'octo cat', 'octo_work', 'a'.repeat(40), ' token\n', 42, null, undefined, ['octocat']]) {
+  for (const notLogin of [
+    '', '   ', '-x', 'x-', 'alice_acme-', 'a--b', 'a_--b', '_alice', 'octo cat', '/octo', 'a'.repeat(101), ' token\n',
+    42, null, undefined, false, true, ['octocat'], { login: 'octocat' },
+  ]) {
     assert(!isGitHubLogin(notLogin), `${JSON.stringify(notLogin)} is not a GitHub login`);
+  }
+  // No login is shaped like one of GitHub's tokens — the classic 40 hex
+  // characters, or the ghp_, gho_, ghu_, ghs_, ghr_ and github_pat_ prefixes
+  // — so one pasted as an account, or printed where a login was asked for,
+  // is refused like any other value that is not a login.
+  for (const token of [
+    '0123456789abcdef0123456789abcdef01234567',
+    'ghp_'.padEnd(40, 'aB9'),
+    'ghs_'.padEnd(40, 'aB9'),
+    'github_pat_'.padEnd(93, 'aB9_'),
+  ]) {
+    assert(!isGitHubLogin(token), `a token is not a login: ${token.slice(0, 11)}…`);
   }
 }
 
@@ -385,17 +408,19 @@ const roster = normalizeRoster(TEAM);
     null, 'a gh that cannot start is null');
   assertEq(readActiveGhLogin({ spawnFn: () => { throw new Error('ENOENT'); } }), null, 'a spawn that throws is null');
   // gh is asked for a login and prints one. Anything else it might print —
-  // a token (classic ones are 40 characters, and `account` cannot be one), a
-  // second line, a sentence — is not echoed into a session's context.
+  // a token, which never has a login's shape; more than a login's 100
+  // characters; a second line; a sentence — is not echoed into a session's
+  // context.
   for (const out of [
     '0123456789abcdef0123456789abcdef01234567\n',
-    'x'.repeat(40) + '\n',
-    'octo-work\nother\n',
-    'octo work\n',
+    'ghp_'.padEnd(40, 'aB9') + '\n',
+    'x'.repeat(101) + '\n',
+    'alice_acme\nother\n',
     'not logged in to any GitHub account: please run `gh auth login`\n',
   ]) {
     assertEq(readActiveGhLogin({ spawnFn: answering(0, out) }), null, `an answer that is not one login is never echoed: ${JSON.stringify(out.slice(0, 24))}`);
   }
+  assertEq(readActiveGhLogin({ spawnFn: answering(0, 'alice_acme\n') }), 'alice_acme', 'and the login of a managed user is one');
 }
 
 console.log('');

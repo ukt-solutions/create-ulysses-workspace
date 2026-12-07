@@ -367,7 +367,7 @@ function pushEnvFor(config, cwd, { spawnFn = spawnSync } = {}) {
   if (config?.type === 'gitlab') return undefined;
   if (identity?.operations !== 'all') return undefined;
   const env = { ...process.env };
-  const token = mintToken(identity.tokenCommand, { cwd, spawnFn });
+  const token = mintToken(identity.tokenCommand, { cwd, spawnFn, label: identity.label });
   for (const v of TOKEN_VARS.gh) env[v] = token;
   return env;
 }

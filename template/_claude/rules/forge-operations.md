@@ -67,7 +67,9 @@ adapter runs under it. A block gives one of them, never both: they answer the sa
 `gh` can be logged in to several GitHub accounts at once, but one of them is active at a time and
 any session may switch it with `gh auth switch`. A workspace whose repos belong to another of them
 fails with a 403 or a 404 for as long as that one is not active. `account` names the login the
-workspace runs as:
+workspace runs as. A GitHub login begins with a letter or a digit and goes on with letters, digits,
+underscores and single hyphens, and it does not end in a hyphen: `octo-work`, or `alice_acme` as
+GitHub Enterprise Managed Users spell theirs, with the enterprise's shortcode after the handle.
 
 ```json
 "forge": { "type": "github", "account": "octo-work" },
@@ -86,11 +88,15 @@ workspace runs as:
   a `github-issues` tracker has neither an `account` nor a `writeIdentity`.
 - It is GitHub-only. On a GitLab block it is refused — in a mixed workspace, on each GitLab repo,
   since the repo's origin makes its block GitLab's — and `writeIdentity` with a `tokenCommand` is
-  the way there. A value that is not a GitHub login, an `account` beside a `writeIdentity`, and an
-  `account` on a GitLab block each stop every operation of that adapter with an error naming the
-  field. `/maintenance` reports them.
-- `gh` has to be logged in to the account on the machine (`gh auth login`), on a version that has
-  `gh auth token --user`. An account `gh` is not logged in as fails closed, with `gh`'s own message.
+  the way there. A value that is not a GitHub login, a token pasted where one goes included, an
+  `account` beside a `writeIdentity`, and an `account` on a GitLab block each stop every operation
+  of that adapter with an error naming the field. `/maintenance` reports them, from
+  `workspace.json` alone: an `account` on a forge whose GitLab type only the origin gives passes
+  the audit, and is refused when the forge is built.
+- `gh` has to be installed, 2.40 or later, and logged in to the account on the machine
+  (`gh auth login`). An account `gh` is not logged in as fails closed, with `gh`'s own message under
+  the name of the setting: `workspace.forge.account: token command 'gh' failed with exit 1: … — the
+  gh CLI must be installed, be version 2.40 or later, and be logged in to octo-work`.
 - At each session start, when an `account` is set, the hook compares it with `gh`'s active account,
   read offline from `gh`'s config, and adds one line when they differ:
 
@@ -169,7 +175,9 @@ trust level of a hook. The token reaches a child process only in its environment
 `GH_ENTERPRISE_TOKEN`, or `GITLAB_TOKEN`), never in argv, a log or a file.
 
 The token command fails closed. A command that fails, times out or prints nothing stops the
-operation with its error. `task-pr.mjs` mints a token before its first push (`--create`) and
+operation with its error, which begins with the setting the identity came from, such as
+`workspace.tracker.writeIdentity`, and never carries the token or the command's output.
+`task-pr.mjs` mints a token before its first push (`--create`) and
 before its first merge (`--merge`), so a broken command stops a task before it is half-done. Never
 work around a refusal by running the operation as yourself. Fix the command, or ask the person. A
 malformed block stops every operation of that adapter, and `/maintenance` reports it.
