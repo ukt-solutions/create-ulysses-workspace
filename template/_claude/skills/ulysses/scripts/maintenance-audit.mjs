@@ -29,7 +29,13 @@
 //                         lifecycle, decided by the sessions directory alone,
 //                         and one info line for each workspace.disabledHooks
 //                         name that matches no shipped hook — an entry that
-//                         switches nothing off
+//                         switches nothing off. The gh account a workspace
+//                         runs as (workspace.forge.account,
+//                         workspace.tracker.account, gh:278): one that
+//                         refuses is an issue, like a malformed writeIdentity;
+//                         gh's active account being none of them, or the
+//                         forge having one while a github-issues tracker has
+//                         no identity of its own, is a warning
 //   4. git              — launcher on its default branch with a clean tracked
 //                         tree. Audited from a linked worktree (a task
 //                         worktree), the launcher-level questions — the
@@ -65,7 +71,10 @@
 //                         folder belongs to a member (an alias's folder is
 //                         a split to merge), and this machine's
 //                         workspace.user, git email and forge login agree
-//                         with it. No roster, no checks — one ✓ line says so
+//                         with it. No roster, no checks — one ✓ line says so.
+//                         With no account set anywhere and a forge login on
+//                         workspace.user's entry that gh does not have
+//                         active, one info hints at workspace.forge.account
 //
 // Severity, and what each means for the exit code:
 //   issue   — broken references, unparseable files, structural violations:
@@ -79,15 +88,20 @@
 // context-footprint.mjs (measure/readBudget/resolveImports) for sections 1
 // and 6, build-workspace-context.mjs (regenerateAll/fingerprint) for section
 // 5, lib/freshness.mjs (refreshIfStale) for section 7, lib/team-roster.mjs
-// for section 8. Subprocesses run with an argv array: git throughout, and
-// the forge CLI (gh or glab) once, for section 8's login lookup.
+// for section 8 and the account checks. Subprocesses run with an argv array:
+// git throughout, gh once from its config file for the account checks, and
+// the forge CLI (gh or glab) once over the network, for section 8's login
+// lookup.
 //
 // Two checks use the network, and --offline skips both. Section 7 asks the
 // npm registry, and refreshIfStale also rewrites the
 // local-only-template-freshness.md banner and the version cache, the same
 // writes /maintenance section 7 has always made. Section 8 asks the forge
 // who this machine is signed in as, and only when there is a roster and a
-// workspace.user to compare it with.
+// workspace.user to compare it with. The account checks ask gh only for the
+// account it has active (`gh config get`, read from its config file), which
+// is no network read, so --offline keeps them. gh is asked at most once a
+// run, and only when something is there to compare the answer with.
 //
 // Usage:
 //   node maintenance-audit.mjs [--root <dir>] [--json] [--offline]
@@ -124,7 +138,7 @@ import {
 } from './build-workspace-context.mjs';
 import { hashBytes, readBaseline } from './template-baseline.mjs';
 import { readTemplateModifications } from './template-modifications.mjs';
-import { parseWriteIdentity } from './write-identity.mjs';
+import { identityFor } from './write-identity.mjs';
 import { refreshIfStale } from '../lib/freshness.mjs';
 import { channelOf } from '../lib/registry-check.mjs';
 import { parseSessionContent } from '../lib/session-frontmatter.mjs';
@@ -136,6 +150,12 @@ import {
   listTeamFolders,
   readGitEmail,
   readForgeLogin,
+  readActiveGhLogin,
+  isGitHubLogin,
+  lookup,
+  memberByForge,
+  workspaceAccounts,
+  accountMismatchLine,
 } from '../lib/team-roster.mjs';
 
 function isMainModule(metaUrl) {
@@ -253,7 +273,9 @@ function extractHeadingSection(text, heading) {
  * Run the audit. Returns { issues, summary }; throws only on filesystem
  * errors that make the whole run impossible, never for what it finds.
  * fetchFn/nowFn are injectable so tests never touch the network or the wall
- * clock.
+ * clock, and forgeLoginFn/activeLoginFn so they never ask a forge CLI:
+ * activeLoginFn answers gh's active GitHub login, or null when there is none
+ * to read.
  */
 export async function runAudit({
   root = '.',
@@ -262,6 +284,7 @@ export async function runAudit({
   fetchFn = fetch,
   nowFn = () => new Date(),
   forgeLoginFn = (wsCfg) => readForgeLogin(wsCfg),
+  activeLoginFn = () => readActiveGhLogin(),
 } = {}) {
   const absRoot = resolve(root);
   const changedSet = new Set(changed.map((c) => toRootRelative(absRoot, c)));
@@ -306,6 +329,22 @@ export async function runAudit({
   const reposManifest = wsConfig?.repos && typeof wsConfig.repos === 'object' ? wsConfig.repos : {};
   const wcDir = typeof ws.workspaceContextDir === 'string' && ws.workspaceContextDir ? ws.workspaceContextDir : 'workspace-context';
   const sessionsDir = typeof ws.workSessionsDir === 'string' && ws.workSessionsDir ? ws.workSessionsDir : 'work-sessions';
+
+  // gh's active account (gh:278): read at most once a run, and only when a
+  // check has something to compare it with — an account in workspace.json,
+  // or a roster entry holding a forge login. It is a fact about this
+  // machine, so nothing that rests on it is "(from this update)".
+  let ghAccountRead = false;
+  let ghAccountLogin = null;
+  const ghAccount = () => {
+    if (!ghAccountRead) {
+      ghAccountRead = true;
+      let login = null;
+      try { login = activeLoginFn(); } catch { /* an answer that cannot be had is no account */ }
+      ghAccountLogin = isGitHubLogin(login) ? login : null;
+    }
+    return ghAccountLogin;
+  };
 
   const git = (args) => spawnSync('git', args, { cwd: absRoot, encoding: 'utf8' });
   const gitInfo = (() => {
@@ -373,16 +412,38 @@ export async function runAudit({
   const HOUSEKEEPING_FILES = new Set(['.gitkeep', '.keep', '.DS_Store', 'Thumbs.db']);
 
   if (!existsSync(wsJsonPath)) add('structure', 'issue', 'workspace.json', 'workspace.json is missing');
-  // A malformed writeIdentity (gh:254) stops every forge or tracker
-  // operation at adapter construction — failing closed by design — so the
-  // audit names it before the next /complete-work runs into it.
+  // A malformed writeIdentity or account (gh:254, gh:278) stops every forge
+  // or tracker operation at adapter construction — failing closed by design
+  // — so the audit names it before the next /complete-work runs into it.
+  const blockOf = (kind) => (ws[kind] && typeof ws[kind] === 'object' ? ws[kind] : null);
+  const forge = blockOf('forge');
+  const tracker = blockOf('tracker');
   for (const kind of ['forge', 'tracker']) {
-    const block = ws[kind] && typeof ws[kind] === 'object' ? ws[kind].writeIdentity : undefined;
     try {
-      parseWriteIdentity(block, kind);
+      identityFor(blockOf(kind) ?? undefined, kind);
     } catch (err) {
       add('structure', 'issue', 'workspace.json', `${err.message} — every ${kind} operation refuses until it is fixed`);
     }
+  }
+  // The gh account a workspace runs as (gh:278). gh keeps one active
+  // account per machine and any session may switch it, so an account is
+  // worth comparing with the active one: when they differ Ulysses still runs
+  // as the account, but a bare gh command in a chat does not, and the 403
+  // or 404 that follows reads as a permission problem. And each block sets
+  // its own identity — the tracker takes nothing from the forge — so a forge
+  // account over a GitHub tracker with no identity of its own leaves the
+  // issue operations on the active account. Both are warnings: nothing is
+  // broken until a call is made that the active account cannot make.
+  const accounts = workspaceAccounts(wsConfig);
+  if (accounts.length > 0) {
+    const mismatch = accountMismatchLine(accounts, ghAccount());
+    if (mismatch) add('structure', 'warning', 'workspace.json', mismatch, { noFromUpdate: true });
+  }
+  const forgeAccount = accounts.find((a) => a.kind === 'forge')?.account;
+  if (forgeAccount && tracker?.type === 'github-issues' && tracker.account == null && tracker.writeIdentity == null) {
+    add('structure', 'warning', 'workspace.json',
+      `workspace.forge.account is "${forgeAccount}" but the tracker has neither account nor writeIdentity, so its issue operations still run as gh's active account `
+      + `— set workspace.tracker.account to the account the tracker repo belongs to ("${forgeAccount}" when it is the same one)`);
   }
   if (!existsSync(join(absRoot, 'CLAUDE.md'))) {
     add('structure', 'issue', 'CLAUDE.md', 'CLAUDE.md is missing — cross-reference checks skipped');
@@ -1188,6 +1249,31 @@ export async function runAudit({
       const gitEmail = readGitEmail(identityRoot);
       for (const f of identityFindings(roster, { user: localUser, forgeLogin, gitEmail })) {
         add('team', f.severity, '.claude/settings.local.json', f.message, { noFromUpdate: true });
+      }
+    }
+    // A person with two GitHub accounts may have this workspace's repos on
+    // the one gh does not have active, and no `account` for it. When the
+    // roster gives workspace.user a forge login that is not the active
+    // account, one info line points at workspace.forge.account — a hint, not
+    // drift: each account may be exactly where it belongs. Nothing is said
+    // where the setting could not be taken — a block already has an account
+    // or a writeIdentity, which an account cannot accompany, or the forge is
+    // off or GitLab's — nor where there is nothing to go on: no roster entry
+    // for this user, no forge login in it, or no active login to read.
+    const member = localUser ? lookup(roster, localUser)?.member ?? null : null;
+    const noAccount = forge?.account == null && tracker?.account == null;
+    if (noAccount && member?.forge.length > 0
+      && forge?.writeIdentity == null && tracker?.writeIdentity == null
+      && ws.forge !== false && forge?.type !== 'gitlab') {
+      const active = ghAccount();
+      if (active && memberByForge(roster, active) !== member) {
+        const [only, ...others] = member.forge;
+        const whose = others.length === 0
+          ? `the forge login ${only} — when this workspace's repos belong to ${only}, set workspace.forge.account to "${only}"`
+          : `the forge logins ${member.forge.join(', ')} — when this workspace's repos belong to one of them, set workspace.forge.account to it`;
+        add('team', 'info', 'workspace.json',
+          `gh's active account is ${active} here, but the roster gives ${member.key} ${whose} and its forge and tracker calls run as that account`,
+          { noFromUpdate: true });
       }
     }
   }

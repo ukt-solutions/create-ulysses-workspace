@@ -1,12 +1,15 @@
-// Forge and tracker calls under a configured identity (gh:254, gh:281).
+// Forge and tracker calls under a configured identity (gh:254, gh:281, gh:278).
 //
 // Every forge and tracker call runs `gh` or `glab` as whoever is logged in.
 // On a repo whose default branch requires an approving review, that defeats
 // the review: nobody may approve a PR they authored, and history credits a
-// person with changes an AI wrote. `writeIdentity`, set on workspace.forge
-// and/or workspace.tracker, names a command that prints a token for another
-// identity — a GitHub App installation token, a bot account's token — and
-// the adapter operations to run under it, either a list:
+// person with changes an AI wrote. Two settings on workspace.forge and
+// workspace.tracker name another identity to run as, and how much of the
+// adapter runs under it.
+//
+// `writeIdentity` names a command that prints a token for the identity — a
+// GitHub App installation token, a bot account's token — and the adapter
+// operations to run under it, either a list:
 //
 //   "writeIdentity": {
 //     "tokenCommand": ["node", "tools/mint-token.mjs"],
@@ -18,6 +21,22 @@
 // read: there the reads that come before a write — finding a PR, reading its
 // checks, getting an issue — would fail as the person, and the identity is
 // simply who the workspace runs as.
+//
+// `account` is the shorthand for the common case, several GitHub accounts
+// logged in to one gh. gh keeps one of them active and any session may
+// switch it, so a workspace whose repos belong to another of them fails
+// with a 403 or a 404 whenever that one is active. An `account` names the
+// one the workspace runs as, a GitHub login, and stands for:
+//
+//   "writeIdentity": {
+//     "tokenCommand": ["gh", "auth", "token", "--user", "<account>"],
+//     "operations": "all"
+//   }
+//
+// gh prints that account's stored token and leaves the active account alone.
+// The two settings answer one question, so a block gives one of them, and
+// `account` is GitHub-only: `gh auth token` has no account to speak for on
+// GitLab. identityFor reads whichever a block gives.
 //
 // tokenCommand is an argv array, run without a shell (the same on Windows
 // and macOS), from the workspace root. Its stdout, trimmed, is the token,
@@ -33,7 +52,8 @@
 // It fails closed. A command that cannot start, exits non-zero or prints
 // nothing stops the call with an IdentityError carrying the command's
 // stderr, and never falls back to the logged-in account: a silent fallback
-// would switch the review control off without anyone noticing.
+// would switch the review control off without anyone noticing. An account gh
+// is not logged in as fails the same way, with gh's own message.
 //
 // A list defaults to the writes that author content: prCreate for a forge,
 // createIssue, comment and closeIssue for a tracker. prMerge stays with the
@@ -51,6 +71,7 @@
 import { spawnSync as nodeSpawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { isGitHubLogin } from '../lib/team-roster.mjs';
 
 // How long a token command may run before it counts as failed: long enough
 // for a network round trip to mint a token, short enough that a hung helper
@@ -120,6 +141,48 @@ export function parseWriteIdentity(block, kind) {
   return { tokenCommand: [...tokenCommand], operations: [...new Set(ops)] };
 }
 
+// The token command an `account` stands for: gh prints that account's
+// stored token, and the active account stays what it was.
+const accountTokenCommand = (account) => ['gh', 'auth', 'token', '--user', account];
+
+// The `type` that makes a block GitLab's, by kind: there `account` cannot
+// apply, since gh has no account to speak for on GitLab.
+const GITLAB_TYPE = { forge: 'gitlab', tracker: 'gitlab-issues' };
+
+/**
+ * The identity a forge or tracker block runs under: null when it gives
+ * neither setting, else what parseWriteIdentity returns — { tokenCommand,
+ * operations } — for the block that applies. kind is 'forge' or 'tracker',
+ * and config is workspace.forge or workspace.tracker, carrying the adapter's
+ * `type` where one is in effect.
+ *
+ * `account` stands for a writeIdentity of "all" whose token command is
+ * `gh auth token --user <account>`. It is checked before anything runs, and
+ * every refusal is an IdentityError naming the field, so a typo never leaves
+ * a call under the logged-in account:
+ *   - it must be a GitHub login;
+ *   - it is GitHub-only: on a GitLab block it is refused, and writeIdentity
+ *     with a tokenCommand is the way there;
+ *   - it cannot be given beside a writeIdentity — two answers to one
+ *     question. Which one was meant is not guessed.
+ * A null account, like a null writeIdentity, is no setting at all.
+ */
+export function identityFor(config, kind) {
+  const account = config?.account;
+  if (account === undefined || account === null) return parseWriteIdentity(config?.writeIdentity, kind);
+  const where = `workspace.${kind}.account`;
+  if (!isGitHubLogin(account)) {
+    throw new IdentityError(`${where} must be a GitHub login: letters and digits with single hyphens between them, as in "octocat" or "octo-cat"`);
+  }
+  if (config?.type === GITLAB_TYPE[kind]) {
+    throw new IdentityError(`${where} is GitHub-only, and this block is GitLab's — remove it here; writeIdentity with a tokenCommand is the way to run as another identity on GitLab`);
+  }
+  if (config?.writeIdentity !== undefined && config?.writeIdentity !== null) {
+    throw new IdentityError(`${where} and workspace.${kind}.writeIdentity are two answers to one question, which identity to run as — give one of them`);
+  }
+  return { tokenCommand: accountTokenCommand(account), operations: 'all' };
+}
+
 // The directory a token command runs from when the caller names none: the
 // nearest folder at or above the current directory that holds
 // workspace.json — the workspace root, where workspace.json's relative
@@ -150,21 +213,21 @@ export function mintToken(tokenCommand, { spawnFn = nodeSpawnSync, cwd = workspa
   const shown = `'${cmd}'`;
   if (res.error) {
     if (res.error.code === 'ETIMEDOUT') {
-      throw new IdentityError(`writeIdentity token command ${shown} did not finish within ${TOKEN_TIMEOUT_MS / 1000}s`);
+      throw new IdentityError(`token command ${shown} did not finish within ${TOKEN_TIMEOUT_MS / 1000}s`);
     }
-    throw new IdentityError(`writeIdentity token command ${shown} could not start: ${res.error.message}`
+    throw new IdentityError(`token command ${shown} could not start: ${res.error.message}`
       + ' (it runs without a shell, so a .cmd or .bat shim on Windows needs its interpreter, e.g. ["node", "script.mjs"])');
   }
   if (res.status !== 0) {
     const stderr = String(res.stderr ?? '').trim().slice(-500);
-    throw new IdentityError(`writeIdentity token command ${shown} failed with exit ${res.status}${stderr ? `: ${stderr}` : ''}`);
+    throw new IdentityError(`token command ${shown} failed with exit ${res.status}${stderr ? `: ${stderr}` : ''}`);
   }
   const token = String(res.stdout ?? '').trim();
   if (!token) {
-    throw new IdentityError(`writeIdentity token command ${shown} printed no token`);
+    throw new IdentityError(`token command ${shown} printed no token`);
   }
   if (/[\r\n]/.test(token)) {
-    throw new IdentityError(`writeIdentity token command ${shown} printed more than one line; it must print only the token`);
+    throw new IdentityError(`token command ${shown} printed more than one line; it must print only the token`);
   }
   return token;
 }

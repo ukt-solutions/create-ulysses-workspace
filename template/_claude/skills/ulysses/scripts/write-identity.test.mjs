@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 // Tests for writeIdentity (gh:254, gh:281): forge and tracker operations
 // under a configured token — the writes a list names, or "all" of them —
-// failing closed. An injected spawnFn stands in for the token command, gh
-// and glab — no subprocess runs.
+// failing closed; and for `account` (gh:278), the shorthand that names one
+// of the operator's own gh accounts and stands for such a block. An injected
+// spawnFn stands in for the token command, gh and glab, so no subprocess
+// runs — except in the last case, where a real gh, when one is installed,
+// is asked through a fixture config for the account the shorthand names.
 // Run: node template/_claude/skills/ulysses/scripts/write-identity.test.mjs
 import {
-  parseWriteIdentity, applyWriteIdentity, SYNC_FORMATTERS, mintToken, preflightWriteIdentity, workspaceRootFrom, IdentityError,
+  parseWriteIdentity, identityFor, applyWriteIdentity, SYNC_FORMATTERS, mintToken, preflightWriteIdentity, workspaceRootFrom, IdentityError,
 } from './write-identity.mjs';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -71,6 +75,48 @@ console.log('# parseWriteIdentity');
     'only the exact string is the whole surface: "all" inside a list is an unknown name');
   throws(() => parseWriteIdentity({ tokenCommand: TOKEN_CMD, operations: ['comment', 'claim'] }, 'tracker'),
     (e) => e instanceof IdentityError && /cannot include claim/.test(e.message), 'an explicit list holding claim is still refused');
+}
+
+console.log('# identityFor: account is shorthand for a writeIdentity that covers everything');
+{
+  const ACCOUNT_BLOCK = { tokenCommand: ['gh', 'auth', 'token', '--user', 'octo-work'], operations: 'all' };
+  assert(identityFor({}, 'forge') === null && identityFor(undefined, 'tracker') === null,
+    'no account and no writeIdentity is null — the adapter runs as the logged-in account');
+  const fromAccount = identityFor({ account: 'octo-work' }, 'forge');
+  assert(JSON.stringify(fromAccount) === JSON.stringify(ACCOUNT_BLOCK),
+    'an account is the gh command for its stored token, covering every operation');
+  assert(JSON.stringify(fromAccount) === JSON.stringify(parseWriteIdentity(ACCOUNT_BLOCK, 'forge')),
+    'and nothing more: exactly what the block it stands for parses to');
+  assert(JSON.stringify(identityFor({ type: 'github-issues', account: 'octo-work' }, 'tracker')) === JSON.stringify(fromAccount),
+    'a tracker takes an account the same way');
+  assert(identityFor({ account: 'octo-work', writeIdentity: null }, 'forge')?.operations === 'all',
+    'a null writeIdentity is no block, so the account alone stands');
+  assert(identityFor({ writeIdentity: { tokenCommand: TOKEN_CMD } }, 'forge')?.operations?.length === 1,
+    'a writeIdentity alone is still read as itself, list and all');
+  throws(() => identityFor({ account: 'octo-work', writeIdentity: { tokenCommand: TOKEN_CMD } }, 'forge'),
+    (e) => e instanceof IdentityError && /workspace\.forge\.account/.test(e.message) && /writeIdentity/.test(e.message),
+    'an account beside a writeIdentity is refused: two answers to one question');
+  throws(() => identityFor({ type: 'github-issues', account: 'octo-work', writeIdentity: { tokenCommand: TOKEN_CMD } }, 'tracker'),
+    (e) => e instanceof IdentityError && /workspace\.tracker\.account/.test(e.message),
+    'on a tracker alike, naming its own field');
+  // Not a GitHub login: empty, whitespace, a leading or trailing hyphen (a
+  // leading one could read as a flag), two in a row, a space, an underscore,
+  // and anything that is not a string at all.
+  for (const bad of ['', '   ', '-x', 'x-', 'a--b', 'octo cat', 'octo_work', '/octo', 42, true, ['octo-work'], { login: 'octo-work' }]) {
+    throws(() => identityFor({ account: bad }, 'forge'),
+      (e) => e instanceof IdentityError && /workspace\.forge\.account/.test(e.message) && /login/.test(e.message),
+      `account ${JSON.stringify(bad)} is refused as not a GitHub login`);
+  }
+  throws(() => identityFor({ type: 'gitlab', account: 'octo-work' }, 'forge'),
+    (e) => e instanceof IdentityError && /workspace\.forge\.account/.test(e.message) && /GitHub-only/.test(e.message)
+      && /writeIdentity/.test(e.message) && /tokenCommand/.test(e.message),
+    'an account on a GitLab forge is refused, naming the way on GitLab');
+  throws(() => identityFor({ type: 'gitlab-issues', account: 'octo-work' }, 'tracker'),
+    (e) => e instanceof IdentityError && /workspace\.tracker\.account/.test(e.message) && /GitHub-only/.test(e.message),
+    'and so is one on a GitLab tracker');
+  throws(() => identityFor({ writeIdentity: { tokenCommand: TOKEN_CMD, operations: ['prMerj'] } }, 'forge'),
+    (e) => e.code === 'IDENTITY_FAILED' && /unknown operation\(s\) prMerj/.test(e.message),
+    'a writeIdentity is validated through identityFor as it was by itself');
 }
 
 console.log('# mintToken fails closed without leaking the token');
@@ -400,6 +446,52 @@ console.log('# no writeIdentity: nothing changes');
   const forge = createForge({ type: 'github', repo: 'foo/bar' }, { spawnFn: spawn });
   await forge.prCreate({ title: 't', head: 'h', base: 'main' });
   assert(spawn.minted() === 0 && !writes(spawn, 'gh')[0].env, 'no token command runs and gh inherits the environment');
+}
+
+console.log('# with a real gh that knows two accounts: an account reads the other one\'s token and switches nothing (gh:278)');
+{
+  // gh's own config, with two accounts logged in to github.com and the first
+  // one active. The tokens are fixture strings — gh prints what it holds
+  // without using it — and the directory is temporary: nothing here touches
+  // the gh of the machine beyond asking it.
+  const PERSONAL = 'fixture-token-octo-personal';
+  const WORK = 'fixture-token-octo-work';
+  const ghConfig = realpathSync(mkdtempSync(join(tmpdir(), 'write-identity-gh-')));
+  writeFileSync(join(ghConfig, 'config.yml'), [
+    'git_protocol: https',
+    'hosts:',
+    '    github.com:',
+    '        git_protocol: https',
+    '        user: octo-personal',
+    '        users:',
+    '            octo-personal:',
+    `                oauth_token: ${PERSONAL}`,
+    '            octo-work:',
+    `                oauth_token: ${WORK}`,
+    '',
+  ].join('\n'));
+  const env = { ...process.env, GH_CONFIG_DIR: ghConfig };
+  delete env.GH_TOKEN;
+  delete env.GH_ENTERPRISE_TOKEN;
+  const gh = (args) => spawnSync('gh', args, { encoding: 'utf8', env, timeout: 5000 });
+  try {
+    const active = gh(['config', 'get', '-h', 'github.com', 'user']);
+    const work = gh(['auth', 'token', '--user', 'octo-work']);
+    if (active.error || active.stdout.trim() !== 'octo-personal' || work.error || work.status !== 0 || work.stdout.trim() !== WORK) {
+      console.log('  (skip: no gh here holds two accounts the way the fixture config does)');
+    } else {
+      // Only the token command reaches the real gh.
+      const realGh = (cmd, args, opts) => spawnSync(cmd, args, { ...opts, env });
+      const identity = identityFor({ account: 'octo-work' }, 'forge');
+      assert(mintToken(identity.tokenCommand, { cwd: ghConfig, spawnFn: realGh }) === WORK,
+        "the workspace account's stored token comes out — not the active account's");
+      assert(gh(['config', 'get', '-h', 'github.com', 'user']).stdout.trim() === 'octo-personal',
+        'and the active account is as it was: no switch');
+      throws(() => mintToken(['gh', 'auth', 'token', '--user', 'octo-wrok'], { cwd: ghConfig, spawnFn: realGh }),
+        (e) => e.code === 'IDENTITY_FAILED' && /octo-wrok/.test(e.message) && !e.message.includes(WORK) && !e.message.includes(PERSONAL),
+        'an account gh is not logged in as fails closed, with gh naming it and no token in the error');
+    }
+  } finally { rmSync(ghConfig, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

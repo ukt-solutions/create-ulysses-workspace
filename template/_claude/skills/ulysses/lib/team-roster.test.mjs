@@ -18,6 +18,8 @@ import {
   listTeamFolders,
   readGitEmail,
   readForgeLogin,
+  isGitHubLogin,
+  readActiveGhLogin,
 } from './team-roster.mjs';
 
 let failed = 0;
@@ -339,6 +341,61 @@ const roster = normalizeRoster(TEAM);
   assertEq(readGitEmail('/r', { spawnFn: failing }), null, 'no git email → null');
   const throwing = () => { throw new Error('ENOENT'); };
   assertEq(readForgeLogin({}, { spawnFn: throwing }), null, 'missing CLI → null');
+}
+
+// ---------- the gh account a workspace runs as (gh:278) ----------
+
+// A GitHub login is what `account` takes and what gh's answer has to look
+// like: letters and digits with single hyphens between them, at most 39
+// characters. A leading hyphen could read as a flag, so it is not one.
+{
+  for (const login of ['octocat', 'octo-cat', 'a', 'A1-b2', 'a'.repeat(39)]) {
+    assert(isGitHubLogin(login), `${login} is a GitHub login`);
+  }
+  for (const notLogin of ['', '-x', 'x-', 'a--b', 'octo cat', 'octo_work', 'a'.repeat(40), ' token\n', 42, null, undefined, ['octocat']]) {
+    assert(!isGitHubLogin(notLogin), `${JSON.stringify(notLogin)} is not a GitHub login`);
+  }
+}
+
+// readActiveGhLogin asks gh's config file — no network — for github.com's
+// active user, and answers null for anything that is not a login.
+{
+  const calls = [];
+  const answering = (status, stdout) => (cmd, args, opts) => {
+    calls.push({ cmd, args, opts });
+    return { status, stdout, stderr: '' };
+  };
+  assertEq(readActiveGhLogin({ spawnFn: answering(0, 'octo-work\n') }), 'octo-work', "gh's answer, trimmed, is the active login");
+  assertEq(readActiveGhLogin({ spawnFn: answering(0, 'octo-work\r\n') }), 'octo-work', 'a Windows line ending is trimmed the same');
+  assertEq(calls.map((c) => [c.cmd, ...c.args]), [
+    ['gh', 'config', 'get', '-h', 'github.com', 'user'],
+    ['gh', 'config', 'get', '-h', 'github.com', 'user'],
+  ], 'asked as an argv array: gh config get -h github.com user');
+  const opts = calls[0].opts;
+  assert(opts.timeout === 3000 && opts.windowsHide === true && opts.shell === false,
+    'bounded to three seconds, hidden on Windows, no shell');
+  readActiveGhLogin({ spawnFn: answering(0, 'octo-work\n'), timeoutMs: 250 });
+  assert(calls.at(-1).opts.timeout === 250, 'and the timeout is a parameter');
+  assertEq(readActiveGhLogin({ spawnFn: answering(0, '') }), null, 'signed out — an empty answer — is null');
+  assertEq(readActiveGhLogin({ spawnFn: answering(0, '  \n') }), null, 'whitespace alone is null');
+  assertEq(readActiveGhLogin({ spawnFn: answering(1, 'octo-work\n') }), null, 'a non-zero exit is null, whatever it printed');
+  assertEq(readActiveGhLogin({ spawnFn: () => ({ error: Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }), status: null, stdout: '' }) }),
+    null, 'a timeout is null');
+  assertEq(readActiveGhLogin({ spawnFn: () => ({ error: new Error('spawnSync gh ENOENT'), status: null, stdout: '' }) }),
+    null, 'a gh that cannot start is null');
+  assertEq(readActiveGhLogin({ spawnFn: () => { throw new Error('ENOENT'); } }), null, 'a spawn that throws is null');
+  // gh is asked for a login and prints one. Anything else it might print —
+  // a token (classic ones are 40 characters, and `account` cannot be one), a
+  // second line, a sentence — is not echoed into a session's context.
+  for (const out of [
+    '0123456789abcdef0123456789abcdef01234567\n',
+    'x'.repeat(40) + '\n',
+    'octo-work\nother\n',
+    'octo work\n',
+    'not logged in to any GitHub account: please run `gh auth login`\n',
+  ]) {
+    assertEq(readActiveGhLogin({ spawnFn: answering(0, out) }), null, `an answer that is not one login is never echoed: ${JSON.stringify(out.slice(0, 24))}`);
+  }
 }
 
 console.log('');

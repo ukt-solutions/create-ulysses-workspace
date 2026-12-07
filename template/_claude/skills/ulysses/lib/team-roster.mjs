@@ -22,9 +22,9 @@
 // a workspace without one behaves exactly as it did before. The roster adds
 // checks; it never gates anything.
 //
-// This module is pure apart from the three small readers at the bottom
-// (team-member folders, git email, forge login), which take injectable
-// spawn functions so tests never shell out.
+// This module is pure apart from the four small readers at the bottom
+// (team-member folders, git email, forge login, gh's active account), which
+// take injectable spawn functions so tests never shell out.
 
 import { existsSync, readdirSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
@@ -454,4 +454,98 @@ export function readForgeLogin(ws = {}, { spawnFn = nodeSpawnSync, timeoutMs = 5
   } catch {
     return null;
   }
+}
+
+// ---------- the gh account a workspace runs as ----------
+
+// A GitHub login: letters and digits with single hyphens between them, at
+// most 39 characters — the shape GitHub itself requires of a username. An
+// `account` setting must be one, and so must an answer from gh before it is
+// repeated to anyone. A login cannot begin with a hyphen, so it can never
+// read as a flag on gh's command line; it cannot be an underscore-bearing
+// or 40-character token either.
+export function isGitHubLogin(value) {
+  return typeof value === 'string' && value.length <= 39 && /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(value);
+}
+
+// How long gh may take to answer from its config file before the answer is
+// given up on. It takes about 30 ms; the bound is for a gh that hangs.
+const GH_CONFIG_TIMEOUT_MS = 3000;
+
+/**
+ * The login of gh's active account on github.com, or null when there is none
+ * to read: gh missing, failing, not answering within `timeoutMs`, or signed
+ * out.
+ *
+ * gh keeps one active account per host, and any session may switch it with
+ * `gh auth switch`, so this says who a bare gh command runs as right now.
+ * `gh config get` answers from gh's own config file — no network, no
+ * credential helper — which is what lets a session start ask, where
+ * readForgeLogin's `gh api user` would cost a round trip. The answer counts
+ * only when it is shaped like a login: gh is asked for a user name, and
+ * anything else it might print is not repeated.
+ */
+export function readActiveGhLogin({ spawnFn = nodeSpawnSync, timeoutMs = GH_CONFIG_TIMEOUT_MS } = {}) {
+  try {
+    const r = spawnFn('gh', ['config', 'get', '-h', 'github.com', 'user'], {
+      encoding: 'utf8', timeout: timeoutMs, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const login = r.status === 0 ? String(r.stdout || '').trim() : '';
+    return isGitHubLogin(login) ? login : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The accounts a workspace is set to run as: `account` on workspace.forge
+ * and on workspace.tracker, in that order and once per block, as
+ * [{ kind, account }]. An `account` that is not a GitHub login is left out:
+ * every adapter refuses it with an error naming the field, and a value of
+ * no known shape is not repeated into a session's context.
+ */
+export function workspaceAccounts(config) {
+  const workspace = config?.workspace;
+  const block = (value) => (value && typeof value === 'object' ? value : null);
+  const accounts = [];
+  for (const kind of ['forge', 'tracker']) {
+    const account = block(workspace?.[kind])?.account;
+    if (isGitHubLogin(account)) accounts.push({ kind, account });
+  }
+  return accounts;
+}
+
+/**
+ * The line that says gh's active account is none of the ones the workspace
+ * runs as — the same line for a session's context and for /maintenance — or
+ * null when it is one of them, when the workspace sets no account, or when
+ * no active login was read. Logins compare ignoring case, as GitHub treats
+ * them. Only a login is repeated — on either side of the comparison — and
+ * the line says what each account covers: Ulysses takes the workspace
+ * account's stored token for its own calls and pushes, but any bare gh
+ * command in the chat runs as the active one.
+ */
+export function accountMismatchLine(accounts, active) {
+  const set = accounts.filter((a) => isGitHubLogin(a.account));
+  if (!isGitHubLogin(active) || set.length === 0) return null;
+  if (set.some((a) => fold(a.account) === fold(active))) return null;
+  const byKind = new Map(set.map((a) => [a.kind, a.account]));
+  const forge = byKind.get('forge');
+  const tracker = byKind.get('tracker');
+  const [runsAs, uses] = forge && tracker && fold(forge) !== fold(tracker)
+    ? [`this workspace runs as ${forge} for its forge and as ${tracker} for its tracker`, 'Ulysses uses their tokens for its own calls and pushes']
+    : [`this workspace runs as ${forge ?? tracker}`, `Ulysses uses ${forge ?? tracker}'s token for its own calls and pushes`];
+  return `gh's active account is ${active}; ${runsAs}. ${uses}, but a bare gh command here acts as ${active}.`;
+}
+
+/**
+ * The line session-start adds for a workspace's accounts, or null. gh is
+ * asked for its active account only when the workspace has one to compare it
+ * with — a workspace that sets no `account` runs no gh here at all — and a
+ * gh that cannot answer adds nothing.
+ */
+export function accountLine(config, { spawnFn = nodeSpawnSync, timeoutMs = GH_CONFIG_TIMEOUT_MS } = {}) {
+  const accounts = workspaceAccounts(config);
+  if (accounts.length === 0) return null;
+  return accountMismatchLine(accounts, readActiveGhLogin({ spawnFn, timeoutMs }));
 }
