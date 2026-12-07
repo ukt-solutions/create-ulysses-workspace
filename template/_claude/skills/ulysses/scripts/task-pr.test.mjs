@@ -13,6 +13,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { run, parseArgs, parseForgeRemote, mergeModeFor, mergeApprovalFor } from './task-pr.mjs';
+import { sshHostname } from './merge-mode.mjs';
 import { createGitlabAdapter } from './forges/gitlab.mjs';
 import { createTaskWorktree, taskWorktreePath } from './task-worktree.mjs';
 import { reconcile, addTask } from './chat-record.mjs';
@@ -229,6 +230,58 @@ console.log('# parseForgeRemote shapes');
   assertEq(parseForgeRemote('/tmp/origin.git'), null, 'local path is not forge-hosted');
   assertEq(parseForgeRemote('file:///srv/bare/app.git'), null, 'file URL is not forge-hosted');
   assertEq(parseForgeRemote('git@gitlab.com:solo.git'), null, 'a namespace-less gitlab path is not forge-hosted');
+}
+
+console.log('# parseForgeRemote: SSH host aliases (gh:280)');
+{
+  // A fake `ssh -G`: maps an alias to the HostName its ~/.ssh/config gives
+  // it, echoes any other host back (what ssh -G does for an unconfigured
+  // host), and records what it was asked.
+  const asked = [];
+  const resolveHost = (h) => {
+    asked.push(h);
+    return { 'github-work': 'github.com', 'gl-corp': 'gitlab.example.com', 'box': 'box.internal' }[h] ?? h;
+  };
+  const gh = { owner: 'acme', name: 'app', slug: 'acme/app', host: 'github.com', forge: 'github' };
+  assertEq(parseForgeRemote('git@github-work:acme/app.git', { resolveHost }), gh,
+    'an scp-style alias for github.com parses as github.com');
+  assertEq(parseForgeRemote('ssh://git@github-work/acme/app.git', { resolveHost }), gh,
+    'an ssh:// alias for github.com parses as github.com');
+  assertEq(parseForgeRemote('git@gl-corp:team/sub/app.git', { hosts: ['gitlab.example.com'], resolveHost }),
+    { owner: 'team/sub', name: 'app', slug: 'team/sub/app', host: 'gitlab.example.com', forge: 'gitlab' },
+    'an alias for the configured self-managed GitLab host parses as gitlab');
+  assertEq(parseForgeRemote('git@gl-corp:team/app.git', { resolveHost }), null,
+    'an alias for an unconfigured GitLab host is still not forge-hosted');
+  assertEq(parseForgeRemote('git@box:acme/app.git', { resolveHost }), null,
+    'an alias for an unknown host is not forge-hosted');
+  assertEq(parseForgeRemote('git@github-work:acme/app.git', { resolveHost: () => null }), null,
+    'when ssh cannot resolve the alias, the remote is not forge-hosted (today\'s behaviour)');
+
+  asked.length = 0;
+  parseForgeRemote('git@github.com:acme/app.git', { resolveHost });
+  parseForgeRemote('https://github-work/acme/app.git', { resolveHost });
+  parseForgeRemote('/tmp/origin.git', { resolveHost });
+  assertEq(asked, [], 'a known host, an https URL and a local path never consult ssh');
+
+  asked.length = 0;
+  assertEq(parseForgeRemote('git@-oProxyCommand=x:acme/app.git', { resolveHost }), null,
+    'a host that would read as an ssh option is refused before ssh sees it');
+  assertEq(asked, [], 'the option-shaped host never reaches the resolver');
+}
+
+console.log('# sshHostname: reads the hostname line of `ssh -G`');
+{
+  const calls = [];
+  const spawnFn = (cmd, args) => {
+    calls.push([cmd, ...args]);
+    if (args[1] === 'github-work') return { status: 0, stdout: 'user git\nhostname github.com\nport 22\n' };
+    if (args[1] === 'broken') return { status: 255, stdout: '', stderr: 'bad config' };
+    return { error: new Error('spawn ssh ENOENT') };
+  };
+  assertEq(sshHostname('github-work', { spawnFn }), 'github.com', 'the hostname line is returned');
+  assertEq(calls[0], ['ssh', '-G', 'github-work'], 'ssh is run as `ssh -G <host>`');
+  assertEq(sshHostname('broken', { spawnFn }), null, 'a failing ssh resolves to null');
+  assertEq(sshHostname('missing', { spawnFn }), null, 'a missing ssh binary resolves to null');
 }
 
 console.log('# mergeModeFor: override, no origin, forge, non-forge origin');

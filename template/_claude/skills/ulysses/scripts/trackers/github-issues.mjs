@@ -4,6 +4,7 @@
 
 import '../../lib/require-node.mjs';
 import { spawnSync as nodeSpawnSync } from 'node:child_process';
+import { parseForgeRemote, sshHostname } from '../merge-mode.mjs';
 import { AlreadyAssignedError, resolveEpicLabelPrefix } from './interface.mjs';
 
 const ISSUE_FIELDS = 'number,title,body,state,assignees,labels,milestone,url,createdAt,updatedAt';
@@ -286,6 +287,12 @@ function resolveRepo(config, spawnFn) {
     throw new Error(`git remote get-url failed: ${(result.stderr || '').trim()}`);
   }
   const m = result.stdout.trim().match(/github\.com[:/]([^/]+)\/([^/.]+?)(?:\.git)?$/);
-  if (!m) throw new Error(`Cannot parse GitHub remote: ${result.stdout.trim()}`);
+  if (!m) {
+    // An SSH host alias (git@github-work:owner/repo) — resolve it the way
+    // task-pr does, through ~/.ssh/config (gh:280).
+    const parsed = parseForgeRemote(result.stdout.trim(), { resolveHost: (h) => sshHostname(h, { spawnFn }) });
+    if (parsed?.forge === 'github') return parsed.slug;
+    throw new Error(`Cannot parse GitHub remote: ${result.stdout.trim()}`);
+  }
   return `${m[1]}/${m[2]}`;
 }

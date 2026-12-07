@@ -41,6 +41,7 @@
 
 import '../../lib/require-node.mjs';
 import { spawnSync as nodeSpawnSync } from 'node:child_process';
+import { parseForgeRemote, sshHostname } from '../merge-mode.mjs';
 import {
   PrNotFound,
   ReleaseNotFound,
@@ -523,5 +524,12 @@ function resolveRepo(config, spawnFn) {
     const segments = path.replace(/\.git$/, '').split('/').filter(Boolean);
     if (segments.length >= 2) return segments.join('/');
   }
+  // An SSH host alias (git@gl-work:group/project) — resolve it the way
+  // task-pr does, through ~/.ssh/config (gh:280).
+  const parsed = parseForgeRemote(result.stdout.trim(), {
+    hosts: config?.host ? [config.host] : [],
+    resolveHost: (h) => sshHostname(h, { spawnFn }),
+  });
+  if (parsed?.forge === 'gitlab') return parsed.slug;
   throw new Error(`Cannot parse GitLab remote: ${result.stdout.trim()}`);
 }

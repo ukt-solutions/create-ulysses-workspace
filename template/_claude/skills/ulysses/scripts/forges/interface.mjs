@@ -77,7 +77,7 @@ import '../../lib/require-node.mjs';
 import { spawnSync as nodeSpawnSync } from 'node:child_process';
 import { createGithubAdapter } from './github.mjs';
 import { createGitlabAdapter } from './gitlab.mjs';
-import { parseForgeRemote } from '../merge-mode.mjs';
+import { parseForgeRemote, sshHostname } from '../merge-mode.mjs';
 import { parseWriteIdentity, applyWriteIdentity } from '../write-identity.mjs';
 
 export class ForgeError extends Error {
@@ -183,5 +183,6 @@ function inferForgeType(config, options) {
   const result = spawnFn('git', ['remote', 'get-url', 'origin'], { encoding: 'utf-8' });
   if (result.status !== 0) return 'github'; // the adapter surfaces the failure
   const hosts = config?.host ? [config.host] : [];
-  return parseForgeRemote(String(result.stdout || '').trim(), { hosts })?.forge ?? 'github';
+  const resolveHost = (h) => sshHostname(h, { spawnFn });
+  return parseForgeRemote(String(result.stdout || '').trim(), { hosts, resolveHost })?.forge ?? 'github';
 }

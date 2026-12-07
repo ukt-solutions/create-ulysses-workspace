@@ -389,5 +389,21 @@ function buildSpawn(responses) {
   else fail(`bad prefix should throw at construction: ${threw?.message ?? 'no throw'}`);
 }
 
+// An origin naming an SSH host alias resolves through ssh -G (gh:280).
+{
+  const calls = [];
+  const spawnFn = (cmd, args) => {
+    calls.push([cmd, ...args]);
+    if (cmd === 'git' && args.join(' ') === 'remote get-url origin') return { status: 0, stdout: 'git@github-work:foo/bar.git\n', stderr: '' };
+    if (cmd === 'ssh' && args.join(' ') === '-G github-work') return { status: 0, stdout: 'user git\nhostname github.com\n', stderr: '' };
+    return { status: 0, stdout: '[]', stderr: '' };
+  };
+  const t = createTracker({ type: 'github-issues' }, { spawnFn });
+  await t.listUnassigned().catch(() => {});
+  const named = calls.some((c) => c.join(' ').includes('foo/bar'));
+  if (named) ok();
+  else fail(`alias origin did not resolve to foo/bar: ${JSON.stringify(calls)}`);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
