@@ -18,7 +18,7 @@ The distinction matters because context works differently at each boundary. When
 
 Every task follows the same arc:
 
-**Start** — `/start-work` identifies or creates the tracker issue and claims it. You pick the repos — the workspace repo itself can be one of them — and confirm a branch of `{prefix}/{slug}`. The skill creates one worktree per repo and records the task on the chat's record.
+**Start** — `/start-work` identifies or creates the tracker issue and claims it. You pick the repos — the workspace repo itself can be one of them — and confirm a branch of `{prefix}/{slug}`. The skill creates one worktree per repo and records the task on the chat's record. In Claude Desktop it also adds each worktree to the chat's folders, so the task's pull requests appear in the chat's PR bar and count as its work: auto-fix, auto-merge and archiving after the merge follow them. In auto mode that needs no click.
 
 **Work** — You make changes in the worktrees. As you go, capture context with `/braindump` or `/handoff`. Both write to the chat's drawer.
 

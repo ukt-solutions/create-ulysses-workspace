@@ -228,7 +228,9 @@ node .claude/skills/ulysses/scripts/team-roster.mjs --merge-alias alicew [--appl
 
 ### repo-remotes.mjs
 
-Gives the workspace repo one remote per project clone, named `repo-{name}` and carrying the clone's origin. Claude Code Desktop decides whether a pull request belongs to a chat by comparing the PR's `owner/name` with every git remote of the chat's folders. A chat runs at the workspace root, whose own remote is the workspace repo, so without these a pull request opened in a project repo is not matched to the chat.
+Gives the workspace repo one remote per project clone, named `repo-{name}` and carrying the clone's origin. Claude Code Desktop decides whether a pull request belongs to a chat by comparing the PR's `owner/name` with the git remotes of the chat's folders. A chat runs at the workspace root, whose own remote is the workspace repo, so without these a pull request opened in a project repo is not matched to a chat that has only the root among its folders.
+
+The remotes are the fallback, not the main route. Desktop reads a folder's extra remotes only in a chat it treats as attended. It doesn't read them in a chat started from Remote Control on a phone or claude.ai, in a chat started by such a chat, or in a scheduled task. There it reads only each folder's own origin. So the skills that create a task worktree (`/start-work`, `/complete-work`, `/promote`, `/release` and `/workspace-update`) also add it to the chat's folders when Desktop's `request_directory` tool is available. The worktree's own origin is the PR's repository, and its checked-out branch is the PR's head, so Desktop matches the PR and binds it to the chat in any session, without `bind_pr`. In auto mode Desktop grants a folder inside a trusted workspace without asking. A PR that was opened before its worktree was added can still be counted by hand, with "Count as this session's work" on its "Linked by Claude" chip.
 
 ```bash
 node .claude/skills/ulysses/scripts/repo-remotes.mjs --root .               # bring the remotes in step with repos/

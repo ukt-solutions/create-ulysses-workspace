@@ -63,6 +63,7 @@ For the **promote** actions, all of them together: the workspace root is the lau
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --root '{launcher-root}' --create --repo . --branch 'chore/promote-{name}'
    ```
+   In Claude Desktop, when the `mcp__ccd_directory__request_directory` tool is available, call it with `{worktree}`. With the worktree among this chat's folders, the promotion PR binds to the chat and counts as its own work. Without the tool, or if the person declines, go on.
 2. **Ask the level** of each file: team-visible (`workspace-context/shared/`), user-scoped (default, `workspace-context/team-member/{user}/`), or locked (`workspace-context/shared/locked/`).
 3. **Write each destination inside the worktree.** Read each source where it is: a gitignored `local-only-*` file exists only at the launcher, never inside the worktree, and auto-memory is outside the workspace.
    ```bash

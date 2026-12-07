@@ -49,6 +49,8 @@ Create a task worktree for the release branch:
 node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --root . --create --repo '{repo}' --branch 'release/v{version}'
 ```
 
+In Claude Desktop, when the `mcp__ccd_directory__request_directory` tool is available, call it with the `path` the script printed. With the worktree among this chat's folders, the release PR binds to the chat and counts as its own work. Without the tool, or if the person declines, go on.
+
 If the repo has a `package.json` with a `version`, set it to `{version}` (edit the JSON; keep formatting) and update `package-lock.json`'s top-level version fields if that file is present. Commit `chore: release v{version}`. If the repo has no version file, skip the commit — step 6 tags the current default-branch head instead.
 
 **Step 4: Merge**
