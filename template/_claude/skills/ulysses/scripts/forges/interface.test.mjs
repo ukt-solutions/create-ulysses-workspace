@@ -137,5 +137,17 @@ console.log('# adapter selection by repo host (no explicit type)');
   else fail(`unknown-host default wrong: ${threw?.message ?? 'no throw'}`);
 }
 
+// An SSH host alias picks the adapter from the host it resolves to (gh:280).
+{
+  const spawnFn = (cmd, args) => {
+    if (cmd === 'ssh') return { status: 0, stdout: 'hostname gitlab.example.com\n', stderr: '' };
+    if (args.join(' ') === 'remote get-url origin') return { status: 0, stdout: 'git@gl-work:team/app.git\n', stderr: '' };
+    return { status: 1, stdout: '', stderr: 'no mock' };
+  };
+  const forge = createForge({ host: 'gitlab.example.com' }, { spawnFn });
+  if (forge.identity === 'gitlab:team/app') ok();
+  else fail(`alias to the configured GitLab host inferred wrong: identity=${forge.identity}`);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

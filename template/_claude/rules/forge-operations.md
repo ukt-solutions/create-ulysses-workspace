@@ -36,7 +36,10 @@ resolves from the git `origin` remote. A self-managed GitLab sets `host` — gla
 never leaks in. One host per workspace: the origin-based selection recognizes gitlab.com plus
 exactly this host, so a workspace spanning two self-managed instances can't be expressed. An
 origin with an explicit non-default port keeps the port in its host, so `host` carries it too
-(`gitlab.example.com:8443`); default ports drop (`github.com:443` reads as github.com). An
+(`gitlab.example.com:8443`); default ports drop (`github.com:443` reads as github.com). An SSH
+origin may name a host alias from `~/.ssh/config` (`git@github-work:owner/repo.git`, the usual
+way to keep several accounts on one machine): the alias's `HostName`, read with `ssh -G`, picks
+the forge, and git keeps pushing through the alias and its key. An
 absent `workspace.forge` is treated as `{ type: 'github' }`; setting it to `false` makes every
 adapter method throw `FORGE_DISABLED`.
 

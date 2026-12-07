@@ -655,5 +655,21 @@ const PUT = (num, fields) =>
   else fail(`bad prefix should throw at construction: ${threw?.message ?? 'no throw'}`);
 }
 
+// An origin naming an SSH host alias resolves through ssh -G (gh:280).
+{
+  const calls = [];
+  const spawnFn = (cmd, args) => {
+    calls.push([cmd, ...args]);
+    if (cmd === 'git' && args.join(' ') === 'remote get-url origin') return { status: 0, stdout: 'git@gl-work:team/sub/app.git\n', stderr: '' };
+    if (cmd === 'ssh' && args.join(' ') === '-G gl-work') return { status: 0, stdout: 'user git\nhostname gitlab.example.com\n', stderr: '' };
+    return { status: 0, stdout: '[]', stderr: '' };
+  };
+  const t = createTracker({ type: 'gitlab-issues', host: 'gitlab.example.com' }, { spawnFn });
+  await t.listUnassigned().catch(() => {});
+  const named = calls.some((c) => c.join(' ').includes('team%2Fsub%2Fapp'));
+  if (named) ok();
+  else fail(`alias origin did not resolve to team%2Fsub%2Fapp: ${JSON.stringify(calls)}`);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

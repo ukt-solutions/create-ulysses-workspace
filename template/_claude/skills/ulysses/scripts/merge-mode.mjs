@@ -38,17 +38,38 @@ function readWorkspace(rootDir) {
 // remains exactly two segments (owner/name). `hosts` names additional
 // self-managed GitLab hosts (workspace.forge.host) — gitlab.com is always
 // recognised, and a URL on any other host parses as nothing.
-function parseForgeRemote(url, { hosts = [] } = {}) {
+//
+// An SSH remote may name a host alias from ~/.ssh/config rather than the
+// forge itself — `git@github-work:owner/repo.git`, the usual way to keep
+// several accounts on one machine (gh:280). When an SSH remote's host is not
+// a known forge host, `resolveHost` (by default `ssh -G`) supplies the real
+// HostName, and that decides the forge; git keeps pushing to the alias, so
+// the alias's key is still the one used. https remotes have no aliases and
+// are never resolved, and a host ssh cannot resolve stays unrecognised.
+function parseForgeRemote(url, { hosts = [], resolveHost = sshHostname } = {}) {
   const parsed = parseRemoteUrl(url);
   if (!parsed) return null;
-  const { host, path: segments } = parsed;
+  const { path: segments, ssh } = parsed;
   if (segments.length < 2) return null;
+  const known = (h) => h === 'github.com' || gitlabHostSet(hosts).has(h);
+  let { host } = parsed;
+  if (ssh && !known(host) && SSH_ALIAS_RE.test(host)) {
+    const real = resolveHost(host);
+    if (real) host = String(real).toLowerCase();
+  }
+  return forgeFor(host, segments, hosts);
+}
+
+function gitlabHostSet(hosts) {
+  return new Set(['gitlab.com', ...hosts.map((h) => String(h).toLowerCase())]);
+}
+
+function forgeFor(host, segments, hosts) {
   if (host === 'github.com') {
     if (segments.length !== 2) return null;
     return { owner: segments[0], name: segments[1], slug: segments.join('/'), host, forge: 'github' };
   }
-  const gitlabHosts = new Set(['gitlab.com', ...hosts.map((h) => String(h).toLowerCase())]);
-  if (gitlabHosts.has(host)) {
+  if (gitlabHostSet(hosts).has(host)) {
     return {
       owner: segments.slice(0, -1).join('/'),
       name: segments[segments.length - 1],
@@ -69,7 +90,7 @@ function parseRemoteUrl(url) {
   const s = String(url).trim().replace(/\/+$/, '');
   // scp-style: user@host:path — the colon separator, no scheme.
   const scp = s.match(/^[^@/]+@([^:/]+):(.+)$/);
-  if (scp) return { host: scp[1].toLowerCase(), path: splitRemotePath(scp[2]) };
+  if (scp) return { host: scp[1].toLowerCase(), path: splitRemotePath(scp[2]), ssh: true };
   // scheme://[user@]host[:port]/path — an explicit non-default port stays
   // part of the host so a configured self-managed host can carry it
   // (gitlab.example.com:8443); a default port drops, so github.com:443
@@ -78,13 +99,40 @@ function parseRemoteUrl(url) {
   if (m) {
     const { scheme, host, port, path } = m.groups;
     const hostWithPort = port && Number(port) !== DEFAULT_PORTS[scheme] ? `${host}:${port}` : host;
-    return { host: hostWithPort.toLowerCase(), path: splitRemotePath(path) };
+    return { host: hostWithPort.toLowerCase(), path: splitRemotePath(path), ssh: scheme === 'ssh' };
   }
   return null;
 }
 
 function splitRemotePath(p) {
   return p.replace(/\.git$/, '').split('/').filter(Boolean);
+}
+
+// What may be handed to ssh as a host to resolve: a plain host name, so a
+// remote whose host starts with `-` can never reach ssh as an option.
+const SSH_ALIAS_RE = /^[a-z0-9][a-z0-9._-]*$/i;
+
+// The HostName ~/.ssh/config gives an SSH host alias, from `ssh -G <host>`,
+// which prints the resolved configuration without connecting. ssh echoes an
+// unconfigured host back unchanged. Null when ssh is missing, fails or times
+// out: the remote then stays unrecognised, as it always was. OpenSSH ships
+// `ssh -G` on macOS, Linux and Windows 10 and later. Results from the real
+// ssh are cached for the life of the process — a task run parses the same
+// origin several times — while an injected spawnFn (tests) is never cached.
+const sshHostCache = new Map();
+
+function sshHostname(host, { spawnFn = spawnSync } = {}) {
+  if (!SSH_ALIAS_RE.test(host)) return null;
+  const cacheable = spawnFn === spawnSync;
+  if (cacheable && sshHostCache.has(host)) return sshHostCache.get(host);
+  const res = spawnFn('ssh', ['-G', host], { encoding: 'utf8', timeout: 5000, windowsHide: true });
+  let real = null;
+  if (!res.error && res.status === 0) {
+    const line = String(res.stdout || '').split(/\r?\n/).find((l) => /^hostname\s/i.test(l));
+    real = line ? line.replace(/^hostname\s+/i, '').trim().toLowerCase() || null : null;
+  }
+  if (cacheable) sshHostCache.set(host, real);
+  return real;
 }
 
 // Self-managed GitLab hosts configured for this workspace — the value of
@@ -163,4 +211,4 @@ function mergeApprovalFor(root, repo) {
   throw new Error(`unknown ${setting} "${value}" — expected "ask" or "operator"`);
 }
 
-export { WORKSPACE_REPO, repoDirFor, readWorkspace, parseForgeRemote, forgeHosts, perRepoForge, forgeConfigForRepo, mergeModeFor, mergeApprovalFor };
+export { WORKSPACE_REPO, repoDirFor, readWorkspace, parseForgeRemote, sshHostname, forgeHosts, perRepoForge, forgeConfigForRepo, mergeModeFor, mergeApprovalFor };
