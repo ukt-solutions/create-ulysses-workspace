@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { run, parseArgs, parseForgeRemote, mergeModeFor, mergeApprovalFor } from './task-pr.mjs';
 import { sshHostname } from './merge-mode.mjs';
 import { createGitlabAdapter } from './forges/gitlab.mjs';
+import { createTracker } from './trackers/interface.mjs';
 import { createTaskWorktree, taskWorktreePath } from './task-worktree.mjs';
 import { reconcile, addTask } from './chat-record.mjs';
 
@@ -106,14 +107,16 @@ function makeLauncher(repos, {
   return { root, bares };
 }
 
-// gitFn that delegates to real git except where an override matches.
+// gitFn that delegates to real git except where an override matches. Each
+// call is recorded with the options it was given: the environment a push
+// runs with is what the writeIdentity "all" tests read.
 function gitWith(overrides = []) {
   const calls = [];
   const fn = (cmd, args, opts) => {
     for (const o of overrides) {
-      if (o.match(args)) { calls.push({ args, intercepted: true }); return o.result(args); }
+      if (o.match(args)) { calls.push({ args, intercepted: true, opts }); return o.result(args); }
     }
-    calls.push({ args, intercepted: false });
+    calls.push({ args, intercepted: false, opts });
     return spawnSync(cmd, args, { encoding: 'utf8', env: ENV, ...opts });
   };
   fn.calls = calls;
@@ -589,6 +592,194 @@ console.log('# --create with a failing writeIdentity token command stops before 
       `--create refuses with the token command's error: ${error?.message}`);
     assert(!gitFn.calls.some((c) => c.intercepted), 'nothing was pushed');
     assert(!log.some((e) => e.op === 'prCreate'), 'no PR was opened');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+// Puts a workspace.{kind}.writeIdentity with these fields in the launcher's
+// workspace.json.
+function setWriteIdentity(root, kind, writeIdentity) {
+  const wsPath = join(root, 'workspace.json');
+  const ws = JSON.parse(readFileSync(wsPath, 'utf8'));
+  ws.workspace[kind] = { ...(ws.workspace[kind] ?? {}), writeIdentity };
+  writeFileSync(wsPath, JSON.stringify(ws, null, 2));
+}
+
+// Gives a repo's task worktree one commit over the base, so --create has
+// something to push. The worktree is added with plain git rather than
+// createTaskWorktree, whose best-effort fetch goes out to the origin.
+function addTaskCommit(root, repo, branch) {
+  const path = taskWorktreePath(root, repo, branch);
+  git(repo === '.' ? root : join(root, 'repos', repo), ['worktree', 'add', '-q', '-b', branch, path]);
+  writeFileSync(join(path, repo === '.' ? 'ctx.md' : 'work.txt'), 'done\n');
+  git(path, ['add', '-A']);
+  git(path, ['commit', '-q', '-m', 'feat: do the thing']);
+}
+
+// A real token command, run without a shell, that prints this token.
+const tokenCommandPrinting = (token) => [process.execPath, '-e', `process.stdout.write(${JSON.stringify(token)})`];
+
+// A real token command, run without a shell. It counts its runs in a file,
+// so a test can see how many tokens were minted, and fails once it has run
+// `failAfter` times.
+function tokenCommandCounting(file, failAfter = Infinity) {
+  return [process.execPath, '--input-type=module', '-e', [
+    `import fs from 'node:fs';`,
+    `const f = ${JSON.stringify(file)};`,
+    `const n = (fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0) + 1;`,
+    `fs.writeFileSync(f, String(n));`,
+    `if (n > ${failAfter}) { process.stderr.write('key rotated'); process.exit(5); }`,
+    `process.stdout.write('tok-' + n);`,
+  ].join(' ')];
+}
+const mintsOf = (file) => Number(readFileSync(file, 'utf8'));
+
+// The push is intercepted, as everywhere in this file. What the "all" tests
+// observe is therefore the environment task-pr hands it, which is all the
+// token is to git until a credential helper reads it for an https remote.
+console.log('# --create under operations "all": the push itself carries the identity\'s token (gh:281)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' });
+  // A variable the token knows nothing about, to see that the push keeps
+  // the rest of the environment it inherits.
+  process.env.TASK_PR_ENV_PROBE = 'inherited';
+  try {
+    setWriteIdentity(root, 'forge', { tokenCommand: tokenCommandPrinting('tok-from-identity'), operations: 'all' });
+    addTaskCommit(root, 'app', 'feature/x');
+    const bodyFile = join(root, 'body-app.md');
+    writeFileSync(bodyFile, 'Body.\n');
+
+    const log = [];
+    const gitFn = gitWith([pushOk]);
+    const out = await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--body-file', `app=${bodyFile}`]),
+      { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
+
+    assertEq(out.pushed, ['app'], 'the branch was pushed');
+    const push = gitFn.calls.find((c) => c.intercepted);
+    const ghVars = push?.opts?.env ? Object.keys(push.opts.env).filter((k) => k.startsWith('GH_')) : [];
+    assert(push?.opts?.env?.GH_TOKEN === 'tok-from-identity' && push.opts.env.GH_ENTERPRISE_TOKEN === 'tok-from-identity',
+      `git push runs with the minted token in GH_TOKEN and GH_ENTERPRISE_TOKEN (found: ${ghVars.join(', ') || 'none'})`);
+    assert(push?.opts?.env?.TASK_PR_ENV_PROBE === 'inherited', 'the two variables sit on top of the inherited environment');
+    assert(gitFn.calls.filter((c) => c !== push).every((c) => c.opts?.env === undefined), 'no other git call is given an environment');
+  } finally { delete process.env.TASK_PR_ENV_PROBE; clean(root); bares.forEach(clean); }
+}
+
+console.log('# --create without operations "all": the push environment is left alone');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' });
+  try {
+    // A writeIdentity with the default list: the PR runs under the token,
+    // and the push before it is still the person's own.
+    setWriteIdentity(root, 'forge', { tokenCommand: tokenCommandPrinting('tok-from-identity') });
+    addTaskCommit(root, 'app', 'feature/x');
+    const bodyFile = join(root, 'body-app.md');
+    writeFileSync(bodyFile, 'Body.\n');
+
+    const log = [];
+    const gitFn = gitWith([pushOk]);
+    const out = await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--body-file', `app=${bodyFile}`]),
+      { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
+
+    assertEq(out.pushed, ['app'], 'the branch was pushed');
+    const push = gitFn.calls.find((c) => c.intercepted);
+    assert(push?.opts?.encoding === 'utf8' && push.opts.env === undefined,
+      'git push is handed no environment, so it inherits the process\'s — no token variables added');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# --create under operations "all" for a GitLab repo: the push is the person\'s own, and mints nothing (gh:281)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@gitlab.com:group/sub/app.git' }, { forge: { type: 'gitlab' } });
+  try {
+    // GH_TOKEN is GitHub's: nothing on the GitLab side of a push reads it,
+    // so no token is minted for the push. The preflight before the pushes
+    // runs as it does for any identity, and is the only mint here.
+    const mints = join(root, 'mints');
+    setWriteIdentity(root, 'forge', { tokenCommand: tokenCommandCounting(mints), operations: 'all' });
+    addTaskCommit(root, 'app', 'feature/x');
+    const bodyFile = join(root, 'body-app.md');
+    writeFileSync(bodyFile, 'Body.\n');
+
+    const log = [];
+    const gitFn = gitWith([pushOk]);
+    const out = await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--body-file', `app=${bodyFile}`]),
+      { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
+
+    assertEq(out.pushed, ['app'], 'the branch was pushed');
+    assertEq(log.find((e) => e.op === 'prCreate')?.type, 'gitlab', 'the PR went through the GitLab forge');
+    const push = gitFn.calls.find((c) => c.intercepted);
+    assert(push?.opts?.encoding === 'utf8' && push.opts.env === undefined,
+      'git push is handed no environment — no GH_TOKEN on a GitLab remote');
+    assertEq(mintsOf(mints), 1, 'the preflight minted once; nothing was minted for the push');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# --create under operations "all" with a token command that fails: nothing is pushed (gh:281)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' }, { launcherOrigin: 'forge' });
+  try {
+    // The command mints a token on its first run and fails on every later
+    // one: the first repo's push token comes out, the second's does not. The
+    // preflight is taken out of the way so that only the push's own mint can
+    // be what stops the run.
+    const mints = join(root, 'mints');
+    setWriteIdentity(root, 'forge', { tokenCommand: tokenCommandCounting(mints, 1), operations: 'all' });
+    addTaskCommit(root, 'app', 'feature/x');
+    addTaskCommit(root, '.', 'feature/x');
+    const bodyApp = join(root, 'body-app.md');
+    const bodyWs = join(root, 'body-ws.md');
+    writeFileSync(bodyApp, 'Body.\n');
+    writeFileSync(bodyWs, 'Body.\n');
+
+    const log = [];
+    const gitFn = gitWith([pushOk]);
+    let error = null;
+    try {
+      await run(argvCreate([
+        '--root', root, '--branch', 'feature/x', '--repo', 'app', '--repo', '.',
+        '--body-file', `app=${bodyApp}`, '--body-file', `.=${bodyWs}`,
+      ]), { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log), identityPreflight: () => {} });
+    } catch (e) { error = e; }
+    assert(error && error.code === 'IDENTITY_FAILED' && /exit 5/.test(error.message) && /key rotated/.test(error.message),
+      `--create refuses with the token command's error: ${error?.message}`);
+    assert(!gitFn.calls.some((c) => c.intercepted), 'nothing was pushed — the first repo least of all, though its token minted');
+    assert(!log.some((e) => e.op === 'prCreate'), 'no PR was opened');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# --create under a tracker identity of "all": the closing line is still built from a string (gh:281)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' });
+  try {
+    // The real GitHub tracker over a mocked gh and token command. Under
+    // "all" getIssue runs as the identity; issueRef, a formatter task-pr.mjs
+    // reads on the spot for the closing line, has to keep answering with a
+    // string rather than a Promise.
+    const issue = JSON.stringify({
+      number: 163, title: 'The issue title', state: 'open', assignees: [], labels: [], url: 'https://tracker.example/163',
+    });
+    const ghCalls = [];
+    const spawnFn = (cmd, args, opts = {}) => {
+      if (cmd === 'mint-token') return { status: 0, stdout: 'tok-tracker\n', stderr: '' };
+      const key = `${cmd} ${args.join(' ')}`;
+      ghCalls.push({ key, token: opts.env?.GH_TOKEN ?? null });
+      if (cmd === 'gh' && args[1] === 'view') return { status: 0, stdout: issue, stderr: '' };
+      return { status: 1, stdout: '', stderr: `unexpected call: ${key}` };
+    };
+    setWriteIdentity(root, 'tracker', { tokenCommand: ['mint-token'], operations: 'all' });
+    addTaskCommit(root, 'app', 'feature/x');
+    const bodyFile = join(root, 'body-app.md');
+    writeFileSync(bodyFile, 'Body.\n');
+
+    const log = [];
+    await run(argvCreate([
+      '--root', root, '--branch', 'feature/x', '--work-item', 'gh:163', '--repo', 'app', '--body-file', `app=${bodyFile}`,
+    ]), { gitFn: gitWith([pushOk]), forgeFactory: fakeForgeFactory(log), trackerFactory: (config) => createTracker(config, { spawnFn }) });
+
+    const create = log.find((e) => e.op === 'prCreate');
+    assertEq([create.title, create.body], ['The issue title', 'Body.\n\nCloses acme/tracker#163\n'],
+      'the title and the closing line come from the issue, as strings');
+    assert(ghCalls.length === 1 && ghCalls[0].key.startsWith('gh issue view 163 --repo acme/tracker ') && ghCalls[0].token === 'tok-tracker',
+      `the one gh call, getIssue, ran as the identity and the formatter made none: ${JSON.stringify(ghCalls)}`);
   } finally { clean(root); bares.forEach(clean); }
 }
 

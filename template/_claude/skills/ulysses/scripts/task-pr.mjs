@@ -83,6 +83,14 @@
 // an open PR for the branch gets it reused, so a re-run never opens a
 // duplicate.
 //
+// A workspace.forge writeIdentity runs the forge calls above as another
+// identity (write-identity.mjs). With operations "all" a GitHub repo's push
+// runs as it too: each of its git pushes carries the identity's token in
+// GH_TOKEN and GH_ENTERPRISE_TOKEN, which gh's credential helper honours for
+// an https remote (pushEnvFor); a GitLab repo's push stays the person's. The
+// token is minted before the first push, so a broken token command leaves
+// nothing pushed.
+//
 // --merge finishes every entry in the file, all-or-nothing on CI (gh:201):
 // before the FIRST merge, the checks of every forge PR not already merged
 // are read through the forge adapter (prChecks) — projects and workspace
@@ -155,7 +163,7 @@ import { WORKSPACE_REPO, repoDirFor, readWorkspace, parseForgeRemote, forgeHosts
 import { readRecord } from './chat-record.mjs';
 import { createForge } from './forges/interface.mjs';
 import { createTracker } from './trackers/interface.mjs';
-import { parseWriteIdentity, preflightWriteIdentity } from './write-identity.mjs';
+import { parseWriteIdentity, preflightWriteIdentity, mintToken, TOKEN_VARS } from './write-identity.mjs';
 
 function isMainModule(metaUrl) {
   if (!process.argv[1]) return false;
@@ -219,8 +227,11 @@ function writeOut(path, payload) {
   writeFileSync(path, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
 }
 
-function gitCheck(gitFn, cwd, args) {
-  const res = gitFn('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+// env, when given, is the environment git runs with. Only a push under a
+// writeIdentity covering every operation has one; every other call lets git
+// inherit the process's.
+function gitCheck(gitFn, cwd, args, env) {
+  const res = gitFn('git', ['-C', cwd, ...args], env ? { encoding: 'utf8', env } : { encoding: 'utf8' });
   if (res.error) throw new Error(`git: ${res.error.message}`);
   return res;
 }
@@ -337,13 +348,35 @@ function firstCommitSubject(gitFn, target, branch) {
   return gitOut(gitFn, target.worktree, ['log', '-1', '--format=%s', branch]);
 }
 
-function pushBranch(gitFn, worktree, repo, branch, { forceWithLease = false } = {}) {
+// The environment a GitHub repo's git push runs with under a writeIdentity
+// that covers every operation (operations "all", gh:281): the identity's
+// freshly minted token in the variables gh's credential helper reads, on top
+// of the environment git would have inherited. An https remote served by
+// that helper takes the identity, so the branch reaches the forge as the
+// account that will open the PR; an SSH remote goes on using its key. The
+// variables are GitHub's, so a GitLab repo is given no environment and
+// mints nothing for its push: it stays the person's, as does every repo
+// whose writeIdentity is a list. A token that cannot be minted throws,
+// which is what stops a run before it pushes.
+function pushEnvFor(config, cwd) {
+  if (config?.type === 'gitlab') return undefined;
+  const identity = parseWriteIdentity(config?.writeIdentity, 'forge');
+  if (identity?.operations !== 'all') return undefined;
+  const env = { ...process.env };
+  const token = mintToken(identity.tokenCommand, { cwd });
+  for (const v of TOKEN_VARS.gh) env[v] = token;
+  return env;
+}
+
+// env, when given, is the push's environment (pushEnvFor); git inherits the
+// process's without it.
+function pushBranch(gitFn, worktree, repo, branch, { forceWithLease = false, env } = {}) {
   // `--` ends option parsing so the refspec can never read as a flag — git
   // accepts it on push. It is deliberately NOT used on the rev-parse /
   // rev-list / log calls, where git would flip the argument to a path.
   const res = gitCheck(gitFn, worktree, [
     'push', '-u', 'origin', ...(forceWithLease ? ['--force-with-lease'] : []), '--', branch,
-  ]);
+  ], env);
   if (res.status === 0) return;
   const stderr = String(res.stderr || '').trim();
   if (!forceWithLease && /non-fast-forward|fetch first/i.test(stderr)) {
@@ -458,12 +491,19 @@ async function createPrs(args, deps) {
     }));
   // A configured writeIdentity must be able to mint its token before
   // anything is pushed: a branch pushed for a PR that then cannot be opened
-  // under the right identity is a half-done task (gh:254).
-  for (const t of forgeActive) deps.identityPreflight?.(perRepoForge(ws, t), 'forge', ['prCreate']);
+  // under the right identity is a half-done task (gh:254). An identity that
+  // covers every operation lends its token to the push itself, and those
+  // tokens are minted here too, every repo's before the first push, so one
+  // that cannot mint leaves the whole task unpushed.
+  for (const t of forgeActive) {
+    const config = perRepoForge(ws, t);
+    deps.identityPreflight?.(config, 'forge', ['prCreate']);
+    t.pushEnv = deps.pushEnv?.(config);
+  }
   const pushed = [];
   try {
     for (const t of forgeActive) {
-      pushBranch(deps.gitFn, t.worktree, t.repo, args.branch, { forceWithLease: args.forceWithLease });
+      pushBranch(deps.gitFn, t.worktree, t.repo, args.branch, { forceWithLease: args.forceWithLease, env: t.pushEnv });
       pushed.push(t.repo);
     }
 
@@ -965,9 +1005,12 @@ function parseArgs(argv) {
 
 /**
  * Run one task-pr command. `argv` is a process.argv-shaped array; `deps`
- * is injectable so tests can fake git, the forge, the tracker, and the
- * --wait polling sleep:
- *   { gitFn, forgeFactory, trackerFactory, sleepFn }
+ * is injectable so tests can fake git, the forge, the tracker, the --wait
+ * polling sleep, and the two writeIdentity hooks. identityPreflight mints a
+ * token and discards it, to stop a run whose token command is broken before
+ * it pushes or merges; pushEnv is the environment one repo's git push runs
+ * with (pushEnvFor), or undefined:
+ *   { gitFn, forgeFactory, trackerFactory, identityPreflight, pushEnv, sleepFn }
  * Resolves with the command's JSON result; throws on any failure.
  */
 async function run(argv, deps = {}) {
@@ -982,6 +1025,7 @@ async function run(argv, deps = {}) {
     // Mint one token now for a writeIdentity covering any of ops, so a broken
     // token command stops the run before its first push or merge (gh:254).
     identityPreflight: (config, kind, ops) => preflightWriteIdentity(parseWriteIdentity(config?.writeIdentity, kind), ops, { cwd }),
+    pushEnv: (config) => pushEnvFor(config, cwd),
     sleepFn: (ms) => new Promise((r) => setTimeout(r, ms)),
     ...deps,
   };

@@ -1,35 +1,47 @@
-// Forge writes under a configured identity (gh:254).
+// Forge and tracker calls under a configured identity (gh:254, gh:281).
 //
-// Every forge and tracker write runs `gh` or `glab` as whoever is logged in.
+// Every forge and tracker call runs `gh` or `glab` as whoever is logged in.
 // On a repo whose default branch requires an approving review, that defeats
 // the review: nobody may approve a PR they authored, and history credits a
 // person with changes an AI wrote. `writeIdentity`, set on workspace.forge
 // and/or workspace.tracker, names a command that prints a token for another
 // identity — a GitHub App installation token, a bot account's token — and
-// the adapter operations to run under it:
+// the adapter operations to run under it, either a list:
 //
 //   "writeIdentity": {
 //     "tokenCommand": ["node", "tools/mint-token.mjs"],
 //     "operations": ["prCreate"]
 //   }
 //
+// or "all", every operation of the adapter that reaches the CLI, reads
+// included. "all" is for a workspace whose repos only the other account can
+// read: there the reads that come before a write — finding a PR, reading its
+// checks, getting an issue — would fail as the person, and the identity is
+// simply who the workspace runs as.
+//
 // tokenCommand is an argv array, run without a shell (the same on Windows
-// and macOS), from the workspace root. Its stdout, trimmed, is the token. A
-// fresh token is minted for every operation, so a short-lived one never
-// expires partway through a task, and it is handed to the child only in its
-// environment: GH_TOKEN and GH_ENTERPRISE_TOKEN for gh, GITLAB_TOKEN for
-// glab. It never reaches argv, a log or a file.
+// and macOS), from the workspace root. Its stdout, trimmed, is the token,
+// and it reaches the child only through its environment: GH_TOKEN and
+// GH_ENTERPRISE_TOKEN for gh, GITLAB_TOKEN for glab. It never reaches argv,
+// a log or a file.
+//
+// A list mints a fresh token for every call it covers, so a short-lived one
+// never expires partway through a task. "all" mints one token per adapter,
+// on its first call, and the adapter built around it serves every later
+// call on it.
 //
 // It fails closed. A command that cannot start, exits non-zero or prints
-// nothing stops the operation with an IdentityError carrying the command's
+// nothing stops the call with an IdentityError carrying the command's
 // stderr, and never falls back to the logged-in account: a silent fallback
 // would switch the review control off without anyone noticing.
 //
-// operations default to the writes that author content: prCreate for a
-// forge, createIssue, comment and closeIssue for a tracker. prMerge stays
-// with the person unless it is listed, because merging is their decision.
-// claim is never allowed: it assigns the issue to whoever the CLI is logged
-// in as, which under another identity would be that identity, not the person.
+// A list defaults to the writes that author content: prCreate for a forge,
+// createIssue, comment and closeIssue for a tracker. prMerge stays with the
+// person unless it is listed, because merging is their decision. A list may
+// never hold claim: it assigns the issue to whoever the CLI is logged in
+// as, which under a listed identity would be that identity, not the person.
+// Under "all" claim runs as the identity like everything else, and "@me"
+// correctly means it.
 //
 // tokenCommand is an execution surface, at the trust level of a settings.json
 // hook: whoever can change workspace.json can make it run. Secrets the
@@ -73,8 +85,9 @@ export class IdentityError extends Error {
 
 /**
  * Validate a writeIdentity block. kind is 'forge' or 'tracker'. Returns
- * null when the block is absent, else { tokenCommand, operations }; throws
- * an IdentityError naming the problem for anything malformed, so a typo in
+ * null when the block is absent, else { tokenCommand, operations }, where
+ * operations is a list of operation names or the string 'all'; throws an
+ * IdentityError naming the problem for anything malformed, so a typo in
  * an operation name never silently leaves a write under the person.
  */
 export function parseWriteIdentity(block, kind) {
@@ -88,11 +101,12 @@ export function parseWriteIdentity(block, kind) {
     || !tokenCommand.every((a) => typeof a === 'string' && a.length > 0)) {
     throw new IdentityError(`${where}.tokenCommand must be a non-empty array of strings, the command and its arguments (no shell)`);
   }
+  if (operations === 'all') return { tokenCommand: [...tokenCommand], operations: 'all' };
   const known = KNOWN_OPERATIONS[kind];
   let ops = DEFAULT_OPERATIONS[kind];
   if (operations !== undefined) {
     if (!Array.isArray(operations) || operations.length === 0 || !operations.every((o) => typeof o === 'string')) {
-      throw new IdentityError(`${where}.operations must be a non-empty array of operation names`);
+      throw new IdentityError(`${where}.operations must be a non-empty array of operation names, or "all"`);
     }
     if (operations.includes('claim')) {
       throw new IdentityError(`${where}.operations cannot include claim: it assigns the issue to "@me", which must stay the person`);
@@ -156,13 +170,15 @@ export function mintToken(tokenCommand, { spawnFn = nodeSpawnSync, cwd = workspa
 }
 
 /**
- * Mint one token now and discard it when identity covers any of ops, so a
- * broken token command stops a run before its first irreversible step
+ * Mint one token now and discard it when the identity covers any of ops, so
+ * a broken token command stops a run before its first irreversible step
  * (a push, a merge). A null identity, or one covering none of ops, is a
- * no-op.
+ * no-op. 'all' covers every operation, so it mints whatever ops holds.
  */
 export function preflightWriteIdentity(identity, ops, options = {}) {
-  if (identity && ops.some((op) => identity.operations.includes(op))) mintToken(identity.tokenCommand, options);
+  if (identity && (identity.operations === 'all' || ops.some((op) => identity.operations.includes(op)))) {
+    mintToken(identity.tokenCommand, options);
+  }
 }
 
 // A spawnFn that runs every gh/glab child with the token in its
@@ -179,18 +195,46 @@ function spawnWithToken(spawnFn, token) {
   };
 }
 
+// The adapter methods that are synchronous formatters: each builds a string
+// from an id and never reaches gh or glab, so there is nothing for an
+// identity to cover. Under 'all' they are the one exception to the wrap. A
+// wrapper would answer with a Promise where callers such as task-pr.mjs use
+// the string on the spot, and would mint a token for nothing. Everything else
+// is wrapped however it is written, a plain function returning a Promise
+// included, so none of it can run as the logged-in account.
+export const SYNC_FORMATTERS = ['issueRef', 'issueUrl'];
+
 /**
- * Wrap an adapter so each configured operation runs under the identity.
- * makeAdapter(spawnFn) builds a fresh adapter around a given spawnFn; each
+ * Wrap an adapter so the operations the identity covers run under it.
+ * makeAdapter(spawnFn) builds a fresh adapter around a given spawnFn; a
  * wrapped call mints a token, builds an adapter whose gh/glab children carry
  * it, and delegates to that adapter's method. Everything else is the
  * original adapter's, unchanged. With no writeIdentity, the adapter comes
  * back as it is.
+ *
+ * A list covers the operations it names, each call with a token of its own.
+ * 'all' covers every method of the adapter but SYNC_FORMATTERS, and one token
+ * serves them all: it is minted on the first call, and the adapter built
+ * around it is kept for every later one. A mint that fails keeps nothing, so
+ * the next call mints again instead of reusing a token that never existed.
  */
 export function applyWriteIdentity(adapter, makeAdapter, identity, { spawnFn = nodeSpawnSync, cwd } = {}) {
   if (!identity) return adapter;
   const runFrom = cwd ?? workspaceRootFrom();
   const wrapped = Object.create(Object.getPrototypeOf(adapter), Object.getOwnPropertyDescriptors(adapter));
+  if (identity.operations === 'all') {
+    let scoped = null;
+    for (const op of Object.getOwnPropertyNames(adapter)) {
+      if (typeof adapter[op] !== 'function' || SYNC_FORMATTERS.includes(op)) continue;
+      wrapped[op] = async (...args) => {
+        // mintToken is synchronous, so two calls arriving together cannot
+        // both find the adapter missing and each mint a token.
+        if (!scoped) scoped = makeAdapter(spawnWithToken(spawnFn, mintToken(identity.tokenCommand, { spawnFn, cwd: runFrom })));
+        return scoped[op](...args);
+      };
+    }
+    return wrapped;
+  }
   for (const op of identity.operations) {
     if (typeof adapter[op] !== 'function') continue;
     wrapped[op] = async (...args) => {

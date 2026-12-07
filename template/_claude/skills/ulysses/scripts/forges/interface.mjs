@@ -166,10 +166,11 @@ export function createForge(config, options = {}) {
     default:
       throw new ForgeError(`Unknown forge type: ${type}`, 'UNKNOWN_TYPE');
   }
-  // workspace.forge.writeIdentity (gh:254): the listed operations run under
-  // the configured token, failing closed. Parsed before the adapter is built,
-  // so a malformed block stops every operation rather than letting a write
-  // slip through under the logged-in account.
+  // workspace.forge.writeIdentity (gh:254): the configured token covers the
+  // operations its list names, and under "all" every operation that reaches
+  // the CLI, reads included (gh:281). Either way it fails closed. Parsed
+  // before the adapter is built, so a malformed block stops every operation
+  // rather than letting one slip through under the logged-in account.
   const identity = parseWriteIdentity(resolved.writeIdentity, 'forge');
   const spawnFn = options.spawnFn ?? nodeSpawnSync;
   return applyWriteIdentity(build(spawnFn), build, identity, { spawnFn, cwd: options.cwd });
