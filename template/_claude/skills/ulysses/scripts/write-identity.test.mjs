@@ -5,7 +5,7 @@
 // and glab — no subprocess runs.
 // Run: node template/_claude/skills/ulysses/scripts/write-identity.test.mjs
 import {
-  parseWriteIdentity, applyWriteIdentity, mintToken, preflightWriteIdentity, workspaceRootFrom, IdentityError,
+  parseWriteIdentity, applyWriteIdentity, SYNC_FORMATTERS, mintToken, preflightWriteIdentity, workspaceRootFrom, IdentityError,
 } from './write-identity.mjs';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -251,50 +251,106 @@ console.log('# GitHub tracker under operations "all": claim assigns the issue to
   assert(spawn.minted() === 1, 'one token serves the whole adapter');
 }
 
-console.log('# under operations "all" a synchronous method stays the original\'s: no Promise, no token');
+console.log('# under operations "all" a token that cannot name its user stops claim before it assigns');
 {
-  // task-pr.mjs uses a formatter's result on the spot, in a PR body's
-  // closing line (`Closes ${tracker.issueRef(..)}`), so under "all" it must
-  // still answer with a string — and it has no use for a token.
+  // claim and listAssignedToMe ask gh who the token belongs to. A GitHub App
+  // installation token cannot read that endpoint, and then nothing may be
+  // assigned or listed as the person instead.
+  const calls = [];
+  const spawn = (cmd, args, opts = {}) => {
+    calls.push({ cmd, args: [...args], env: opts.env });
+    if (cmd === 'mint-token') return { status: 0, stdout: 'tok-1\n', stderr: '' };
+    if (args[0] === 'api' && args[1] === 'user') {
+      return { status: 1, stdout: '', stderr: 'HTTP 403: Resource not accessible by integration (https://api.github.com/user)' };
+    }
+    return { status: 0, stdout: '', stderr: '' };
+  };
+  const tracker = createTracker({ type: 'github-issues', repo: 'foo/bar', writeIdentity: { tokenCommand: TOKEN_CMD, operations: 'all' } },
+    { spawnFn: spawn });
+  await rejects(() => tracker.claim('gh:5'), (e) => /gh api user/.test(e.message), 'claim stops with the user lookup\'s error');
+  await rejects(() => tracker.listAssignedToMe(), (e) => /gh api user/.test(e.message), 'and so does listAssignedToMe');
+  assert(!calls.some((c) => c.args[1] === 'edit'), 'no issue was assigned, by anyone');
+  const gh = calls.filter((c) => c.cmd === 'gh');
+  assert(gh.length === 2 && gh.every((c) => c.env?.GH_TOKEN === 'tok-1'), 'each made its one gh call as the identity — neither fell back to the person');
+}
+
+console.log('# under operations "all" the formatters stay the original\'s: no Promise, no token, no CLI call');
+{
+  // SYNC_FORMATTERS are the adapter methods that only build a string from an
+  // id, and the only ones "all" leaves unwrapped. task-pr.mjs uses one on
+  // the spot, in a PR body's closing line (`Closes ${tracker.issueRef(..)}`),
+  // so it must still answer with a string — and a formatter has no use for
+  // a token.
+  assert(JSON.stringify(SYNC_FORMATTERS) === '["issueRef","issueUrl"]', 'issueRef and issueUrl are the formatters, and nothing else is exempt');
   const spawn = fakeSpawn();
   const makeAdapter = (spawnFn) => ({
     async getIssue(id) { spawnFn('gh', ['issue', 'view', id]); return { id, title: 't' }; },
     issueRef(id) { return `#${id.split(':')[1]}`; },
-    get identity() { return 'fake-issues:foo/bar'; },
+    issueUrl(id) { return `https://gitlab.example.com/grp/app/-/issues/${id.split(':')[1]}`; },
+    get identity() { return 'fake-issues:grp/app'; },
   });
   const original = makeAdapter(spawn);
-  const tracker = applyWriteIdentity(original, makeAdapter, { tokenCommand: TOKEN_CMD, operations: 'all' }, { spawnFn: spawn });
+  const all = { tokenCommand: TOKEN_CMD, operations: 'all' };
+  const tracker = applyWriteIdentity(original, makeAdapter, all, { spawnFn: spawn });
   const ref = tracker.issueRef('gh:5');
-  assert(ref === '#5', 'a synchronous method still returns its string');
+  assert(ref === '#5' && tracker.issueUrl('gl:3') === 'https://gitlab.example.com/grp/app/-/issues/3',
+    'issueRef and issueUrl still return their strings');
   assert(typeof ref?.then !== 'function', 'synchronously, not in a Promise');
-  assert(tracker.issueRef === original.issueRef, 'it is the original adapter\'s own method, not a wrapper');
+  assert(tracker.issueRef === original.issueRef && tracker.issueUrl === original.issueUrl,
+    'both are the original adapter\'s own methods, not wrappers');
   assert(spawn.minted() === 0, 'a method that never reaches a CLI mints no token');
   await tracker.getIssue('gh:5');
   const view = writes(spawn, 'gh')[0];
-  assert(view.env?.GH_TOKEN === 'tok-1' && spawn.minted() === 1, 'an async method beside it still runs under the identity');
+  assert(view.env?.GH_TOKEN === 'tok-1' && spawn.minted() === 1, 'an async method beside them still runs under the identity');
 
-  // The real adapters: their formatters answer with strings, and every
-  // other method is an async function — which is what tells the two apart.
-  const all = { tokenCommand: TOKEN_CMD, operations: 'all' };
+  // The exemption rests on what the real formatters are: methods of the
+  // adapters that stay synchronous and never reach a CLI. Read through the
+  // real adapters, so one that stopped being a formatter is caught here.
   const github = createTracker({ type: 'github-issues', repo: 'foo/bar', writeIdentity: all }, { spawnFn: spawn });
   const gitlab = createTracker({ type: 'gitlab-issues', host: 'gitlab.example.com', repo: 'grp/app', writeIdentity: all },
     { spawnFn: spawn });
-  assert(github.issueRef('gh:5', { fromRepo: 'other/repo' }) === 'foo/bar#5', 'a GitHub tracker\'s issueRef still answers with its reference');
-  assert(gitlab.issueRef('gl:3', { fromRepo: 'other/repo' }) === 'grp/app#3'
-    && gitlab.issueUrl('gl:3') === 'https://gitlab.example.com/grp/app/-/issues/3',
-    'a GitLab tracker\'s issueRef and issueUrl still answer with their strings');
-  assert(spawn.minted() === 1, 'no formatter minted a token');
   const adapters = [
     createForge({ type: 'github', repo: 'foo/bar', writeIdentity: all }, { spawnFn: spawn }),
     createForge({ type: 'gitlab', host: 'gitlab.example.com', repo: 'grp/app', writeIdentity: all }, { spawnFn: spawn }),
     github, gitlab,
   ];
-  for (const adapter of adapters) {
-    const sync = Object.getOwnPropertyNames(adapter)
-      .filter((op) => typeof adapter[op] === 'function' && adapter[op].constructor.name !== 'AsyncFunction');
-    assert(sync.every((op) => ['issueRef', 'issueUrl'].includes(op)),
-      `only the formatters are synchronous on ${adapter.identity}: ${JSON.stringify(sync)}`);
+  assert(SYNC_FORMATTERS.every((op) => adapters.some((a) => typeof a[op] === 'function')),
+    'every name on the list is a method of some adapter');
+  for (const [adapter, id] of [[github, 'gh:5'], [gitlab, 'gl:3']]) {
+    for (const op of SYNC_FORMATTERS) {
+      if (typeof adapter[op] !== 'function') continue;
+      const callsBefore = spawn.calls.length;
+      const value = adapter[op](id);
+      assert(typeof value === 'string' && adapter[op].constructor.name !== 'AsyncFunction',
+        `${op} on ${adapter.identity} is still synchronous and answers with a string: ${JSON.stringify(value)}`);
+      assert(spawn.calls.length === callsBefore, `${op} on ${adapter.identity} reached no CLI`);
+    }
   }
+  assert(github.issueRef('gh:5', { fromRepo: 'other/repo' }) === 'foo/bar#5', 'a GitHub tracker\'s issueRef still answers with its reference');
+  assert(gitlab.issueRef('gl:3', { fromRepo: 'other/repo' }) === 'grp/app#3'
+    && gitlab.issueUrl('gl:3') === 'https://gitlab.example.com/grp/app/-/issues/3',
+    'a GitLab tracker\'s issueRef and issueUrl still answer with their strings');
+  assert(spawn.minted() === 1, 'no formatter minted a token');
+}
+
+console.log('# under operations "all" a method is wrapped however it is written, a plain function returning a Promise included');
+{
+  const spawn = fakeSpawn();
+  // A stand-in adapter whose listEpics reaches gh the other way round: a
+  // plain function that returns a Promise rather than an async one. Left
+  // unwrapped it would run as the logged-in account, so "all" has to wrap
+  // it like any other method.
+  const makeAdapter = (spawnFn) => ({
+    listEpics() { return Promise.resolve().then(() => spawnFn('gh', ['label', 'list', '--json', 'name'])); },
+    get identity() { return 'fake-issues:foo/bar'; },
+  });
+  const original = makeAdapter(spawn);
+  const tracker = applyWriteIdentity(original, makeAdapter, { tokenCommand: TOKEN_CMD, operations: 'all' }, { spawnFn: spawn });
+  assert(tracker.listEpics !== original.listEpics, 'a plain function returning a Promise is wrapped, not passed through');
+  await tracker.listEpics();
+  const list = writes(spawn, 'gh')[0];
+  assert(list?.env?.GH_TOKEN === 'tok-1', 'so its gh call runs with the token, not as the logged-in account');
+  assert(spawn.minted() === 1, 'minted once, on that first call');
 }
 
 console.log('# the minted token replaces a token already in the environment');

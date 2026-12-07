@@ -618,6 +618,21 @@ function addTaskCommit(root, repo, branch) {
 // A real token command, run without a shell, that prints this token.
 const tokenCommandPrinting = (token) => [process.execPath, '-e', `process.stdout.write(${JSON.stringify(token)})`];
 
+// A real token command, run without a shell. It counts its runs in a file,
+// so a test can see how many tokens were minted, and fails once it has run
+// `failAfter` times.
+function tokenCommandCounting(file, failAfter = Infinity) {
+  return [process.execPath, '--input-type=module', '-e', [
+    `import fs from 'node:fs';`,
+    `const f = ${JSON.stringify(file)};`,
+    `const n = (fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0) + 1;`,
+    `fs.writeFileSync(f, String(n));`,
+    `if (n > ${failAfter}) { process.stderr.write('key rotated'); process.exit(5); }`,
+    `process.stdout.write('tok-' + n);`,
+  ].join(' ')];
+}
+const mintsOf = (file) => Number(readFileSync(file, 'utf8'));
+
 // The push is intercepted, as everywhere in this file. What the "all" tests
 // observe is therefore the environment task-pr hands it, which is all the
 // token is to git until a credential helper reads it for an https remote.
@@ -671,26 +686,43 @@ console.log('# --create without operations "all": the push environment is left a
   } finally { clean(root); bares.forEach(clean); }
 }
 
+console.log('# --create under operations "all" for a GitLab repo: the push is the person\'s own, and mints nothing (gh:281)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@gitlab.com:group/sub/app.git' }, { forge: { type: 'gitlab' } });
+  try {
+    // GH_TOKEN is GitHub's: nothing on the GitLab side of a push reads it,
+    // so no token is minted for the push. The preflight before the pushes
+    // runs as it does for any identity, and is the only mint here.
+    const mints = join(root, 'mints');
+    setWriteIdentity(root, 'forge', { tokenCommand: tokenCommandCounting(mints), operations: 'all' });
+    addTaskCommit(root, 'app', 'feature/x');
+    const bodyFile = join(root, 'body-app.md');
+    writeFileSync(bodyFile, 'Body.\n');
+
+    const log = [];
+    const gitFn = gitWith([pushOk]);
+    const out = await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--body-file', `app=${bodyFile}`]),
+      { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
+
+    assertEq(out.pushed, ['app'], 'the branch was pushed');
+    assertEq(log.find((e) => e.op === 'prCreate')?.type, 'gitlab', 'the PR went through the GitLab forge');
+    const push = gitFn.calls.find((c) => c.intercepted);
+    assert(push?.opts?.encoding === 'utf8' && push.opts.env === undefined,
+      'git push is handed no environment — no GH_TOKEN on a GitLab remote');
+    assertEq(mintsOf(mints), 1, 'the preflight minted once; nothing was minted for the push');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
 console.log('# --create under operations "all" with a token command that fails: nothing is pushed (gh:281)');
 {
   const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' }, { launcherOrigin: 'forge' });
   try {
-    // The command prints a token on its first run and fails on every later
-    // one, counting its runs in a file: the first repo's push token comes
-    // out, the second's does not. The preflight is taken out of the way so
-    // that only the push's own mint can be what stops the run.
+    // The command mints a token on its first run and fails on every later
+    // one: the first repo's push token comes out, the second's does not. The
+    // preflight is taken out of the way so that only the push's own mint can
+    // be what stops the run.
     const mints = join(root, 'mints');
-    setWriteIdentity(root, 'forge', {
-      tokenCommand: [process.execPath, '--input-type=module', '-e', [
-        `import fs from 'node:fs';`,
-        `const f = ${JSON.stringify(mints)};`,
-        `const n = (fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0) + 1;`,
-        `fs.writeFileSync(f, String(n));`,
-        `if (n > 1) { process.stderr.write('key rotated'); process.exit(5); }`,
-        `process.stdout.write('tok-1');`,
-      ].join(' ')],
-      operations: 'all',
-    });
+    setWriteIdentity(root, 'forge', { tokenCommand: tokenCommandCounting(mints, 1), operations: 'all' });
     addTaskCommit(root, 'app', 'feature/x');
     addTaskCommit(root, '.', 'feature/x');
     const bodyApp = join(root, 'body-app.md');

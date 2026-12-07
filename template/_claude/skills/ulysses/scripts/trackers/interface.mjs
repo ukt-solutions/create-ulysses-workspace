@@ -86,8 +86,10 @@ export function createTracker(config, options = {}) {
     default:
       throw new Error(`Unknown tracker type: ${config.type}`);
   }
-  // workspace.tracker.writeIdentity (gh:254): issue writes such as comments
-  // and closes run under the configured token, failing closed.
+  // workspace.tracker.writeIdentity (gh:254): the configured token covers
+  // the issue writes its list names — comments and closes by default — and
+  // under "all" every operation that reaches the CLI, claim included
+  // (gh:281). Either way it fails closed.
   const identity = parseWriteIdentity(config.writeIdentity, 'tracker');
   const spawnFn = options.spawnFn ?? nodeSpawnSync;
   return applyWriteIdentity(build(spawnFn), build, identity, { spawnFn, cwd: options.cwd });

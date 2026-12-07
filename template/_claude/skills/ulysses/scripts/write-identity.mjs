@@ -195,10 +195,14 @@ function spawnWithToken(spawnFn, token) {
   };
 }
 
-// An async function is how every adapter method that reaches gh or glab is
-// written. The adapters' synchronous methods (issueRef, issueUrl) are
-// formatters: they build a string from an id and never spawn.
-const isAsyncFunction = (fn) => typeof fn === 'function' && fn.constructor.name === 'AsyncFunction';
+// The adapter methods that are synchronous formatters: each builds a string
+// from an id and never reaches gh or glab, so there is nothing for an
+// identity to cover. Under 'all' they are the one exception to the wrap. A
+// wrapper would answer with a Promise where callers such as task-pr.mjs use
+// the string on the spot, and would mint a token for nothing. Everything else
+// is wrapped however it is written, a plain function returning a Promise
+// included, so none of it can run as the logged-in account.
+export const SYNC_FORMATTERS = ['issueRef', 'issueUrl'];
 
 /**
  * Wrap an adapter so the operations the identity covers run under it.
@@ -209,16 +213,10 @@ const isAsyncFunction = (fn) => typeof fn === 'function' && fn.constructor.name 
  * back as it is.
  *
  * A list covers the operations it names, each call with a token of its own.
- * 'all' covers every method of the adapter that reaches gh or glab, and one
- * token serves them all: it is minted on the first call, and the adapter
- * built around it is kept for every later one. A mint that fails keeps
- * nothing, so the next call mints again instead of reusing a token that
- * never existed.
- *
- * The synchronous formatters stay the original's under 'all' too: callers
- * such as task-pr.mjs use their result on the spot, so wrapped they would
- * get a Promise where a string belongs, and a token would be minted for
- * nothing.
+ * 'all' covers every method of the adapter but SYNC_FORMATTERS, and one token
+ * serves them all: it is minted on the first call, and the adapter built
+ * around it is kept for every later one. A mint that fails keeps nothing, so
+ * the next call mints again instead of reusing a token that never existed.
  */
 export function applyWriteIdentity(adapter, makeAdapter, identity, { spawnFn = nodeSpawnSync, cwd } = {}) {
   if (!identity) return adapter;
@@ -227,7 +225,7 @@ export function applyWriteIdentity(adapter, makeAdapter, identity, { spawnFn = n
   if (identity.operations === 'all') {
     let scoped = null;
     for (const op of Object.getOwnPropertyNames(adapter)) {
-      if (!isAsyncFunction(adapter[op])) continue;
+      if (typeof adapter[op] !== 'function' || SYNC_FORMATTERS.includes(op)) continue;
       wrapped[op] = async (...args) => {
         // mintToken is synchronous, so two calls arriving together cannot
         // both find the adapter missing and each mint a token.

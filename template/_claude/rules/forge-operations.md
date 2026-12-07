@@ -86,20 +86,31 @@ before it writes anything. Under `"all"` the identity is simply who the workspac
 ```
 
 - Every method of the adapter that reaches `gh` or `glab` runs under the token, reads and
-  writes alike. That includes `claim`: it assigns the issue to `@me`, and under `"all"` `@me` is
-  the identity. The formatters that only build a string from an id, such as `issueRef`, never
-  reach a CLI and stay as they are.
+  writes alike, so "assigned to me" means the identity's issues. The formatters that only build
+  a string from an id, such as `issueRef`, never reach a CLI and stay as they are.
+- `claim` and `listAssignedToMe` ask the forge who the token belongs to (`gh api user`, or
+  `glab api user`), and `/start-work` opens its issue picker with `listAssignedToMe`. So the
+  token has to be able to read the user endpoint, as a bot's or a person account's can. A
+  GitHub App installation token cannot, and with one of those those two calls fail closed: they
+  stop with the CLI's error rather than assign or list as someone else.
 - One token serves each adapter. It is minted on the adapter's first call and reused by every
   later one, so it lasts as long as the adapter does. `task-pr.mjs` builds an adapter per step,
   and a step is over in seconds — except a `--merge --wait`, which polls for as long as the
   wait lasts. A token that expires during such a wait fails the run on its next call; re-run
   once the checks have finished.
-- `task-pr.mjs` hands the token to the task's own `git push` too, the one write that is not an
-  adapter call. The push carries it in `GH_TOKEN` and `GH_ENTERPRISE_TOKEN`, which only an
-  https remote served by gh's credential helper honours. An SSH remote keeps using its key and
-  any other credential helper ignores the variables, so there the push is still the person's
-  while the PR is the identity's. `GH_TOKEN` is GitHub's, so the push is covered on GitHub
-  alone: a GitLab repo's push stays the person's.
+- The identity reaches git in one place only. `task-pr.mjs` hands the token to the task's own
+  `git push`, in `GH_TOKEN` and `GH_ENTERPRISE_TOKEN`, and only for a GitHub repo. Even there
+  only an https remote served by gh's credential helper honours them: an SSH remote keeps using
+  its key and any other credential helper ignores the variables, so the push is then still the
+  person's while the PR is the identity's. A GitLab repo's push stays the person's.
+- Every other git command runs with the person's own git credentials, whatever `"all"` says:
+  the best-effort fetch made when a task worktree is created, the fetch and rebase
+  `/complete-work` runs on each task worktree, and the launcher's `git pull` after a merge.
+  Someone with no access to the repo fails there, so the clone needs a way in of its own. For
+  an SSH remote that is a remote alias in `~/.ssh/config` that gives the repo another
+  account's key.
+- The token travels in the push's environment, so the repo's own git hooks, `pre-push` among
+  them, can see it.
 - The direct `gh` calls listed under "Deliberate exceptions" below never reach an adapter, so
   they run as the active account whatever `writeIdentity` says.
 
@@ -107,7 +118,7 @@ before it writes anything. Under `"all"` the identity is simply who the workspac
 interpreter (`["node", "script.mjs"]`). It runs from the workspace root, the nearest folder
 holding `workspace.json`. It must print only the token, and finish within 30 seconds. Give it
 secrets through its environment or a file, not its arguments. It is an execution surface at the
-trust level of a hook. The token reaches `gh` or `glab` only in its environment (`GH_TOKEN` and
+trust level of a hook. The token reaches a child process only in its environment (`GH_TOKEN` and
 `GH_ENTERPRISE_TOKEN`, or `GITLAB_TOKEN`), never in argv, a log or a file.
 
 It fails closed. A command that fails, times out or prints nothing stops the operation with its

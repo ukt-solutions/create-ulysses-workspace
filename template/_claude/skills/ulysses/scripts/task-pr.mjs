@@ -84,11 +84,12 @@
 // duplicate.
 //
 // A workspace.forge writeIdentity runs the forge calls above as another
-// identity (write-identity.mjs). With operations "all" the push runs as it
-// too: each git push carries the identity's token in GH_TOKEN and
-// GH_ENTERPRISE_TOKEN, which gh's credential helper honours for an https
-// remote (pushEnvFor). The token is minted before the first push, so a
-// broken token command leaves nothing pushed.
+// identity (write-identity.mjs). With operations "all" a GitHub repo's push
+// runs as it too: each of its git pushes carries the identity's token in
+// GH_TOKEN and GH_ENTERPRISE_TOKEN, which gh's credential helper honours for
+// an https remote (pushEnvFor); a GitLab repo's push stays the person's. The
+// token is minted before the first push, so a broken token command leaves
+// nothing pushed.
 //
 // --merge finishes every entry in the file, all-or-nothing on CI (gh:201):
 // before the FIRST merge, the checks of every forge PR not already merged
@@ -347,15 +348,18 @@ function firstCommitSubject(gitFn, target, branch) {
   return gitOut(gitFn, target.worktree, ['log', '-1', '--format=%s', branch]);
 }
 
-// The environment a repo's git push runs with under a writeIdentity that
-// covers every operation (operations "all", gh:281): the identity's freshly
-// minted token in the variables gh's credential helper reads, on top of the
-// environment git would have inherited. An https remote served by that
-// helper takes the identity, so the branch reaches the forge as the account
-// that will open the PR; an SSH remote goes on using its key. Any other
-// writeIdentity adds nothing, and undefined comes back. A token that cannot
-// be minted throws, which is what stops a run before it pushes.
+// The environment a GitHub repo's git push runs with under a writeIdentity
+// that covers every operation (operations "all", gh:281): the identity's
+// freshly minted token in the variables gh's credential helper reads, on top
+// of the environment git would have inherited. An https remote served by
+// that helper takes the identity, so the branch reaches the forge as the
+// account that will open the PR; an SSH remote goes on using its key. The
+// variables are GitHub's, so a GitLab repo is given no environment and
+// mints nothing for its push: it stays the person's, as does every repo
+// whose writeIdentity is a list. A token that cannot be minted throws,
+// which is what stops a run before it pushes.
 function pushEnvFor(config, cwd) {
+  if (config?.type === 'gitlab') return undefined;
   const identity = parseWriteIdentity(config?.writeIdentity, 'forge');
   if (identity?.operations !== 'all') return undefined;
   const env = { ...process.env };
