@@ -78,7 +78,7 @@ import { spawnSync as nodeSpawnSync } from 'node:child_process';
 import { createGithubAdapter } from './github.mjs';
 import { createGitlabAdapter } from './gitlab.mjs';
 import { parseForgeRemote, sshHostname } from '../merge-mode.mjs';
-import { parseWriteIdentity, applyWriteIdentity } from '../write-identity.mjs';
+import { identityFor, applyWriteIdentity } from '../write-identity.mjs';
 
 export class ForgeError extends Error {
   constructor(message, code) {
@@ -166,12 +166,15 @@ export function createForge(config, options = {}) {
     default:
       throw new ForgeError(`Unknown forge type: ${type}`, 'UNKNOWN_TYPE');
   }
-  // workspace.forge.writeIdentity (gh:254): the configured token covers the
-  // operations its list names, and under "all" every operation that reaches
-  // the CLI, reads included (gh:281). Either way it fails closed. Parsed
-  // before the adapter is built, so a malformed block stops every operation
-  // rather than letting one slip through under the logged-in account.
-  const identity = parseWriteIdentity(resolved.writeIdentity, 'forge');
+  // workspace.forge.writeIdentity (gh:254) or workspace.forge.account
+  // (gh:278): the configured token covers the operations its list names, and
+  // under "all" every operation that reaches the CLI, reads included
+  // (gh:281). Either way it fails closed. Resolved before the adapter is
+  // built, so a malformed block stops every operation rather than letting
+  // one slip through under the logged-in account. The identity is read with
+  // the type in effect, the origin's when none is given: `account` is
+  // GitHub-only, and a GitLab repo of a mixed workspace meets it as one.
+  const identity = identityFor({ ...resolved, type }, 'forge');
   const spawnFn = options.spawnFn ?? nodeSpawnSync;
   return applyWriteIdentity(build(spawnFn), build, identity, { spawnFn, cwd: options.cwd });
 }

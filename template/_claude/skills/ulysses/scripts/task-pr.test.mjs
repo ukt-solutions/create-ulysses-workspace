@@ -5,8 +5,10 @@
 // Git runs for real under tmpdir (rev-list, remote get-url, log — the parts
 // users get); push and pull are intercepted so nothing leaves the machine,
 // and the forge and tracker are injected — fakes, or the real gitlab adapter
-// over a mocked glab, matching the adapters' spawnFn pattern. Every git call
-// is an argv array, never a shell string.
+// over a mocked glab, matching the adapters' spawnFn pattern. A token
+// command is a real node process, except where a test sets an account: that
+// token command is gh itself, so gh is answered through the spawnFn dep.
+// Every git call is an argv array, never a shell string.
 
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
@@ -588,8 +590,8 @@ console.log('# --create with a failing writeIdentity token command stops before 
       await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--body-file', `app=${bodyFile}`]),
         { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
     } catch (e) { error = e; }
-    assert(error && error.code === 'IDENTITY_FAILED' && /exit 3/.test(error.message) && /no key/.test(error.message),
-      `--create refuses with the token command's error: ${error?.message}`);
+    assert(error && error.code === 'IDENTITY_FAILED' && /^workspace\.forge\.writeIdentity: token command '.+' failed with exit 3: no key$/.test(error.message),
+      `--create refuses with the token command's error, under the setting it was read from: ${error?.message}`);
     assert(!gitFn.calls.some((c) => c.intercepted), 'nothing was pushed');
     assert(!log.some((e) => e.op === 'prCreate'), 'no PR was opened');
   } finally { clean(root); bares.forEach(clean); }
@@ -713,6 +715,115 @@ console.log('# --create under operations "all" for a GitLab repo: the push is th
   } finally { clean(root); bares.forEach(clean); }
 }
 
+// A forge `account` (gh:278) stands for a writeIdentity of "all" whose token
+// command is gh itself — `gh auth token --user <login>`, which reads that
+// account's stored token without switching the active one — so the push
+// carries the account's token as well. gh is answered through the injected
+// spawnFn: no real CLI is asked for an account on this machine.
+console.log('# --create with a forge account: the push carries that gh account\'s token (gh:278)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' }, { forge: { type: 'github', account: 'octo-work' } });
+  try {
+    addTaskCommit(root, 'app', 'feature/x');
+    const bodyFile = join(root, 'body-app.md');
+    writeFileSync(bodyFile, 'Body.\n');
+
+    const asked = [];
+    const spawnFn = (cmd, args) => {
+      asked.push([cmd, ...args].join(' '));
+      return cmd === 'gh' && args.join(' ') === 'auth token --user octo-work'
+        ? { status: 0, stdout: 'tok-for-octo-work\n', stderr: '' }
+        : { status: 1, stdout: '', stderr: 'unexpected call' };
+    };
+    const log = [];
+    const gitFn = gitWith([pushOk]);
+    const out = await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--body-file', `app=${bodyFile}`]),
+      { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log), spawnFn });
+
+    assertEq(out.pushed, ['app'], 'the branch was pushed');
+    const push = gitFn.calls.find((c) => c.intercepted);
+    assert(push?.opts?.env?.GH_TOKEN === 'tok-for-octo-work' && push.opts.env.GH_ENTERPRISE_TOKEN === 'tok-for-octo-work',
+      'git push runs with the account\'s token in GH_TOKEN and GH_ENTERPRISE_TOKEN');
+    assertEq(asked, ['gh auth token --user octo-work', 'gh auth token --user octo-work'],
+      'the token is gh\'s own — asked for once before the pushes and once for the push — and never through gh auth switch');
+    assert(gitFn.calls.filter((c) => c !== push).every((c) => c.opts?.env === undefined), 'no other git call is given an environment');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# --create with a forge account and a GitLab repo: refused before any push — an account is GitHub-only (gh:278)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git', gl: 'git@gitlab.com:group/sub/app.git' },
+    { forge: { type: 'github', account: 'octo-work' } });
+  try {
+    // Each repo's forge config takes its type from its own origin, so the
+    // GitLab repo meets the account as a GitLab block.
+    addTaskCommit(root, 'app', 'feature/x');
+    addTaskCommit(root, 'gl', 'feature/x');
+    const bodyApp = join(root, 'body-app.md');
+    const bodyGl = join(root, 'body-gl.md');
+    writeFileSync(bodyApp, 'Body.\n');
+    writeFileSync(bodyGl, 'Body.\n');
+
+    const spawnFn = () => ({ status: 0, stdout: 'tok-for-octo-work\n', stderr: '' });
+    const log = [];
+    const gitFn = gitWith([pushOk]);
+    let error = null;
+    try {
+      await run(argvCreate([
+        '--root', root, '--branch', 'feature/x', '--repo', 'app', '--repo', 'gl',
+        '--body-file', `app=${bodyApp}`, '--body-file', `gl=${bodyGl}`,
+      ]), { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log), spawnFn });
+    } catch (e) { error = e; }
+    assert(error && error.code === 'IDENTITY_FAILED' && /workspace\.forge\.account/.test(error.message) && /GitHub-only/.test(error.message),
+      `--create refuses, naming the account: ${error?.message}`);
+    assert(!gitFn.calls.some((c) => c.intercepted), 'nothing was pushed — the GitHub repo least of all');
+    assert(!log.some((e) => e.op === 'prCreate'), 'no PR was opened');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# --merge with a tracker account gh cannot speak for stops before anything merges (gh:278)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' });
+  try {
+    const wt = createTaskWorktree(root, { repo: 'app', branch: 'feature/x' });
+    writeFileSync(join(wt.path, 'work.txt'), 'done\n');
+    git(wt.path, ['add', '-A']);
+    git(wt.path, ['commit', '-q', '-m', 'feat: do the thing']);
+    const bodyFile = join(root, 'body-app.md');
+    writeFileSync(bodyFile, 'Body.\n');
+    const log = [];
+    const out = await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--body-file', `app=${bodyFile}`]),
+      { gitFn: gitWith([pushOk]), forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
+    const file = join(root, 'prs.json');
+    writeFileSync(file, JSON.stringify(out));
+
+    // The issue close runs as an account this machine's gh is not logged in
+    // as: gh says so, and nothing merges with the issue left to close.
+    const wsPath = join(root, 'workspace.json');
+    const ws = JSON.parse(readFileSync(wsPath, 'utf8'));
+    ws.workspace.tracker = { type: 'github-issues', repo: 'acme/app', account: 'octo-wrok' };
+    writeFileSync(wsPath, JSON.stringify(ws, null, 2));
+
+    const asked = [];
+    const spawnFn = (cmd, argsArr) => {
+      asked.push([cmd, ...argsArr].join(' '));
+      return { status: 1, stdout: '', stderr: 'not logged in to github.com as octo-wrok' };
+    };
+    const mergeLog = [];
+    let error = null;
+    try {
+      await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', file, '--work-item', 'gh:9'],
+        { gitFn: gitWith([pullOk]), forgeFactory: fakeForgeFactory(mergeLog), trackerFactory: fakeTrackerFactory(mergeLog), spawnFn });
+    } catch (e) { error = e; }
+    assert(error && error.code === 'IDENTITY_FAILED'
+      && error.message === "workspace.tracker.account: token command 'gh' failed with exit 1: not logged in to github.com as octo-wrok"
+        + ' — the gh CLI must be installed, be version 2.40 or later, and be logged in to octo-wrok',
+    `--merge refuses with gh's own error, naming the setting and what gh has to be: ${error?.message}`);
+    assertEq(asked, ['gh auth token --user octo-wrok'], 'the account was asked for by name, and nothing was switched');
+    assert(!mergeLog.some((e) => e.op === 'prMerge'), 'no PR was merged, so the task is not left half-done');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
 console.log('# --create under operations "all" with a token command that fails: nothing is pushed (gh:281)');
 {
   const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' }, { launcherOrigin: 'forge' });
@@ -739,8 +850,8 @@ console.log('# --create under operations "all" with a token command that fails: 
         '--body-file', `app=${bodyApp}`, '--body-file', `.=${bodyWs}`,
       ]), { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log), identityPreflight: () => {} });
     } catch (e) { error = e; }
-    assert(error && error.code === 'IDENTITY_FAILED' && /exit 5/.test(error.message) && /key rotated/.test(error.message),
-      `--create refuses with the token command's error: ${error?.message}`);
+    assert(error && error.code === 'IDENTITY_FAILED' && /^workspace\.forge\.writeIdentity: token command '.+' failed with exit 5: key rotated$/.test(error.message),
+      `--create refuses with the push's own mint error, naming the setting: ${error?.message}`);
     assert(!gitFn.calls.some((c) => c.intercepted), 'nothing was pushed — the first repo least of all, though its token minted');
     assert(!log.some((e) => e.op === 'prCreate'), 'no PR was opened');
   } finally { clean(root); bares.forEach(clean); }
@@ -813,8 +924,8 @@ console.log('# --merge with a failing tracker writeIdentity stops before anythin
       await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', file, '--work-item', 'gh:9'],
         { gitFn: gitWith([pullOk]), forgeFactory: fakeForgeFactory(mergeLog), trackerFactory: fakeTrackerFactory(mergeLog) });
     } catch (e) { error = e; }
-    assert(error && error.code === 'IDENTITY_FAILED' && /exit 4/.test(error.message),
-      `--merge refuses with the token command's error: ${error?.message}`);
+    assert(error && error.code === 'IDENTITY_FAILED' && /^workspace\.tracker\.writeIdentity: token command '.+' failed with exit 4$/.test(error.message),
+      `--merge refuses with the token command's error, naming the setting: ${error?.message}`);
     assert(!mergeLog.some((e) => e.op === 'prMerge'), 'no PR was merged, so the task is not left half-done');
   } finally { clean(root); bares.forEach(clean); }
 }

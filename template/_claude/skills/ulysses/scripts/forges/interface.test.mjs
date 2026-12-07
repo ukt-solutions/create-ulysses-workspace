@@ -64,6 +64,54 @@ console.log('# createForge dispatch');
   else fail(`gitlab dispatch failed: identity=${forge.identity}`);
 }
 
+// An account on the forge block (gh:278): every call runs under that gh
+// account's stored token. The token command is gh itself — `gh auth token
+// --user <login>`, which reads the account's token without switching the
+// active one — so the mock answers it, and the gh call that follows carries
+// what it printed.
+{
+  const calls = [];
+  const spawnFn = (cmd, args, opts = {}) => {
+    calls.push({ cmd, args, env: opts.env });
+    if (cmd === 'gh' && args.join(' ') === 'auth token --user octo-work') return { status: 0, stdout: 'tok-for-octo-work\n', stderr: '' };
+    if (cmd === 'gh' && args[1] === 'view') return { status: 0, stdout: JSON.stringify({ number: 7, url: 'u', state: 'OPEN' }), stderr: '' };
+    return { status: 1, stdout: '', stderr: `unexpected call: ${cmd} ${args.join(' ')}` };
+  };
+  const forge = createForge({ type: 'github', repo: 'foo/bar', account: 'octo-work' }, { spawnFn });
+  await forge.prView({ id: 'foo/bar#7' });
+  const view = calls.find((c) => c.cmd === 'gh' && c.args[1] === 'view');
+  if (view?.env?.GH_TOKEN === 'tok-for-octo-work' && view.env.GH_ENTERPRISE_TOKEN === 'tok-for-octo-work') ok();
+  else fail(`a read under an account carries its token (GH_TOKEN: ${view?.env?.GH_TOKEN})`);
+  const asked = calls.filter((c) => c.cmd === 'gh' && c.args[0] === 'auth').map((c) => c.args.join(' '));
+  if (JSON.stringify(asked) === JSON.stringify(['auth token --user octo-work'])) ok();
+  else fail(`the token is asked for by name, once, and never by a switch: ${JSON.stringify(asked)}`);
+}
+
+// An account is GitHub-only. On a GitLab forge it is refused where the
+// adapter is built, whether the type is given or read from the origin — a
+// mixed workspace gets the latter from each GitLab repo's origin.
+{
+  const originOnGitLab = () => ({ status: 0, stdout: 'git@gitlab.example.com:team/app.git\n', stderr: '' });
+  for (const config of [
+    { type: 'gitlab', repo: 'group/sub/proj', account: 'octo-work' },
+    { host: 'gitlab.example.com', account: 'octo-work' },
+  ]) {
+    let threw = null;
+    try { createForge(config, { spawnFn: originOnGitLab }); } catch (e) { threw = e; }
+    if (threw?.code === 'IDENTITY_FAILED' && /workspace\.forge\.account/.test(threw.message) && /GitHub-only/.test(threw.message)) ok();
+    else fail(`account on a GitLab forge is refused: ${threw?.message ?? 'did not throw'}`);
+  }
+}
+
+// An account beside a writeIdentity is refused the same way: two answers to
+// one question.
+{
+  let threw = null;
+  try { createForge({ type: 'github', repo: 'foo/bar', account: 'octo-work', writeIdentity: { tokenCommand: ['mint-token'] } }); } catch (e) { threw = e; }
+  if (threw?.code === 'IDENTITY_FAILED' && /workspace\.forge\.account/.test(threw.message) && /writeIdentity/.test(threw.message)) ok();
+  else fail(`account beside a writeIdentity is refused: ${threw?.message ?? 'did not throw'}`);
+}
+
 // Unknown type throws with a specific code.
 {
   let threw = null;

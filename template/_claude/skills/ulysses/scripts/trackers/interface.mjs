@@ -46,7 +46,7 @@ import '../../lib/require-node.mjs';
 import { createGithubAdapter } from './github-issues.mjs';
 import { createGitlabAdapter } from './gitlab-issues.mjs';
 import { spawnSync as nodeSpawnSync } from 'node:child_process';
-import { parseWriteIdentity, applyWriteIdentity } from '../write-identity.mjs';
+import { identityFor, applyWriteIdentity } from '../write-identity.mjs';
 
 export class AlreadyAssignedError extends Error {
   constructor(issueId, assignees) {
@@ -86,11 +86,12 @@ export function createTracker(config, options = {}) {
     default:
       throw new Error(`Unknown tracker type: ${config.type}`);
   }
-  // workspace.tracker.writeIdentity (gh:254): the configured token covers
-  // the issue writes its list names — comments and closes by default — and
-  // under "all" every operation that reaches the CLI, claim included
-  // (gh:281). Either way it fails closed.
-  const identity = parseWriteIdentity(config.writeIdentity, 'tracker');
+  // workspace.tracker.writeIdentity (gh:254) or workspace.tracker.account
+  // (gh:278): the configured token covers the issue writes its list names —
+  // comments and closes by default — and under "all" every operation that
+  // reaches the CLI, claim included (gh:281). Either way it fails closed.
+  // The tracker takes no identity from the forge block; each sets its own.
+  const identity = identityFor(config, 'tracker');
   const spawnFn = options.spawnFn ?? nodeSpawnSync;
   return applyWriteIdentity(build(spawnFn), build, identity, { spawnFn, cwd: options.cwd });
 }
