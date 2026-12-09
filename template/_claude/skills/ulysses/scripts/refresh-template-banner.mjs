@@ -32,6 +32,7 @@ import { realpathSync } from 'fs';
 import { resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { refreshIfStale } from '../lib/freshness.mjs';
+import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 const TTL_MS = 24 * 60 * 60 * 1000; // 24 hours, the hook's TTL
 
@@ -76,10 +77,14 @@ async function main() {
 }
 
 if (isMainModule(import.meta.url)) {
-  main().catch((err) => {
-    // Only a bad argument gets this far: the check reports its own failures
-    // in its result.
-    process.stderr.write(`refresh-template-banner: ${err.message}\n`);
-    process.exitCode = 2;
-  });
+  if (wantsHelp(process.argv)) {
+    printUsage(import.meta.url);
+  } else {
+    main().catch((err) => {
+      // Only a bad argument gets this far: the check reports its own failures
+      // in its result.
+      process.stderr.write(`refresh-template-banner: ${err.message}\n`);
+      process.exitCode = 2;
+    });
+  }
 }

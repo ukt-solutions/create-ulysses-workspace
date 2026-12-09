@@ -159,6 +159,7 @@ import {
   workspaceAccounts,
   accountMismatchLine,
 } from '../lib/team-roster.mjs';
+import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 function isMainModule(metaUrl) {
   if (!process.argv[1]) return false;
@@ -1425,8 +1426,12 @@ async function main() {
 }
 
 if (isMainModule(import.meta.url)) {
-  main().catch((err) => {
-    process.stderr.write(`maintenance-audit: ${err.message}\n`);
-    process.exit(2);
-  });
+  if (wantsHelp(process.argv)) {
+    printUsage(import.meta.url);
+  } else {
+    main().catch((err) => {
+      process.stderr.write(`maintenance-audit: ${err.message}\n`);
+      process.exit(2);
+    });
+  }
 }

@@ -151,7 +151,7 @@ console.log('# classify-update');
     readFileSync(join(here, 'template-modifications.mjs'), 'utf8'),
   );
   mkdirSync(join(payload, '.claude', 'lib'), { recursive: true });
-  for (const f of ['session-frontmatter.mjs', 'registry-check.mjs', 'require-node.mjs']) {
+  for (const f of ['session-frontmatter.mjs', 'registry-check.mjs', 'require-node.mjs', 'usage.mjs']) {
     writeFileSync(
       join(payload, '.claude', 'lib', f),
       readFileSync(join(here, '..', 'lib', f), 'utf8'),
@@ -174,6 +174,7 @@ console.log('# classify-update');
       '.claude/lib/registry-check.mjs',
       '.claude/lib/require-node.mjs',
       '.claude/lib/session-frontmatter.mjs',
+      '.claude/lib/usage.mjs',
       '.claude/scripts/build-workspace-context.mjs',
       '.claude/scripts/classify-update.mjs',
       '.claude/scripts/plugin-move.mjs',

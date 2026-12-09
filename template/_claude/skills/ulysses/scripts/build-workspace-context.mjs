@@ -35,6 +35,7 @@ import { join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseSessionContent } from '../lib/session-frontmatter.mjs';
+import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 function isMainModule(metaUrl) {
   if (!process.argv[1]) return false;
@@ -763,7 +764,10 @@ function main() {
   }
 }
 
-if (isMainModule(import.meta.url)) main();
+if (isMainModule(import.meta.url)) {
+  if (wantsHelp(process.argv)) printUsage(import.meta.url);
+  else main();
+}
 
 export {
   buildSharedIndex,

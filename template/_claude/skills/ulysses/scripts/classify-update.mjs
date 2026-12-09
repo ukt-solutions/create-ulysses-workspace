@@ -7,7 +7,9 @@
 //   node classify-update.mjs --root <dir> --payload <dir> --write-baseline
 //   node classify-update.mjs --root <dir> --payload <dir> --merge-claude-md
 //   node classify-update.mjs --root <dir> --apply-moves [--payload <dir>] [--baseline <file>]
+//                         [--shadow 'a,b']
 //   node classify-update.mjs --root <dir> --apply-hook-migration [--payload <dir>] [--baseline <file>]
+//                         [--plugin-hooks 'Event/hook,…'] [--keep-hooks 'a,…'] [--all-hooks-off]
 //   node classify-update.mjs --root <dir> --prune-empty <file>...
 //
 // --root     workspace root; defaults to the current working directory (never
@@ -397,6 +399,7 @@ import {
   rewriteLegacyPaths,
   rewriteHookPath,
 } from './plugin-move.mjs';
+import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 function isMainModule(metaUrl) {
   if (!process.argv[1]) return false;
@@ -2190,7 +2193,8 @@ function main() {
 
 if (isMainModule(import.meta.url)) {
   try {
-    main();
+    if (wantsHelp(process.argv)) printUsage(import.meta.url);
+    else main();
   } catch (err) {
     process.stderr.write(`classify-update: ${err.message}\n`);
     process.exit(1);

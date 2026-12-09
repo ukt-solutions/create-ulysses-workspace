@@ -1294,7 +1294,7 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
     writeFileSync(join(nestedScripts, f), readFileSync(join(here, f), 'utf8'));
   }
   mkdirSync(join(payloadClaude, 'lib'), { recursive: true });
-  for (const f of ['freshness.mjs', 'registry-check.mjs', 'require-node.mjs', 'session-frontmatter.mjs', 'team-roster.mjs']) {
+  for (const f of ['freshness.mjs', 'registry-check.mjs', 'require-node.mjs', 'session-frontmatter.mjs', 'team-roster.mjs', 'usage.mjs']) {
     writeFileSync(join(payloadClaude, 'lib', f), readFileSync(join(here, '..', 'lib', f), 'utf8'));
   }
   mkdirSync(join(payloadClaude, 'hooks'), { recursive: true });
