@@ -860,7 +860,15 @@ async function mergePrs(args, deps) {
     } else if (gitCheck(deps.gitFn, rootDir, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']).status !== 0) {
       result.pullSkipped = 'launcher has no upstream';
     } else {
-      const pull = gitCheck(deps.gitFn, rootDir, ['pull', '--ff-only']);
+      // --no-rebase, because --ff-only alone does not keep `git pull` from
+      // rebasing: with pull.rebase set, pull runs a rebase, and a rebase
+      // refuses to start while the tree has uncommitted changes — even in
+      // files the incoming commits never touch — so the launcher stayed
+      // behind with pullFailed (gh:303). The flag outranks pull.rebase and
+      // branch.<name>.rebase alike; -c pull.rebase=false would lose to the
+      // per-branch setting. A merge still stops short of overwriting an edit
+      // the fast-forward would change.
+      const pull = gitCheck(deps.gitFn, rootDir, ['pull', '--no-rebase', '--ff-only']);
       if (pull.status !== 0) result.pullFailed = true;
     }
   }

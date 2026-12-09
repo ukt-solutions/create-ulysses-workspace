@@ -3,12 +3,14 @@
 // Run: node template/_claude/skills/ulysses/scripts/task-pr.test.mjs
 //
 // Git runs for real under tmpdir (rev-list, remote get-url, log — the parts
-// users get); push and pull are intercepted so nothing leaves the machine,
-// and the forge and tracker are injected — fakes, or the real gitlab adapter
-// over a mocked glab, matching the adapters' spawnFn pattern. A token
-// command is a real node process, except where a test sets an account: that
-// token command is gh itself, so gh is answered through the spawnFn dep.
-// Every git call is an argv array, never a shell string.
+// users get), and push and pull are intercepted so nothing leaves the
+// machine. One exception: the launcher pull runs for real, against the
+// fixture's own local origin. The forge and tracker are injected — fakes, or
+// the real gitlab adapter over a mocked glab, matching the adapters'
+// spawnFn pattern. A token command is a real node process, except where a
+// test sets an account: that token command is gh itself, so gh is answered
+// through the spawnFn dep. Every git call is an argv array, never a shell
+// string.
 
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
@@ -1448,8 +1450,10 @@ console.log('# --merge: projects first, workspace last, then pull and close');
     assertEq(log.find((e) => e.op === 'closeIssue').comment,
       'Merged: https://github.com/acme/app/pull/1 https://github.com/acme/workspace/pull/2',
       'close comment names the merged URLs');
+    // The pull's exact command has its own test (gh:303); this one is about
+    // order: the pull comes after the merges.
     const pull = gitFn.calls.find((c) => c.args.includes('pull'));
-    assert(pull && pull.args.join(' ').endsWith('pull --ff-only'), 'launcher pulled --ff-only after the merges');
+    assert(pull && pull.args.includes('--ff-only'), 'launcher pulled --ff-only after the merges');
     assert(log.findIndex((e) => e.op === 'closeIssue') > log.findIndex((e) => e.op === 'prMerge'), 'close happened after the merges');
   } finally { clean(root); bares.forEach(clean); }
 }
@@ -2393,6 +2397,102 @@ console.log('# a failed launcher pull is a reported flag, not a failed merge');
     assertEq(out.pullFailed, true, 'the pull failure is flagged in the JSON');
     assertEq(out.closed, 'gh:163', 'the issue still closes once every PR merged');
   } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# the launcher pull pins merge mode on its own command line');
+{
+  // --ff-only alone does not keep `git pull` from rebasing: with pull.rebase
+  // set it runs a rebase, and a rebase refuses to start while the tree has
+  // uncommitted changes (gh:303). --no-rebase outranks pull.rebase and
+  // branch.<name>.rebase alike — `-c pull.rebase=false` would lose to the
+  // per-branch setting. This is the command; the real-origin block below is
+  // the behavior.
+  const { root, bares } = makeLauncher({}, { launcherOrigin: true });
+  try {
+    const log = [];
+    const gitFn = gitWith([pullOk]);
+    const prs = [{ repo: 'app', owner: 'acme', name: 'app', number: 1, id: 'acme/app#1', url: 'https://github.com/acme/app/pull/1', isWorkspace: false }];
+    const out = await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', prsFile(root, prs), '--work-item', 'gh:303'],
+      { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
+    assertEq(out.pullFailed, undefined, 'no pull failure is reported');
+    assertEq(gitFn.calls.filter((c) => c.args.includes('pull')).map((c) => c.args.slice(2)),
+      [['pull', '--no-rebase', '--ff-only']], 'the launcher is pulled once, with --no-rebase on the command line');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# a launcher with a rebase setting still fast-forwards over an unrelated uncommitted edit');
+{
+  // The pull runs for real here. Advance the launcher's origin the way
+  // another machine pushing would: a second clone commits `file` and pushes.
+  // Returns the clone, for the test to clean up, and the commit a
+  // fast-forward lands on.
+  const pushToLauncherOrigin = (root, file, content) => {
+    const clone = mkdtempSync(join(tmpdir(), 'task-pr-launcher-push-'));
+    // The fixture's bare origins keep git's default HEAD, a branch nothing
+    // was pushed to — only main was — so the clone names what to check out.
+    git(dirname(clone), ['clone', '-q', '-b', 'main', git(root, ['remote', 'get-url', 'origin']).trim(), clone]);
+    writeFileSync(join(clone, file), content);
+    git(clone, ['add', '-A']);
+    git(clone, ['commit', '-q', '-m', `upstream: ${file}`]);
+    git(clone, ['push', '-q']);
+    return { clone, commit: git(clone, ['rev-parse', 'HEAD']).trim() };
+  };
+
+  // One launcher per setting: configured, its origin advanced, an
+  // uncommitted edit left in .gitignore, the pull run for real, and what the
+  // test needs read back from the repository.
+  const pullWith = async (config, { rewriteGitignore = false } = {}) => {
+    const { root, bares } = makeLauncher({}, { launcherOrigin: true });
+    const scratch = [...bares];
+    try {
+      for (const [key, value] of Object.entries(config)) git(root, ['config', key, value]);
+      // The incoming commit adds a file of its own — or rewrites .gitignore,
+      // when the launcher's edit is meant to be in its way.
+      const incoming = rewriteGitignore
+        ? pushToLauncherOrigin(root, '.gitignore', '.claude/worktrees/\nrepos\n# from upstream\n')
+        : pushToLauncherOrigin(root, 'upstream.md', 'from upstream\n');
+      scratch.push(incoming.clone);
+      const gitignore = join(root, '.gitignore');
+      writeFileSync(gitignore, `${readFileSync(gitignore, 'utf-8')}# my own note\n`);
+      const before = git(root, ['rev-parse', 'HEAD']).trim();
+      const log = [];
+      const prs = [{ repo: 'app', owner: 'acme', name: 'app', number: 1, id: 'acme/app#1', url: 'https://github.com/acme/app/pull/1', isWorkspace: false }];
+      const out = await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', prsFile(root, prs), '--work-item', 'gh:303'],
+        { gitFn: gitWith(), forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
+      const head = git(root, ['rev-parse', 'HEAD']).trim();
+      return {
+        out,
+        fastForwarded: head === incoming.commit,
+        leftWhereItWas: head === before,
+        // Tracked changes only: the PRs file above is untracked.
+        tree: git(root, ['status', '--porcelain', '--untracked-files=no']).trim(),
+        editKept: readFileSync(gitignore, 'utf-8').endsWith('# my own note\n'),
+      };
+    } finally { scratch.forEach(clean); }
+  };
+
+  // The reported case: pull.rebase=true and an edit in a file the incoming
+  // commit never touches.
+  const reported = await pullWith({ 'pull.rebase': 'true' });
+  assertEq(reported.out.pullFailed, undefined, 'pull.rebase=true: the pull is not reported failed');
+  assertEq(reported.fastForwarded, true, 'pull.rebase=true: the launcher caught up with its origin');
+  assertEq([reported.editKept, reported.tree], [true, 'M .gitignore'], 'pull.rebase=true: the edit is still there, uncommitted');
+
+  // branch.<name>.rebase is the same setting for one branch, and it outranks
+  // pull.rebase — so `-c pull.rebase=false` on the pull would not cover it.
+  const perBranch = await pullWith({ 'branch.main.rebase': 'true' });
+  assertEq(perBranch.out.pullFailed, undefined, 'branch.main.rebase=true: the pull is not reported failed');
+  assertEq(perBranch.fastForwarded, true, 'branch.main.rebase=true: the launcher caught up with its origin');
+  assertEq([perBranch.editKept, perBranch.tree], [true, 'M .gitignore'], 'branch.main.rebase=true: the edit is still there, uncommitted');
+
+  // Pinning merge mode is not permission to overwrite: an edit to a file the
+  // fast-forward changes still stops the pull — and a stopped pull is a
+  // reported flag, not a failed merge.
+  const inTheWay = await pullWith({ 'pull.rebase': 'true' }, { rewriteGitignore: true });
+  assertEq(inTheWay.out.pullFailed, true, 'an edit the fast-forward would overwrite still fails the pull');
+  assertEq(inTheWay.leftWhereItWas, true, 'the launcher did not move');
+  assertEq([inTheWay.editKept, inTheWay.tree], [true, 'M .gitignore'], 'the edit is untouched');
+  assertEq(inTheWay.out.closed, 'gh:303', 'the issue still closes');
 }
 
 console.log('# the pull is skipped when the launcher is not on its default branch');
