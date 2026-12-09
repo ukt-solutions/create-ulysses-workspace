@@ -60,9 +60,13 @@ function unknownResult({ current, checkedAt, bannerPath }) {
  * wrong. The result carries `bannerCleared: true` when a banner was deleted
  * this way.
  *
- * The cache stores the raw dist-tags rather than the chosen version, so a
- * channel switch between cache write and read (e.g. an upgrade from a beta
- * to a stable release inside the TTL) still picks the right tag.
+ * The cache is stale by age and by version. An upgrade can land inside the
+ * TTL, and the cache written before it cannot say whether a newer build has
+ * followed the one installed: when its tags name, for the workspace's
+ * channel, a version below the installed one, it is refreshed whatever its
+ * age. The cache stores the raw dist-tags rather than the chosen version,
+ * so a channel switch between cache write and read (e.g. an upgrade from a
+ * beta to a stable release inside the TTL) still picks the right tag.
  *
  * Returns:
  *   { status: 'outdated', current, latest, checkedAt }
@@ -105,7 +109,12 @@ export async function refreshIfStale({
   let cache = readCache(cachePath);
   const now = nowFn();
   const cacheAgeMs = cache?.checkedAt ? now.getTime() - new Date(cache.checkedAt).getTime() : Infinity;
-  const stale = cacheAgeMs > ttlMs;
+  // Stale by age, or by version: the cached tags name, for the workspace's
+  // channel, a version below the one installed. Naming nothing comparable
+  // for the channel is not that, and leaves the cache to its age.
+  const cachedComparison = pickComparisonVersion(current, cache?.tags).version;
+  const stale = cacheAgeMs > ttlMs
+    || (cachedComparison !== null && compareVersions(current, cachedComparison) > 0);
 
   if (stale) {
     const fresh = await getLatestVersion({ current, fetchFn });
