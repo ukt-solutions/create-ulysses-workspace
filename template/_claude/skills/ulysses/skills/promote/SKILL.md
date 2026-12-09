@@ -102,7 +102,7 @@ For the **promote** actions, all of them together: the workspace root is the lau
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/task-pr.mjs" --merge --root '{launcher-root}' --prs '{launcher-root}/workspace-scratchpad/promote-prs-{name}.json'
    ```
-   `--merge` reads every check before the first merge and stops if one is failing or still pending; pass `--wait` to poll. It merges the PR and pulls the workspace root `--ff-only`, so the promoted files arrive there. A local entry is fast-forwarded into the root instead, which must sit clean on its default branch for that. If the output reports `pullFailed`, or a `pullSkipped` other than `workspace merged locally`, the root does not have the files yet: pull it by hand before step 8.
+   `--merge` reads every check before the first merge and stops if one is failing or still pending; pass `--wait` to poll. It merges the PR and pulls the workspace root `--no-rebase --ff-only`, so the promoted files arrive there. A local entry is fast-forwarded into the root instead, which must sit clean on its default branch for that. If the output reports `pullFailed`, or a `pullSkipped` other than `workspace merged locally`, the root does not have the files yet: pull it by hand before step 8.
 8. **After the merge, offer to delete each `local-only-*` source**: "Remove the local-only originals now that they are tracked? [Y/n]". Delete them only on a yes.
 9. **Tear down the worktree and its branch**, once the merge has succeeded:
    ```bash
