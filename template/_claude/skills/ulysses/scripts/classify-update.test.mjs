@@ -1460,6 +1460,83 @@ console.log('# classify-update');
     "the template's replacement is what remains");
   rmSync(wordForWord.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
+  // Word for word, again: the plugin bullet as the template first worded it
+  // (gh:267). The template reworded it — "folder trust" became the folder's
+  // own trust, because a trusted parent folder does not load the plugin — and
+  // plain prose that was reworded is kept in its old wording from the end of
+  // the section, so an upgraded workspace would carry the bullet twice. The
+  // template as it ships supplies both wordings: what the earlier template
+  // wrote is its bullet with the new clause put back to the old one.
+  const bulletStart = '- Ulysses commands come from the plugin at `.claude/skills/ulysses/`.';
+  const newClause = "this folder's own trust (a parent's is not enough),";
+  const oldClause = 'folder trust,';
+  const pluginBulletNow = readFileSync(join(here, '..', '..', '..', '..', 'CLAUDE.md.tmpl'), 'utf8')
+    .split(/\r?\n/)
+    .find((line) => line.startsWith(bulletStart));
+  assertTrue(typeof pluginBulletNow === 'string' && pluginBulletNow.includes(newClause),
+    'the template ships the plugin bullet with the clause about the folder\'s own trust');
+  const pluginBulletBefore = pluginBulletNow.replace(newClause, oldClause);
+  const pluginTemplate = [
+    '## Workspace: {{project-name}}',
+    '',
+    '## Quick Reference',
+    startQuick,
+    pluginBulletNow,
+    '',
+  ].join('\n');
+  const pluginTrust = mergeWith(
+    ['## Workspace: acme', '', '## Quick Reference', startQuick, pluginBulletBefore, '  ' + pluginBulletBefore, ''],
+    pluginTemplate,
+  );
+  assertEq(pluginTrust.droppedLines, [pluginBulletBefore],
+    'the plugin bullet as the template first worded it is named once, however often it appears');
+  gone(pluginTrust, pluginBulletBefore, 'that bullet is gone, indented copy included');
+  assertEq(
+    pluginTrust.claudeMd.split(/\r?\n/).filter((line) => line.startsWith(bulletStart)),
+    [pluginBulletNow],
+    "after an update the template's bullet is the only one left",
+  );
+  rmSync(pluginTrust.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+  // The whole file, then. A workspace that still carries the previous
+  // template's CLAUDE.md, untouched, comes out of the update with the new
+  // template's: one line is named as dropped, and nothing is duplicated.
+  const previousTemplate = readFileSync(join(here, '..', '..', '..', '..', 'CLAUDE.md.tmpl'), 'utf8')
+    .replace(newClause, oldClause);
+  const wholeTemplate = readFileSync(join(here, '..', '..', '..', '..', 'CLAUDE.md.tmpl'), 'utf8');
+  const whole = mergeWith(
+    previousTemplate.replace(/\{\{project-name\}\}/g, 'acme').split('\n'),
+    wholeTemplate,
+  );
+  assertEq(whole.droppedLines, [pluginBulletBefore],
+    'upgrading the previous template names the one line the two differ by');
+  assertEq(whole.claudeMd, wholeTemplate.replace(/\{\{project-name\}\}/g, 'acme'),
+    "a workspace on the previous template ends the update with the new template's CLAUDE.md, word for word");
+  rmSync(whole.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+  // As with any line retired word for word, a copy the workspace reworded is
+  // its own: it is not named, and it stays beside the template's.
+  const oursPluginBullet = pluginBulletNow.replace(newClause, 'our own wording,');
+  const ownPlugin = mergeWith(
+    ['## Workspace: acme', '', '## Quick Reference', oursPluginBullet, ''],
+    pluginTemplate,
+  );
+  assertEq(ownPlugin.droppedLines, [], 'a reworded copy of the plugin bullet is not the template\'s line, and is not named');
+  assertTrue(ownPlugin.claudeMd.includes(oursPluginBullet) && ownPlugin.claudeMd.includes(pluginBulletNow),
+    'a reworded copy of the plugin bullet survives beside the template\'s');
+  rmSync(ownPlugin.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+  // A payload whose template still ships the first wording — an older one,
+  // applied to an older workspace — merges it like any other template line.
+  const stillShips = mergeWith(
+    ['## Workspace: acme', '', '## Quick Reference', startQuick, pluginBulletBefore, ''],
+    ['## Workspace: {{project-name}}', '', '## Quick Reference', startQuick, pluginBulletBefore, ''].join('\n'),
+  );
+  assertEq(stillShips.droppedLines, [], 'a payload that still ships the first wording retires nothing');
+  assertEq(stillShips.claudeMd.split('\n').filter((line) => line.startsWith(bulletStart)), [pluginBulletBefore],
+    'and the bullet is merged as the template\'s own line');
+  rmSync(stillShips.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
   // By shape: the session lifecycle's four lines, exactly as the templates
   // shipped them. Kept, they would advertise skills that no longer exist and
   // a layout nothing writes to.

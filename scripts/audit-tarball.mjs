@@ -229,6 +229,9 @@ function checkRequiredFiles(files) {
     // bin/create.mjs reads its command line through it before anything else,
     // so without it no invocation runs, --help included.
     'lib/cli-args.mjs',
+    // The note both scaffold forms end with. bin/create.mjs imports it with
+    // the rest, so without it no invocation runs.
+    'lib/plugin-trust.mjs',
     'lib/init.mjs',
     'lib/upgrade.mjs',
     'template/CLAUDE.md.tmpl',
