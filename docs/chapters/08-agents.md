@@ -16,7 +16,7 @@ This is a fundamental constraint of the subagent model. Each subagent is an inde
 
 The workspace solves this structurally. The SubagentStart hook gives every subagent the workspace's canonical truths: the files in `workspace-context/shared/locked/`, the same ones the main session reads on every turn. Team knowledge — project status, architectural decisions, coding standards — arrives without anyone remembering to provide it. The subagent knows what the project is and how it works from its first token.
 
-Subagents do not load CLAUDE.md, so this is the only way that knowledge reaches them. The hook keeps the injection small. A locked file is inlined, with its frontmatter stripped, when it is at most `workspace.subagentInlineMaxBytes` (8 KB from the template). A longer one becomes a one-line pointer that the subagent can follow if its task touches it. [Chapter 7](07-hooks-and-scripts.md#subagent-start) has the detail.
+Most subagents load CLAUDE.md, and the canonical truths with it, on their own. The built-in Explore and Plan subagents skip CLAUDE.md, and for them this is the only way that knowledge arrives. The hook keeps the injection small. A locked file is inlined, with its frontmatter stripped, when it is at most `workspace.subagentInlineMaxBytes` (8 KB from the template). A longer one becomes a one-line pointer that the subagent can follow if its task touches it. [Chapter 7](07-hooks-and-scripts.md#subagent-start) has the detail.
 
 ## Agent Definitions
 

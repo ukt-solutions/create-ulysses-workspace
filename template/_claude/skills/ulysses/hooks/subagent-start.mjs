@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // SubagentStart hook — give subagents the workspace's canonical truths.
 //
-// Subagents do not load CLAUDE.md, so without this they start with no team context.
-// They do, however, get a full model context window and their own file tools, so the
+// The built-in Explore and Plan subagents skip CLAUDE.md, so without this they start
+// with no team context. Other subagents load CLAUDE.md themselves.
+// Every subagent gets a full model context window and its own file tools, so the
 // right shape is not "paste everything" — it is: inline the short constraints that
 // should frame every task, and hand over a pointer for the long reference material.
 // That follows the just-in-time guidance and keeps the injection stable as canon grows.
