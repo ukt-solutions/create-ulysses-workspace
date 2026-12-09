@@ -38,17 +38,17 @@ const command = (...args) => ['node', 'script.mjs', ...args];
 
 assertEq(wantsHelp(command('--help')), true, '--help alone');
 assertEq(wantsHelp(command('-h')), true, '-h alone');
-assertEq(wantsHelp(command('--write', '--help')), true, '--help after another flag');
 assertEq(wantsHelp(command('--help', '--write')), true, '--help before other arguments');
-assertEq(wantsHelp(command('--create', '--no-such-flag', '-h')), true, '-h on a line nothing else could run');
+assertEq(wantsHelp(command('--write', '--help')), false, '--help after another argument is left to the parser');
+assertEq(wantsHelp(command('--description', '-h')), false, 'a value that is exactly -h is a value, not a request');
+assertEq(wantsHelp(command('--name', '--help')), false, 'a value that is exactly --help is a value, not a request');
 assertEq(wantsHelp(command('--write', '--root')), false, 'a line that asks for nothing else');
-assertEq(wantsHelp(['--write', '-h']), true, 'the arguments alone, with process.argv already sliced away');
-assertEq(wantsHelp([]), false, 'no arguments');
+assertEq(wantsHelp(command()), false, 'no arguments');
 
 // Matched whole: anything that merely looks like a request for help is an
 // argument for the script's own parser to refuse, as it always was.
 for (const arg of ['--helper', '--h', '-help', '-H', '--help=1', 'help', 'run --help']) {
-  assertEq(wantsHelp(command('--write', arg)), false, `${arg} is not a request for help`);
+  assertEq(wantsHelp(command(arg)), false, `${arg} is not a request for help`);
 }
 
 console.log('# usageIn');
@@ -200,9 +200,9 @@ for (const { path, name, label } of scripts) {
   assertEq(short.status, 0, `${label}: -h exits 0`);
   assertEq(short.stdout, help.stdout, `${label}: -h prints what --help does`);
 
-  // Help wins wherever it stands, and nothing else runs: every parser that
-  // refuses an unknown flag refuses this line without --help.
-  const wins = run(path, ['--root', root, '--no-such-flag', '--help']);
+  // Help as the first argument wins, and nothing else runs: every parser
+  // that refuses an unknown flag refuses the rest of this line without it.
+  const wins = run(path, ['--help', '--root', root, '--no-such-flag']);
   assertEq(wins.status, 0, `${label}: --help wins over a command line that would not run`);
   assertEq(wins.stdout, help.stdout, `${label}: and prints the same usage`);
   assertEq(wins.stderr, '', `${label}: with nothing on stderr`);

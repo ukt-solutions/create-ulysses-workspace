@@ -1,9 +1,10 @@
 // The --help of the plugin's scripts (gh:305).
 //
 // A script that takes arguments keeps its usage in its header comment: a
-// `Usage:` line, then the command lines under it, indented. Asked for help,
-// it prints that block and nothing else runs, so the usage is written once,
-// beside the code it describes, and there is no second copy to drift.
+// `Usage:` line, then the command lines under it, indented. Asked for help
+// by its first argument, it prints that block and nothing else runs, so the
+// usage is written once, beside the code it describes, and there is no
+// second copy to drift.
 //
 // A script asks before it parses anything, where it decides whether it is the
 // main module:
@@ -20,13 +21,16 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-// Whether a command line asks for help: --help or -h anywhere in `argv`,
-// which is a script's process.argv or its arguments alone. Both are matched
-// whole and win wherever they stand: with either on the line a script runs
-// nothing else. A look-alike such as --helper is not a request; it reaches
-// the script's own parser as the unknown argument it is.
+// Whether a command line asks for help: its first argument, after the node
+// binary and the script in `argv` (a script's process.argv), is --help or -h,
+// matched whole. Only the first argument counts, so a value that happens to
+// be "-h" — a description, a name — reaches the script as the value it is
+// rather than turning the run into a usage print. A look-alike such as
+// --helper is not a request either; it reaches the script's own parser as
+// the unknown argument it is.
 export function wantsHelp(argv) {
-  return argv.includes('--help') || argv.includes('-h');
+  const first = argv[2];
+  return first === '--help' || first === '-h';
 }
 
 // A comment line of a header — `// ...`, or the ` * ...` of a block comment
