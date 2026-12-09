@@ -74,7 +74,8 @@ console.log('# refreshIfStale');
   assertEq(banner.includes('npx @ulysses-ai/create-workspace@0.14.0 --upgrade'), true, 'banner command is pinned to the version it named');
   assertEq(banner.includes('create-workspace --upgrade'), false, 'banner command is not the bare npx that installs latest');
   const cacheFile = JSON.parse(readFileSync(join(root, 'workspace-scratchpad', '.version-check.json'), 'utf-8'));
-  assertEq(cacheFile, { tags: { latest: '0.14.0' }, checkedAt: '2026-04-24T21:00:00.000Z' }, 'cache stores raw dist-tags');
+  assertEq(cacheFile, { tags: { latest: '0.14.0' }, checkedAt: '2026-04-24T21:00:00.000Z', checkedFor: '0.13.0' },
+    'cache stores the raw dist-tags and the version they were fetched for');
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
@@ -314,9 +315,10 @@ console.log('# refreshIfStale');
 }
 
 // An upgrade lands inside the TTL (the gh:285 bug). The cache is a minute
-// old and still names the version the workspace has left, so it is stale by
-// version and refreshed whatever its age: kept, it goes on answering for an
-// install that is gone
+// old and still names the version the workspace has left. It was written by
+// a template before caches recorded the version they were fetched for, so
+// nothing ties it to the install: it is stale by version, and refreshed
+// whatever its age
 {
   const root = setupWorkspace({
     templateVersion: '1.0.0-rc.8', // upgraded from 1.0.0-rc.6 since the cache was written
@@ -329,12 +331,36 @@ console.log('# refreshIfStale');
     fetchFn: async () => { fetchCalled = true; return { ok: true, json: async () => ({ latest: '0.26.0-beta.0', beta: '0.26.0-beta.0', rc: '1.0.0-rc.8' }) }; },
     nowFn: () => new Date('2026-04-24T21:00:00Z'), // 1m after cache
   });
-  assertEq(fetchCalled, true, 'a cache naming a version below the installed one triggers a fetch');
+  assertEq(fetchCalled, true, 'a cache naming a version below the installed one, with no record of the install, triggers a fetch');
   assertEq(result.status, 'current', 'the workspace is judged against the refreshed tags');
   assertEq(result.latest, '1.0.0-rc.8', 'the version the registry names is reported, not the one the cache held');
   const cacheFile = JSON.parse(readFileSync(join(root, 'workspace-scratchpad', '.version-check.json'), 'utf-8'));
-  assertEq(cacheFile, { tags: { latest: '0.26.0-beta.0', beta: '0.26.0-beta.0', rc: '1.0.0-rc.8' }, checkedAt: '2026-04-24T21:00:00.000Z' },
-    'cache rewritten from the refreshed tags');
+  assertEq(cacheFile, { tags: { latest: '0.26.0-beta.0', beta: '0.26.0-beta.0', rc: '1.0.0-rc.8' }, checkedAt: '2026-04-24T21:00:00.000Z', checkedFor: '1.0.0-rc.8' },
+    'cache rewritten from the refreshed tags, recording the version they were fetched for');
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+// The same once caches carry that record. This one was fetched for the
+// version the workspace has left since, and having been fetched for another
+// version is what makes it stale
+{
+  const root = setupWorkspace({
+    templateVersion: '1.0.0-rc.8', // upgraded from 1.0.0-rc.6 since the cache was written
+    cache: { tags: { latest: '0.26.0-beta.0', beta: '0.26.0-beta.0', rc: '1.0.0-rc.6' }, checkedAt: '2026-04-24T20:59:00Z', checkedFor: '1.0.0-rc.6' },
+  });
+  let fetchCalled = false;
+  const result = await refreshIfStale({
+    workspaceRoot: root,
+    ttlMs: 86400000,
+    fetchFn: async () => { fetchCalled = true; return { ok: true, json: async () => ({ latest: '0.26.0-beta.0', beta: '0.26.0-beta.0', rc: '1.0.0-rc.8' }) }; },
+    nowFn: () => new Date('2026-04-24T21:00:00Z'), // 1m after cache
+  });
+  assertEq(fetchCalled, true, 'a cache fetched for a version the workspace has left triggers a fetch');
+  assertEq(result.status, 'current', 'the workspace is judged against the refreshed tags');
+  assertEq(result.latest, '1.0.0-rc.8', 'the version the registry names is reported, not the one the cache held');
+  const cacheFile = JSON.parse(readFileSync(join(root, 'workspace-scratchpad', '.version-check.json'), 'utf-8'));
+  assertEq(cacheFile, { tags: { latest: '0.26.0-beta.0', beta: '0.26.0-beta.0', rc: '1.0.0-rc.8' }, checkedAt: '2026-04-24T21:00:00.000Z', checkedFor: '1.0.0-rc.8' },
+    'the record now names the installed version');
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
@@ -400,6 +426,78 @@ console.log('# refreshIfStale');
   assertEq(result.status, 'current', 'the refreshed beta tag names the installed version');
   assertEq(result.latest, '0.26.0-beta.1', 'a beta install is compared against the beta tag, not the rc beside it');
   assertEq(result.prerelease, '1.0.0-rc.1', 'the rc published since the cache was written is offered');
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+// A workspace ahead of its channel's tag — a build not yet published — is
+// not asked about on every check. The cache was fetched for the installed
+// version: the registry has already been heard from about it, and its
+// answer stands for the rest of the TTL
+{
+  const root = setupWorkspace({
+    templateVersion: '1.0.0-rc.9',
+    cache: { tags: { rc: '1.0.0-rc.8' }, checkedAt: '2026-04-24T20:59:00Z', checkedFor: '1.0.0-rc.9' },
+  });
+  let fetchCalled = false;
+  const result = await refreshIfStale({
+    workspaceRoot: root,
+    ttlMs: 86400000,
+    fetchFn: async () => { fetchCalled = true; throw new Error('must not fetch'); },
+    nowFn: () => new Date('2026-04-24T21:00:00Z'), // 1m after cache
+  });
+  assertEq(fetchCalled, false, 'a cache fetched for the installed version is kept, though its tags name less');
+  assertEq(result.status, 'current', 'current from the cache alone');
+  assertEq(result.latest, '1.0.0-rc.8', 'the cached rc tag was compared against');
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+// Three checks in a row while ahead of the tag, from either cache that has
+// not heard about the installed version: none at all, or one written before
+// caches recorded the version they were fetched for. The first check
+// fetches and records; the registry is still behind, and the next two stand
+// on that answer
+{
+  for (const [start, cache] of [
+    ['no cache', null],
+    ['a cache without the record', { tags: { rc: '1.0.0-rc.8' }, checkedAt: '2026-04-24T20:59:00Z' }],
+  ]) {
+    const root = setupWorkspace({ templateVersion: '1.0.0-rc.9', cache });
+    let fetches = 0;
+    const results = [];
+    for (const time of ['2026-04-24T21:00:00Z', '2026-04-24T21:05:00Z', '2026-04-24T21:10:00Z']) {
+      results.push(await refreshIfStale({
+        workspaceRoot: root,
+        ttlMs: 86400000,
+        fetchFn: async () => { fetches++; return { ok: true, json: async () => ({ rc: '1.0.0-rc.8' }) }; },
+        nowFn: () => new Date(time),
+      }));
+    }
+    assertEq(fetches, 1, `${start}: three checks while ahead of the tag fetch once`);
+    assertEq(results.map((r) => `${r.status} ${r.latest}`), ['current 1.0.0-rc.8', 'current 1.0.0-rc.8', 'current 1.0.0-rc.8'],
+      `${start}: every check answers with the registry's tag`);
+    const cacheFile = JSON.parse(readFileSync(join(root, 'workspace-scratchpad', '.version-check.json'), 'utf-8'));
+    assertEq(cacheFile, { tags: { rc: '1.0.0-rc.8' }, checkedAt: '2026-04-24T21:00:00.000Z', checkedFor: '1.0.0-rc.9' },
+      `${start}: the cache records the version it was fetched for`);
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+// The record spares the registry inside the TTL only: a day later the same
+// cache is fetched again like any other
+{
+  const root = setupWorkspace({
+    templateVersion: '1.0.0-rc.9',
+    cache: { tags: { rc: '1.0.0-rc.8' }, checkedAt: '2026-04-23T20:00:00Z', checkedFor: '1.0.0-rc.9' },
+  });
+  let fetchCalled = false;
+  const result = await refreshIfStale({
+    workspaceRoot: root,
+    ttlMs: 86400000,
+    fetchFn: async () => { fetchCalled = true; return { ok: true, json: async () => ({ rc: '1.0.0-rc.9' }) }; },
+    nowFn: () => new Date('2026-04-24T21:00:00Z'), // 25h after cache
+  });
+  assertEq(fetchCalled, true, 'a cache past its TTL is fetched again, record or no record');
+  assertEq(result.latest, '1.0.0-rc.9', 'the refreshed tags are compared');
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 

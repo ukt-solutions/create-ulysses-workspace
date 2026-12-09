@@ -111,7 +111,7 @@ This is how `/start-work` and `/complete-work` find the chat's record and the la
 
 **Fires:** When a new Claude Code conversation begins.
 
-**Does:** Refreshes the template-freshness banner that CLAUDE.md imports under Workspace Config (`local-only-template-freshness.md`). It compares the workspace's `templateVersion` with the newest template on its release channel, asking the npm registry at most once every 24 hours and showing the last known state in between. The hook injects nothing itself and never stops a session from starting, even when the registry cannot be reached. Set `workspace.versionCheck.ambient` to `false` to turn the check off.
+**Does:** Refreshes the template-freshness banner that CLAUDE.md imports under Workspace Config (`local-only-template-freshness.md`). It compares the workspace's `templateVersion` with the newest template on its release channel, asking the npm registry when its cached answer is older than 24 hours or the installed version has moved past what it knows, and showing the last known state in between. The hook injects nothing itself and never stops a session from starting, even when the registry cannot be reached. Set `workspace.versionCheck.ambient` to `false` to turn the check off.
 
 ### subagent-start
 
@@ -250,7 +250,7 @@ One run brings the remotes in step with `repos/`: it adds a remote for a clone t
 
 ### refresh-template-banner.mjs
 
-Refreshes the template-freshness banner that [version-freshness-check](#version-freshness-check) maintains, as the last step of `/workspace-update`. The banner says which version the workspace is on, so once an update has landed it offers the very update just applied, and nothing would rewrite it before the next session start — or at all while `workspace.versionCheck.ambient` is `false`, which switches the hook off. The script runs the hook's check as an explicit operator step, whatever that setting says: the version cache is reused for 24 hours, and the registry is asked at most once.
+Refreshes the template-freshness banner that [version-freshness-check](#version-freshness-check) maintains, as the last step of `/workspace-update`. The banner says which version the workspace is on, so once an update has landed it offers the very update just applied, and nothing would rewrite it before the next session start — or at all while `workspace.versionCheck.ambient` is `false`, which switches the hook off. The script runs the hook's check as an explicit operator step, whatever that setting says: the version cache is reused for 24 hours unless the installed version has moved past what it knows, and the registry is asked at most once.
 
 ```bash
 node .claude/skills/ulysses/scripts/refresh-template-banner.mjs --root .
