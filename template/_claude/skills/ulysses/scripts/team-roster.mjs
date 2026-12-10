@@ -74,6 +74,7 @@ import {
   readForgeLogin,
 } from '../lib/team-roster.mjs';
 import { renderClaudeLocal, ensurePerUserIndex } from './generate-claude-local.mjs';
+import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 function isMainModule(metaUrl) {
   if (!process.argv[1]) return false;
@@ -590,9 +591,13 @@ export function run(argv, { spawnFn = nodeSpawnSync, osUser } = {}) {
 
 if (isMainModule(import.meta.url)) {
   try {
-    const { out, code } = run(process.argv.slice(2));
-    process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-    process.exit(code);
+    if (wantsHelp(process.argv)) {
+      printUsage(import.meta.url);
+    } else {
+      const { out, code } = run(process.argv.slice(2));
+      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+      process.exit(code);
+    }
   } catch (err) {
     if (err instanceof Refusal) {
       process.stdout.write(JSON.stringify({ refused: err.message, ...err.details }, null, 2) + '\n');

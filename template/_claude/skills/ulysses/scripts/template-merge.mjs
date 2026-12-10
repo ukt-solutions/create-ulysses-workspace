@@ -76,6 +76,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { classifyUpdate, resolveBaseline } from './classify-update.mjs';
 import { hashBytes, isCrlfText } from './template-baseline.mjs';
+import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 export const TEMPLATE_BASE_DIR = '.template-base';
 export const MERGED_DIR = '.merged';
@@ -280,7 +281,8 @@ function main() {
 
 if (isMainModule(import.meta.url)) {
   try {
-    main();
+    if (wantsHelp(process.argv)) printUsage(import.meta.url);
+    else main();
   } catch (err) {
     process.stderr.write(`template-merge: ${err.message}\n`);
     process.exit(1);

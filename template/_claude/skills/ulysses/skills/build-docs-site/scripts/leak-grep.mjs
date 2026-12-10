@@ -31,10 +31,15 @@
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, basename } from 'node:path';
+import { wantsHelp, printUsage } from '../../../lib/usage.mjs';
 
 // ---------- CLI parsing ----------
 
 const args = process.argv.slice(2);
+if (wantsHelp(process.argv)) {
+  printUsage(import.meta.url);
+  process.exit(0);
+}
 if (args.length < 2) {
   console.error('Usage: leak-grep.mjs <project-root> <docs-path> [--exclude path1,path2]');
   process.exit(1);

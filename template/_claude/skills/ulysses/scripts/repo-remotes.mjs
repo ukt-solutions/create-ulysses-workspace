@@ -70,6 +70,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'n
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 // import.meta.url is the real file while argv[1] keeps the path as typed, so
 // the two are compared through realpath: they differ in a symlinked scripts
@@ -546,7 +547,8 @@ function main() {
 
 if (isMainModule(import.meta.url)) {
   try {
-    main();
+    if (wantsHelp(process.argv)) printUsage(import.meta.url);
+    else main();
   } catch (err) {
     process.stderr.write(`repo-remotes: ${err.message}\n`);
     process.exitCode = 2;

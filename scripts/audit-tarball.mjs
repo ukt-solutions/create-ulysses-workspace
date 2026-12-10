@@ -276,6 +276,9 @@ function checkRequiredFiles(files) {
     // verification in /workspace-update (gh:180). Without it both skills fall
     // back to hand-walking seven sections of prose checks per run.
     'template/_claude/skills/ulysses/scripts/maintenance-audit.mjs',
+    // The --help that every script with arguments prints (gh:305). Each
+    // imports it ahead of its own parsing, so without it none of them loads.
+    'template/_claude/skills/ulysses/lib/usage.mjs',
     'LICENSE',
   ];
   const present = new Set(files.map((f) => f.path));

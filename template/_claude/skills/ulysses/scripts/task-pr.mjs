@@ -21,7 +21,7 @@
 //                    --body-file <forge-repo>=<path> ... [--out <file>]
 //                    [--force-with-lease]
 //   node task-pr.mjs --merge --root <launcher> --prs <json-from-create>
-//                    [--work-item gh:N|gl:N] [--wait] [--wait-timeout <min>]
+//                    [--work-item gh:N|gl:N] [--wait [--wait-timeout <min>]]
 //                    [--skip-checks] [--approved]
 //   node task-pr.mjs --checks --root <launcher> --prs <json-from-create>
 //
@@ -165,6 +165,7 @@ import { readRecord } from './chat-record.mjs';
 import { createForge } from './forges/interface.mjs';
 import { createTracker } from './trackers/interface.mjs';
 import { identityFor, preflightWriteIdentity, mintToken, TOKEN_VARS } from './write-identity.mjs';
+import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 function isMainModule(metaUrl) {
   if (!process.argv[1]) return false;
@@ -1047,10 +1048,14 @@ async function main() {
 }
 
 if (isMainModule(import.meta.url)) {
-  main().catch((err) => {
-    process.stderr.write(`task-pr: ${err.message}\n`);
-    process.exit(2);
-  });
+  if (wantsHelp(process.argv)) {
+    printUsage(import.meta.url);
+  } else {
+    main().catch((err) => {
+      process.stderr.write(`task-pr: ${err.message}\n`);
+      process.exit(2);
+    });
+  }
 }
 
 export { run, parseArgs };

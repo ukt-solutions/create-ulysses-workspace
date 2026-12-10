@@ -30,10 +30,15 @@
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { wantsHelp, printUsage } from '../../../lib/usage.mjs';
 
 // ---------- CLI parsing ----------
 
 const args = process.argv.slice(2);
+if (wantsHelp(process.argv)) {
+  printUsage(import.meta.url);
+  process.exit(0);
+}
 if (args.length < 2) {
   console.error('Usage: forbidden-word-grep.mjs <docs-path> <wordlist.json> [--word-boundary] [--case-sensitive]');
   process.exit(1);
