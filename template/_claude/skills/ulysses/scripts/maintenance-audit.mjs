@@ -553,7 +553,16 @@ export async function runAudit({
       if (baseline) {
         for (const [key, reason] of entries) {
           const rel = `.claude/${key}`;
-          const baselineHash = baseline.files[rel];
+          // An optional rule the workspace activated is installed under its
+          // active name, while the baseline records it under the .skip the
+          // template ships and not under the .md: that entry is the one the
+          // active file is held against. The mark for tracking activated
+          // rules (gh:306) makes no difference here. The entry says what the
+          // template last shipped either way, and a file equal to it has
+          // lost its edit.
+          const skipEntry = rel.startsWith('.claude/rules/') && rel.endsWith('.md') ? `${rel}.skip` : null;
+          const baselineHash = baseline.files[rel]
+            ?? (skipEntry === null ? undefined : baseline.files[skipEntry]);
           const installed = join(absRoot, rel);
           // Stale = the installed file is back to exactly what the template
           // last shipped (its baseline hash): the recorded edit is gone. A
