@@ -208,7 +208,7 @@ console.log('# classify-update');
 
 // 6. activated: a .skip rule whose active twin is installed was deliberately
 //    activated — reported as activated, never as new, and the active rule is
-//    not removed.
+//    not removed. With no baseline to compare, the entry is of kind differs.
 {
   const root = setupWorkspace();
   const payload = setupPayload(root);
@@ -222,12 +222,196 @@ console.log('# classify-update');
   const result = classifyUpdate({ root });
   assertEq(
     result.activated,
-    [{ skip: '.claude/rules/optional.md.skip', active: '.claude/rules/optional.md' }],
-    'activated pairs the payload .skip with the installed active rule',
+    [{ skip: '.claude/rules/optional.md.skip', active: '.claude/rules/optional.md', kind: 'differs' }],
+    'activated pairs the payload .skip with the installed active rule, and names its kind',
   );
   assertTrue(!result.new.includes('.claude/rules/optional.md.skip'), 'activated .skip is not new');
   assertTrue(!result.removed.includes('.claude/rules/optional.md'), 'the active rule is not removed');
   assertEq(result.new, ['.claude/rules/dormant.md.skip'], 'a rule the workspace never had stays new');
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+// 6b. An activated rule is still the template's file, only under another
+//     name, so it is classified by its content exactly as it would be in
+//     place (gh:306): by the workspace's bytes at the active path, the
+//     baseline entry for the .skip path, and the payload's .skip. The kinds
+//     are the four an installed file gets, and the entry stays in `activated`
+//     alone — in no other list, so nothing ever installs the .skip file and
+//     nothing offers the active rule as a removal.
+{
+  const sha = (text) => createHash('sha256').update(text).digest('hex');
+  const SKIP = '.claude/rules/optional.md.skip';
+  const ACTIVE = '.claude/rules/optional.md';
+  const SHIPPED = '# optional v1\n';
+  const TEMPLATE_V2 = '# optional v1\n# a line the template added\n';
+  const OURS = '# optional v1\n# a line of ours\n';
+
+  // A workspace that activated the rule and holds `active`, with a payload
+  // shipping `shipped` under the .skip name. `baseline` is the files object
+  // of its baseline, or null for a workspace that has none.
+  const setupActivated = ({ active, shipped = TEMPLATE_V2, baseline = { [SKIP]: sha(SHIPPED) } }) => {
+    const root = setupWorkspace();
+    const payload = setupPayload(root);
+    mkdirSync(join(payload, '.claude', 'rules'), { recursive: true });
+    mkdirSync(join(root, '.claude', 'rules'), { recursive: true });
+    writeFileSync(join(payload, '.claude', 'rules', 'optional.md.skip'), shipped);
+    writeFileSync(join(root, '.claude', 'rules', 'optional.md'), active);
+    if (baseline !== null) {
+      writeFileSync(join(root, '.claude', '.template-baseline.json'), JSON.stringify({
+        templateVersion: '0.22.0',
+        files: baseline,
+      }) + '\n');
+    }
+    return root;
+  };
+  const clean = (root) => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  // The rule is reported once, as one activated entry of the given kind, and
+  // in none of the plain lists — under either of its names.
+  const assertActivatedOnly = (result, kind, msg) => {
+    assertEq(result.activated, [{ skip: SKIP, active: ACTIVE, kind }], msg);
+    const pathOf = (entry) => (typeof entry === 'string' ? entry : entry.file);
+    for (const list of ['new', 'identical', 'updated', 'differs', 'localOnly', 'deletedLocally', 'removed']) {
+      assertEq(result[list].filter((entry) => [SKIP, ACTIVE].includes(pathOf(entry))), [],
+        `${msg} — the rule is in no "${list}" list`);
+    }
+  };
+
+  // identical: the active file already equals the payload's .skip — applied
+  // by hand, or by an update whose baseline was never rewritten — whatever
+  // the baseline says.
+  {
+    const root = setupActivated({ active: TEMPLATE_V2 });
+    assertActivatedOnly(classifyUpdate({ root }), 'identical',
+      'activatedIdentical: an active file equal to the payload .skip is identical');
+    clean(root);
+  }
+
+  // updated: untouched since the template shipped it, and the template
+  // changed it — the batch kind, as it is for a file in place.
+  {
+    const root = setupActivated({ active: SHIPPED });
+    assertActivatedOnly(classifyUpdate({ root }), 'updated',
+      'activatedUpdated: an active file still holding the baseline content is updated');
+    clean(root);
+  }
+
+  // localOnly: edited here, and the template did not touch it.
+  {
+    const root = setupActivated({ active: OURS, shipped: SHIPPED });
+    assertActivatedOnly(classifyUpdate({ root }), 'localOnly',
+      'activatedLocalOnly: an edit to a rule the template did not change is localOnly');
+    clean(root);
+  }
+
+  // differs: edited here, and changed in the template too.
+  {
+    const root = setupActivated({ active: OURS });
+    assertActivatedOnly(classifyUpdate({ root }), 'differs',
+      'activatedDiffers: an edit meeting a template change is differs');
+    clean(root);
+  }
+
+  // differs with no baseline: a workspace that has no baseline at all, and
+  // one whose baseline does not record the .skip. Nothing can be told from
+  // anything else, and the rule needs a decision — as every file does on a
+  // workspace that predates baselines. Equal content still reads identical.
+  {
+    const noBaseline = setupActivated({ active: OURS, baseline: null });
+    assertActivatedOnly(classifyUpdate({ root: noBaseline }), 'differs',
+      'activatedNoBaseline: with no baseline the rule is differs');
+    clean(noBaseline);
+
+    const noEntry = setupActivated({ active: OURS, baseline: { '.claudeignore': sha('scratch/\n') } });
+    assertActivatedOnly(classifyUpdate({ root: noEntry }), 'differs',
+      'activatedNoEntry: with no baseline entry for the .skip the rule is differs');
+    clean(noEntry);
+
+    const equal = setupActivated({ active: SHIPPED, shipped: SHIPPED, baseline: null });
+    assertActivatedOnly(classifyUpdate({ root: equal }), 'identical',
+      'activatedNoBaseline: an active file equal to the payload .skip is identical without a baseline too');
+    clean(equal);
+  }
+
+  // A CRLF checkout of the active rule is the template's own file, not an
+  // edit, as it is for a file in place.
+  {
+    const root = setupActivated({ active: '# optional v1\r\n# a line the template added\r\n' });
+    assertActivatedOnly(classifyUpdate({ root }), 'identical',
+      'activatedCrlf: a CRLF active file equal to the payload .skip is identical');
+    clean(root);
+  }
+
+  // The reason registered for the active path rides along, on any kind; one
+  // registered only under the .skip name stands in for it, and where both
+  // are registered the active path's is the one shown.
+  {
+    const root = setupActivated({ active: OURS, shipped: SHIPPED });
+    const registry = (modifications) => writeFileSync(
+      join(root, '.claude', 'template-modifications.json'),
+      JSON.stringify({ modifications }) + '\n',
+    );
+    registry({ 'rules/optional.md': 'our take on the rule' });
+    assertEq(classifyUpdate({ root }).activated,
+      [{ skip: SKIP, active: ACTIVE, kind: 'localOnly', reason: 'our take on the rule' }],
+      'activatedReason: the reason registered for the active path rides along');
+    registry({ 'rules/optional.md.skip': 'registered under the .skip name' });
+    assertEq(classifyUpdate({ root }).activated,
+      [{ skip: SKIP, active: ACTIVE, kind: 'localOnly', reason: 'registered under the .skip name' }],
+      'activatedReason: a reason registered only for the .skip path rides along as the fallback');
+    registry({ 'rules/optional.md': 'ours', 'rules/optional.md.skip': 'theirs' });
+    assertEq(classifyUpdate({ root }).activated,
+      [{ skip: SKIP, active: ACTIVE, kind: 'localOnly', reason: 'ours' }],
+      'activatedReason: the active path\'s reason wins over the .skip path\'s');
+    assertEq(classifyUpdate({ root }).staleModifications, [],
+      'activatedReason: a registration for a rule that still differs from the template is live, not stale');
+    clean(root);
+  }
+}
+
+// 6c. A declined update of an activated rule stays `updated`: the baseline
+//     the update writes at its end keeps the OLD .skip entry while the active
+//     file still holds that content, so the change is offered again next
+//     time. Once the update is applied — the payload's .skip written to the
+//     active path — the next baseline records the new hash and the rule reads
+//     identical.
+{
+  const sha = (text) => createHash('sha256').update(text).digest('hex');
+  const SKIP = '.claude/rules/optional.md.skip';
+  const ACTIVE = '.claude/rules/optional.md';
+  const SHIPPED = '# optional v1\n';
+  const TEMPLATE_V2 = '# optional v1\n# a line the template added\n';
+  const root = setupWorkspace();
+  const payload = setupPayload(root);
+  mkdirSync(join(payload, '.claude', 'rules'), { recursive: true });
+  mkdirSync(join(root, '.claude', 'rules'), { recursive: true });
+  writeFileSync(join(payload, '.claude', 'rules', 'optional.md.skip'), TEMPLATE_V2);
+  writeFileSync(join(root, '.claude', 'rules', 'optional.md'), SHIPPED);
+  writeFileSync(join(root, '.claude', '.template-baseline.json'), JSON.stringify({
+    templateVersion: '0.22.0',
+    files: { [SKIP]: sha(SHIPPED) },
+  }) + '\n');
+  const writeBaseline = () => spawnSync(
+    process.execPath,
+    [join(here, 'classify-update.mjs'), '--root', root, '--payload', payload, '--write-baseline'],
+    { cwd: tmpdir(), encoding: 'utf8' },
+  );
+  const entry = () => classifyUpdate({ root }).activated[0];
+  const recorded = () => JSON.parse(readFileSync(join(root, '.claude', '.template-baseline.json'), 'utf8')).files[SKIP];
+
+  assertEq(entry()?.kind, 'updated', 'activatedDeclined: the change presents as updated before the baseline rewrite');
+
+  const declined = writeBaseline();
+  assertEq(declined.status, 0, `activatedDeclined: --write-baseline exits 0 (stderr: ${declined.stderr.trim().slice(0, 200)})`);
+  assertEq(recorded(), sha(SHIPPED), 'activatedDeclined: a declined update keeps the OLD .skip entry');
+  assertEq(entry()?.kind, 'updated', 'activatedDeclined: an unapplied update still presents as updated after the baseline rewrite');
+  assertTrue(!existsSync(join(root, '.claude', 'rules', 'optional.md.skip')), 'activatedDeclined: the .skip file is never installed');
+  assertEq(readFileSync(join(root, '.claude', 'rules', 'optional.md'), 'utf8'), SHIPPED, 'activatedDeclined: the active rule is as it was');
+
+  writeFileSync(join(root, '.claude', 'rules', 'optional.md'), TEMPLATE_V2);
+  const applied = writeBaseline();
+  assertEq(applied.status, 0, `activatedDeclined: a second --write-baseline exits 0 (stderr: ${applied.stderr.trim().slice(0, 200)})`);
+  assertEq(recorded(), sha(TEMPLATE_V2), 'activatedDeclined: an applied update records the new hash');
+  assertEq(entry()?.kind, 'identical', 'activatedDeclined: the applied rule reads identical');
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 

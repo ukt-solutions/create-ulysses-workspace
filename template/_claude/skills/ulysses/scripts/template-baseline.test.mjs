@@ -288,6 +288,112 @@ console.log('# template-baseline');
   rmSync(applied, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
+// 11. baselineCarriesDeclinedActivatedEntry — an optional rule a workspace
+//     activated is installed under its active name, while the baseline
+//     records it under the .skip the payload ships. A declined update is
+//     recognised where the rule is: the active file still holds the old
+//     entry's content, so the .skip entry stays the old hash, for the rule
+//     to present as `updated` again. An applied update and a kept local
+//     edit record the payload hash, as they do for any other file.
+{
+  const ACTIVE = '.claude/rules/optional.md';
+  const SKIP = `${ACTIVE}.skip`;
+  const V1 = '# optional v1\n';
+  const V2 = '# optional v2\n';
+  // A workspace whose previous baseline recorded the v1 .skip, a payload
+  // shipping the v2 one, and `active` installed under the active name.
+  function build(active) {
+    const root = mkdtempSync(join(tmpdir(), 'baseline-activated-'));
+    const payload = join(root, '.workspace-update');
+    mkdirSync(join(payload, '.claude', 'rules'), { recursive: true });
+    mkdirSync(join(root, '.claude', 'rules'), { recursive: true });
+    writeFileSync(join(payload, SKIP), V2);
+    writeFileSync(join(payload, '.manifest.json'), JSON.stringify({ templateVersion: '0.23.0' }) + '\n');
+    if (active !== null) writeFileSync(join(root, ACTIVE), active);
+    writeFileSync(join(root, '.claude/.template-baseline.json'), JSON.stringify({
+      templateVersion: '0.22.0',
+      files: { [SKIP]: sha(V1) },
+    }) + '\n');
+    return { root, payload };
+  }
+  const clean = (root) => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+  // Declined: the active file still holds the previous entry's content.
+  {
+    const { root, payload } = build(V1);
+    const written = writeBaseline(root, payload);
+    assertEq(written.files[SKIP], sha(V1), 'a declined update of an activated rule keeps the OLD .skip entry');
+    assertEq(written.files[ACTIVE], undefined,
+      'and nothing is recorded under the active path — the baseline names what the payload ships');
+    assertEq(Object.keys(written.files), [SKIP], 'the .skip entry is the only one the rule has');
+    clean(root);
+  }
+
+  // Applied: the payload's .skip was written to the active path.
+  {
+    const { root, payload } = build(V2);
+    assertEq(writeBaseline(root, payload).files[SKIP], sha(V2), 'an applied update of an activated rule records the new hash');
+    clean(root);
+  }
+
+  // Kept local edit: the active file is neither the old entry nor the payload.
+  {
+    const { root, payload } = build(`${V1}# ours\n`);
+    assertEq(writeBaseline(root, payload).files[SKIP], sha(V2), 'a kept local edit of an activated rule records the payload hash');
+    clean(root);
+  }
+
+  // A CRLF checkout of the declined rule is still the old entry's content.
+  {
+    const { root, payload } = build(V1.replace(/\n/g, '\r\n'));
+    assertEq(writeBaseline(root, payload).files[SKIP], sha(V1), 'a CRLF active file holding the old content keeps the OLD entry');
+    clean(root);
+  }
+
+  // A rule installed nowhere — neither the .skip nor the active file, as
+  // after declining it at install time — records the payload hash, as any
+  // missing file does.
+  {
+    const { root, payload } = build(null);
+    assertEq(writeBaseline(root, payload).files[SKIP], sha(V2), 'a rule installed nowhere records the payload hash');
+    clean(root);
+  }
+
+  // The .skip installed beside an active copy is what the payload's .skip is
+  // compared with: the rule is not activated then, and the in-place rule
+  // holds — the old entry stays while the .skip is the old content, whatever
+  // the active copy holds.
+  {
+    const { root, payload } = build(`${V1}# ours\n`);
+    writeFileSync(join(root, SKIP), V1);
+    assertEq(writeBaseline(root, payload).files[SKIP], sha(V1),
+      'a .skip still installed is compared in place: the old entry stays while it holds the old content');
+    writeFileSync(join(root, SKIP), V2);
+    assertEq(writeBaseline(root, payload).files[SKIP], sha(V2),
+      'and the payload hash is recorded once the .skip is current');
+    clean(root);
+  }
+
+  // A .md.skip outside the rules folder is an ordinary file: only the path
+  // the payload ships is looked at.
+  {
+    const root = mkdtempSync(join(tmpdir(), 'baseline-skip-'));
+    const payload = join(root, '.workspace-update');
+    const DOC = '.claude/skills/demo/notes.md.skip';
+    mkdirSync(join(payload, '.claude', 'skills', 'demo'), { recursive: true });
+    mkdirSync(join(root, '.claude', 'skills', 'demo'), { recursive: true });
+    writeFileSync(join(payload, DOC), 'v2\n');
+    writeFileSync(join(root, '.claude', 'skills', 'demo', 'notes.md'), 'v1\n');
+    writeFileSync(join(root, '.claude', '.template-baseline.json'), JSON.stringify({
+      templateVersion: '0.22.0',
+      files: { [DOC]: sha('v1\n') },
+    }) + '\n');
+    assertEq(writeBaseline(root, payload).files[DOC], sha('v2\n'),
+      'a .md.skip outside the rules folder has no active twin to consult — the payload hash is recorded');
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
 console.log('');
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

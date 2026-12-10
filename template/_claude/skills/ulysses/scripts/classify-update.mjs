@@ -65,8 +65,19 @@
 //                locally (or never installed at /workspace-init). The skill
 //                asks once whether to restore the list.
 //   activated  — the payload ships rules/{name}.md.skip while the workspace
-//                deliberately keeps {name}.md active; nothing to install, the
-//                active rule stays (gh:180)
+//                deliberately keeps {name}.md active. Nothing is installed:
+//                the .skip never lands beside the active rule. The rule is
+//                still the template's file, though, so it is classified
+//                exactly as it would be in place — by the workspace's bytes
+//                at the active path, the baseline entry for the .skip path,
+//                and the payload's bytes there — and reported as
+//                { skip, active, kind, reason? }: `skip` the payload's path,
+//                `active` the installed one, `kind` one of identical,
+//                updated, localOnly or differs with the meanings they carry
+//                above — and differs, too, when the baseline has no entry
+//                for the .skip path — and `reason` the modification
+//                registered for the active path, or failing that for the
+//                .skip path. The entry is in no other list (gh:180, gh:306).
 //   removed    — installed file with no payload counterpart: the template
 //                stopped shipping it. Excludes what the workspace owns:
 //                the config files above (the template dropping one hands it
@@ -200,7 +211,9 @@
 // template-modifications.mjs, which also honors the legacy workspace.json
 // keys for one release) becomes { file, reason } in those lists — reason
 // undefined entries stay plain paths, and a removed entry's existing
-// referencedBy/userOwned markers keep their fields alongside `reason`.
+// referencedBy/userOwned markers keep their fields alongside `reason`. A
+// moved or an activated entry, whose shape is its own, carries its reason
+// as a `reason` field, as its bullet says.
 // `modificationsError`, present only when the registry file doesn't parse,
 // names the parse error: reasons and localFiles exclusions from the file are
 // then unavailable (legacy keys still apply) and classification FAILS
@@ -214,8 +227,8 @@
 // resolution is <root>/.claude/.template-baseline.json, then the payload's
 // .template-baseline.reconstructed.json (both unparseable-as-absent); without
 // either, template changes cannot be told from local edits, so they land in
-// `differs` — the first update asks per file; once it writes the baseline,
-// later updates won't.
+// `differs` — an activated rule among them, as kind differs — and the first
+// update asks per file; once it writes the baseline, later updates won't.
 //
 // Content comparisons hash with CRLF normalized to LF on both sides (binary
 // files hash byte-exact), so a git autocrlf checkout that stores CRLF where
@@ -315,9 +328,10 @@
 //                     per-file decisions. Entries record the PAYLOAD hash —
 //                     except unapplied updates (workspace still holds the old
 //                     baseline content), which keep the old entry so they
-//                     present as `updated` again next time; see
-//                     template-baseline.mjs. Throws rather than writing an
-//                     empty baseline.
+//                     present as `updated` again next time. An activated
+//                     rule is one of them: its active file is what is held
+//                     against the .skip entry. See template-baseline.mjs.
+//                     Throws rather than writing an empty baseline.
 //   --merge-claude-md print JSON { claudeMd, droppedIncludes, droppedLines,
 //                     missingIncludes }: CLAUDE.md with the payload's
 //                     CLAUDE.md.tmpl merged in — template lines updated, the
@@ -742,11 +756,13 @@ export function classifyUpdate({ root, payload, baseline: baselineArg = null }) 
       continue;
     }
     // A .skip rule whose active counterpart is installed was deliberately
-    // activated by this workspace: report it as activated, not new.
+    // activated by this workspace. The rule stays active and the .skip is
+    // never installed, but it is still the template's file: it is judged
+    // exactly as it would be in place, and reported as activated, not new.
     if (rel.startsWith('.claude/rules/') && rel.endsWith('.md.skip')) {
-      const active = rel.replace(/\.skip$/, '');
+      const active = rel.slice(0, -'.skip'.length);
       if (existsSync(join(absRoot, active)) && !existsSync(join(absRoot, rel))) {
-        result.activated.push({ skip: rel, active });
+        result.activated.push(activatedEntry(absRoot, absPayload, rel, active, baseline, mods.modifications));
         continue;
       }
     }
@@ -905,6 +921,33 @@ function movedEntry(absRoot, absPayload, file, from, baseline, modifications) {
     else entry.kind = 'differs';
   }
   const reason = registeredReason(modifications, from) ?? registeredReason(modifications, file);
+  if (reason !== undefined) entry.reason = reason;
+  return entry;
+}
+
+/**
+ * An optional rule the workspace activated: the payload's {name}.md.skip,
+ * which it keeps as {name}.md. Activation changes the rule's name, not whose
+ * file it is, so it is judged by the three hashes an installed file is — the
+ * workspace's bytes, the baseline entry, the payload's bytes — with the
+ * workspace's side read at the active path and the other two at the .skip
+ * path, where the baseline records the rule. The kinds are the four an
+ * installed file gets, with the meanings they have in place: without a
+ * baseline entry for the .skip nothing tells a local edit from a template
+ * change, and the rule is `differs`, as an installed file with no entry is.
+ * A reason registered for the active path follows the rule; failing that,
+ * one registered for the .skip path.
+ */
+function activatedEntry(absRoot, absPayload, skip, active, baseline, modifications) {
+  const entry = { skip, active };
+  const wsHash = hashBytes(readFileSync(join(absRoot, active)));
+  const payloadHash = hashBytes(readFileSync(join(absPayload, skip)));
+  const baseHash = baseline ? baseline.files[skip] : undefined;
+  if (wsHash === payloadHash) entry.kind = 'identical';
+  else if (baseHash !== undefined && wsHash === baseHash) entry.kind = 'updated';
+  else if (baseHash !== undefined && payloadHash === baseHash) entry.kind = 'localOnly';
+  else entry.kind = 'differs';
+  const reason = registeredReason(modifications, active) ?? registeredReason(modifications, skip);
   if (reason !== undefined) entry.reason = reason;
   return entry;
 }

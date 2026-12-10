@@ -66,7 +66,7 @@ The workspace uses a three-state file convention for activation control:
 | `.md.skip` | Available | Present in the workspace but not loaded. Drop `.skip` to activate |
 | `local-only-*.md` | Personal | Active on your machine, gitignored, not shared |
 
-To activate an optional rule, rename it: `scope-guard.md.skip` becomes `scope-guard.md`. To deactivate an active rule for your local environment without affecting the team, rename it to add `.skip`. To add a personal rule that only you use, create a `local-only-` prefixed file.
+To activate an optional rule, rename it: `scope-guard.md.skip` becomes `scope-guard.md`. An activated rule stays the template's: `/workspace-update` leaves it active and never reinstates the `.skip` file, and it delivers the template's later changes to the active file as it would to any other — batched while you haven't edited the rule, merged three-way when you have and the template changed it too ([Chapter 10](10-installation-and-upgrades.md#how-locally-edited-files-are-merged)). To deactivate an active rule for your local environment without affecting the team, rename it to add `.skip`. To add a personal rule that only you use, create a `local-only-` prefixed file.
 
 This convention applies universally across the workspace — not just to rules but also to shared context files. It is the same mechanism everywhere: the file extension controls visibility, the `local-only-` prefix controls sharing.
 

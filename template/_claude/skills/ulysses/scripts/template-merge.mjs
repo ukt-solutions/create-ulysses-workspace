@@ -30,13 +30,21 @@
 // move puts them: the workspace's copy and the base's copy at the old path,
 // the template's at the new one. It is reported under the new path.
 //
+// So is an optional rule the workspace activated, then edited, that the
+// template changed too (an `activated` entry of kind differs, gh:306). Its
+// sides sit at two names: the workspace's copy at the active path, and the
+// base's and the template's at the .skip path the payload ships the rule
+// under. It is reported under the active path — the one `--files` names it
+// by — and nothing is written under the .skip one.
+//
 // For each differs file, the base at <payload>/.template-base/<path> must
 // exist and, when the baseline records the path, hash (template-baseline's
 // hashBytes) to the baseline's entry — otherwise the file reports noBase: a
 // base the baseline disproves is not this workspace's ancestor, and merging
 // against it would fabricate conflicts or silently drop local edits. For a
-// moved file the path here is the old one. With a base, `git merge-file`
-// merges local vs base vs template; its exit status is the conflict count
+// moved file the path here is the old one; for an activated rule, the .skip
+// one. With a base, `git merge-file` merges local vs base vs template; its
+// exit status is the conflict count
 // (0 = clean merge, >0 = conflicts, anything else = error). The merged bytes pass through untouched — a file that isn't
 // valid UTF-8 survives a clean merge byte-exact — and a CRLF local copy is
 // folded to LF for the merge and restored to CRLF after, so a Windows
@@ -184,7 +192,8 @@ function mergeTrio(local, base, template) {
  * classifyUpdate (imported, not re-derived) so the merge set is exactly what
  * Step 2 of /workspace-update showed the operator. Merged text — clean or
  * conflicted — is written under `out` (default <payload>/.merged/) mirroring
- * each path; the workspace files themselves are never written here.
+ * each path the merge is reported under; the workspace files themselves are
+ * never written here.
  */
 export function mergeTemplateFiles({ root, payload = null, baseline = null, out = null, files = null }) {
   const absRoot = resolve(root);
@@ -201,18 +210,33 @@ export function mergeTemplateFiles({ root, payload = null, baseline = null, out 
   const keepReason = (file, reason) => {
     if (typeof reason === 'string') reasonByFile.set(file, reason);
   };
-  const differsFiles = classification.differs.map((e) => {
-    if (typeof e === 'object') keepReason(e.file, e.reason);
-    return typeof e === 'string' ? e : e.file;
-  });
-  // A file that moved and differs on both sides merges too, from its old path.
-  const oldPathOf = new Map();
+  // Where the three sides of each mergeable file sit, keyed by the path the
+  // merge is reported under. A file in place has all three at its own path.
+  // Two kinds of file are classified against a path other than the one the
+  // payload ships it at, and merge with their sides where they are: a file
+  // that moved into the plugin and differs on both sides — the workspace's
+  // copy and the base's at the old path, the template's at the new one — and
+  // an optional rule the workspace activated, edited, that the template
+  // changed too — the workspace's copy at the active path, the base's and
+  // the template's at the .skip path.
+  const sidesOf = new Map();
+  const addSides = (reported, sides, reason) => {
+    sidesOf.set(reported, sides);
+    keepReason(reported, reason);
+  };
+  for (const entry of classification.differs) {
+    const file = typeof entry === 'string' ? entry : entry.file;
+    addSides(file, { local: file, base: file, template: file }, typeof entry === 'string' ? undefined : entry.reason);
+  }
   for (const entry of classification.moved) {
     if (entry.kind !== 'differs') continue;
-    oldPathOf.set(entry.file, entry.from);
-    keepReason(entry.file, entry.reason);
+    addSides(entry.file, { local: entry.from, base: entry.from, template: entry.file }, entry.reason);
   }
-  const mergeable = [...differsFiles, ...oldPathOf.keys()];
+  for (const entry of classification.activated) {
+    if (entry.kind !== 'differs') continue;
+    addSides(entry.active, { local: entry.active, base: entry.skip, template: entry.skip }, entry.reason);
+  }
+  const mergeable = [...sidesOf.keys()];
   const mergeableSet = new Set(mergeable);
   const baseDir = join(absPayload, TEMPLATE_BASE_DIR);
 
@@ -238,12 +262,12 @@ export function mergeTemplateFiles({ root, payload = null, baseline = null, out 
   const { baseline: resolvedBaseline } = resolveBaseline({ root: absRoot, payload: absPayload, baseline });
   for (const rel of targets) {
     const reason = reasonByFile.get(rel);
-    // The workspace's copy and the base's sit at the old path of a moved
-    // file, and at the file's own path otherwise.
-    const from = oldPathOf.get(rel) ?? rel;
-    const local = join(absRoot, from);
-    const template = join(absPayload, rel);
-    const base = join(baseDir, from);
+    // Each side is read where it sits: all three at the file's own path,
+    // unless the file is one the move or the activation holds at two paths.
+    const { local: localPath, base: basePath, template: templatePath } = sidesOf.get(rel);
+    const local = join(absRoot, localPath);
+    const template = join(absPayload, templatePath);
+    const base = join(baseDir, basePath);
     if (!existsSync(local) || !existsSync(template)) {
       result.errors.push({ path: rel, message: 'local or template copy missing' });
       continue;
@@ -252,7 +276,9 @@ export function mergeTemplateFiles({ root, payload = null, baseline = null, out 
       result.noBase.push(reason === undefined ? rel : { path: rel, reason });
       continue;
     }
-    const baselineHash = resolvedBaseline ? resolvedBaseline.files[from] : undefined;
+    // The base is trusted only when the baseline's entry for the path it was
+    // read from says it is what this workspace's version shipped.
+    const baselineHash = resolvedBaseline ? resolvedBaseline.files[basePath] : undefined;
     if (baselineHash !== undefined && hashBytes(readFileSync(base)) !== baselineHash) {
       result.noBase.push(reason === undefined ? rel : { path: rel, reason });
       continue;

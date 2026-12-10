@@ -29,9 +29,12 @@
 // update — the workspace still holds the OLD baseline content while the
 // payload ships something new (the user declined the `updated` batch) — keeps
 // the old entry, so the file re-presents as `updated` next time instead of
-// being filed away as a local edit. The invariant that matters either way: a
-// file the user never touched (workspace == baseline) is never reported as a
-// local edit.
+// being filed away as a local edit. An activated optional rule takes the
+// exception too: the workspace holds it under its active name, `.md`, while
+// the baseline records the payload's `.md.skip`, so it is the active file
+// that is held against the .skip entry. The invariant that matters either
+// way: a file the user never touched (workspace == baseline) is never
+// reported as a local edit.
 //
 // All hashes are CRLF-normalized for text files (see hashBytes): a Windows
 // autocrlf checkout stores CRLF where the payload carries LF, and byte-exact
@@ -207,6 +210,15 @@ export function buildBaseline(sourceDir, { pairs = LIVE_PAIRS, version = null } 
   return { templateVersion, files: Object.fromEntries(Object.keys(files).sort().map((k) => [k, files[k]])) };
 }
 
+// Where a workspace holds an optional rule it activated: the active name of
+// a rule the payload ships as .claude/rules/{name}.md.skip — the same test
+// classify-update.mjs makes for an activated rule — or null for any other
+// file.
+function activatedRulePath(rel) {
+  if (!rel.startsWith('.claude/rules/') || !rel.endsWith('.md.skip')) return null;
+  return rel.slice(0, -'.skip'.length);
+}
+
 /**
  * Write the baseline for the workspace at `root`. Returns the written object.
  *
@@ -222,8 +234,12 @@ export function buildBaseline(sourceDir, { pairs = LIVE_PAIRS, version = null } 
  * change instead of filing the file away as a local edit. The old entry is
  * read under the file's own path, or — for a file that moved into the
  * plugin, when the previous baseline is one from before the move — under the
- * path it had then. The previous baseline defaults to
- * <root>/.claude/.template-baseline.json; pass opts.previous to override
+ * path it had then. The workspace's content is read at that same path,
+ * except for an optional rule the workspace activated: it holds the rule
+ * under the active name while the payload ships the .skip, so the active file
+ * is what is compared. A file installed under neither name is not compared
+ * at all, as any other missing file is not. The previous baseline defaults
+ * to <root>/.claude/.template-baseline.json; pass opts.previous to override
  * (the worktree flow reads the payload's reconstructed baseline when the
  * root has none of its own).
  */
@@ -240,8 +256,9 @@ export function writeBaseline(root, sourceDir, opts = {}) {
     for (const rel of Object.keys(baseline.files)) {
       const oldHash = previous.files[rel] ?? previous.files[legacyPath(rel) ?? rel];
       if (typeof oldHash !== 'string' || oldHash === baseline.files[rel]) continue;
-      const installed = join(absRoot, rel);
-      if (existsSync(installed) && hashBytes(readFileSync(installed)) === oldHash) {
+      const heldAt = [rel, activatedRulePath(rel)].find((path) => path !== null && existsSync(join(absRoot, path)));
+      if (heldAt === undefined) continue;
+      if (hashBytes(readFileSync(join(absRoot, heldAt))) === oldHash) {
         // Unapplied update: the workspace never took the payload's change.
         baseline.files[rel] = oldHash;
       }
