@@ -182,9 +182,11 @@ The eleven [chapters](https://github.com/ukt-solutions/create-ulysses-workspace/
 
 What counts as a breaking change, and what the version number does and does not promise, is defined in [VERSIONING.md](https://github.com/ukt-solutions/create-ulysses-workspace/blob/main/VERSIONING.md).
 
+> **About these docs.** The guides and chapters were generated with AI assistance and have not had an independent review, so they may contain mistakes. If a page says one thing and Ulysses does another, the behaviour is the reference — please [open an issue](https://github.com/ukt-solutions/create-ulysses-workspace/issues/new) saying which page and what you saw.
+
 ## Status
 
-In active pre-1.0 development. It is used as the dogfood workspace — the workspace this template is developed in runs on it — and no external workspace has validated it yet; external beta testers are welcome. Conventions and CLI flags are not stable yet: breaking changes are still allowed before 1.0.0 and ride on minor bumps, as [VERSIONING.md](https://github.com/ukt-solutions/create-ulysses-workspace/blob/main/VERSIONING.md) defines. v1.0 will mark a stability commitment.
+In release candidacy for 1.0.0. The workspace this template is developed in runs on it, and a few workspaces outside it have run real work on the release candidates; more beta testers are welcome. Conventions and CLI flags are not stable yet: breaking changes are still allowed before 1.0.0 and ride on minor bumps, as [VERSIONING.md](https://github.com/ukt-solutions/create-ulysses-workspace/blob/main/VERSIONING.md) defines. v1.0 will mark a stability commitment.
 
 ## Feedback
 
