@@ -326,10 +326,10 @@ Where the commit lands was decided in Step 1 — the launcher's default branch i
      git -C {launcher} checkout -- '{skill}'
      git -C {launcher} clean -f -- '{skill}'
      ```
-  3. Merge the PR/MR with task-pr's `--merge`, again with `--root '{launcher}'` and with `--prs` naming that file — on the operator's say-so, under the entry's `mergeApproval` as `/complete-work` handles it. Under `ask` (the default), ask `Merge? [Y/n]` and merge on "y". Under `operator`, report the PR/MR link and stop; merge with `--approved` only once the operator says merge, or carry on once they merge it in the forge UI. On "n" the PR/MR stays open, and so do the worktree and the payload. Once task-pr has merged, it pulls the launcher `--ff-only` itself, and the update is on the launcher, the new skill copy included. When task-pr did not open the PR/MR, or the operator merges it in the forge UI instead, it is merged without task-pr and nothing pulls the launcher.
+  3. Merge the PR/MR with task-pr's `--merge`, again with `--root '{launcher}'` and with `--prs` naming that file — on the operator's say-so, under the entry's `mergeApproval` as `/complete-work` handles it. Under `ask` (the default), ask `Merge? [Y/n]` and merge on "y". Under `operator`, report the PR/MR link and stop; merge with `--approved` only once the operator says merge, or carry on once they merge it in the forge UI. On "n" the PR/MR stays open, and so do the worktree and the payload. Once task-pr has merged, it pulls the launcher `--no-rebase --ff-only` itself, and the update is on the launcher, the new skill copy included. When task-pr did not open the PR/MR, or the operator merges it in the forge UI instead, it is merged without task-pr and nothing pulls the launcher.
   4. Pull by hand only when task-pr did not pull — it reported `pullFailed`, or a `pullSkipped` other than `workspace merged locally` (the launcher already holds the update), or the merge happened without task-pr:
      ```bash
-     git -C {launcher} pull --ff-only
+     git -C {launcher} pull --no-rebase --ff-only
      ```
   5. Rebuild the catalogs — the pull can delete the gitignored per-user `workspace-context/team-member/{user}/index.md` (tracked before this update, untracked by it) that `CLAUDE.local.md` imports:
      ```bash
