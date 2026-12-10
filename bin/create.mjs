@@ -13,6 +13,7 @@ import { runPrompts } from '../lib/prompts.mjs';
 import { scaffold } from '../lib/scaffold.mjs';
 import { initGit, cloneRepos } from '../lib/git.mjs';
 import { parseCliArgs, usageText } from '../lib/cli-args.mjs';
+import { PLUGIN_TRUST_NOTE } from '../lib/plugin-trust.mjs';
 import { readFileSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
@@ -104,6 +105,8 @@ async function main() {
     claude
     /workspace-init
     /start-work blank
+
+${PLUGIN_TRUST_NOTE}
   `);
 }
 

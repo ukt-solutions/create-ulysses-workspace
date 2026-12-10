@@ -1274,14 +1274,17 @@ function leftoverCopy(absRoot, rel, baseline) {
 // template still carries the line merges it like any other template line.
 //
 // A line is retired only once it stops being true, never merely because the
-// template stopped shipping it. Three things have reached that point. The
+// template stopped shipping it. Four things have reached that point. The
 // config include, because the SessionStart hook now supplies its summary
-// (gh:196). The Quick Reference bullet that placed all work in session
-// worktrees, because new work is a task. And the session lifecycle's own
-// lines — its two skill-list entries, the bullet describing a session's
-// folder, and the compaction line that named its tracker — because that
-// lifecycle is removed: kept, they would advertise a skill that no longer
-// exists and a layout nothing writes to.
+// (gh:196). Two Quick Reference bullets: the one that placed all work in
+// session worktrees, because new work is a task, and the first wording of the
+// one on where Ulysses commands come from, because it sent a reader to plain
+// "folder trust" where only the workspace folder's own trust loads the plugin
+// (gh:267). And the session lifecycle's own lines — its two skill-list
+// entries, the bullet describing a session's folder, and the compaction line
+// that named its tracker — because that lifecycle is removed: kept, they
+// would advertise a skill that no longer exists and a layout nothing writes
+// to.
 const RETIRED_INCLUDES = ['workspace.json'];
 // Retired only where its target is absent: the code map (gh:235). The
 // template stopped shipping `@CODEBASE.md`; codebase-map.mjs --write adds it
@@ -1289,11 +1292,17 @@ const RETIRED_INCLUDES = ['workspace.json'];
 // its own. One that does not would carry an include of nothing, so the line
 // is dropped and named like any retired include.
 const RETIRED_WHEN_ABSENT = ['CODEBASE.md'];
-// Retired word for word: the Quick Reference bullet that placed all work in
-// session worktrees. Kept, it would contradict its replacement from the end
-// of the section in every workspace that upgrades.
+// Retired word for word: two Quick Reference bullets the template reworded.
+// Plain prose that the template rewords would otherwise be kept in its old
+// wording from the end of the section, in every workspace that upgrades. The
+// first placed all work in session worktrees, and contradicts its replacement.
+// The second, on where Ulysses commands come from, told a reader whose
+// `/start-work` is unknown to check "folder trust": under a parent folder's
+// trust the workspace does count as trusted and the plugin still does not
+// load, so only the line that replaced it is true (gh:267).
 const RETIRED_LINES = [
   '- This root is the launcher — all work happens in workspace worktrees at `work-sessions/{name}/workspace/`',
+  '- Ulysses commands come from the plugin at `.claude/skills/ulysses/`. If `/start-work` is unknown, see `claude plugin list`: folder trust, Claude Code ≥ 2.1.331, org policy. Not on ACP hosts (Zed).',
 ];
 // Retired by shape, for lines a workspace may have reworded without making
 // them its own. Each pattern is anchored on what makes the line the
