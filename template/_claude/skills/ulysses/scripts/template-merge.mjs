@@ -37,6 +37,19 @@
 // under. It is reported under the active path — the one `--files` names it
 // by — and nothing is written under the .skip one.
 //
+// An activated rule's base is held to one condition more than the hash check
+// below. The workspace's baseline must carry the mark of one that tracks
+// activated rules, `activatedRules: "tracked"`. A baseline written before the
+// mark recorded the rule's .skip without a look at the active file: its entry
+// is the hash of the last payload, so the staged base hashes to it and passes
+// the check while being no ancestor — the active file may hold content from
+// several updates back. Such a rule reports noBase and is never merged.
+// Which entry can be believed is activatedRuleBase's to say
+// (template-baseline.mjs). One other can: the in-place entry of a rule the
+// template has demoted from mandatory to optional, left at the active path by
+// the version that shipped the rule as a .md. Its base is read at the active
+// path too, and checked against that entry.
+//
 // For each differs file, the base at <payload>/.template-base/<path> must
 // exist and, when the baseline records the path, hash (template-baseline's
 // hashBytes) to the baseline's entry — otherwise the file reports noBase: a
@@ -83,7 +96,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { classifyUpdate, resolveBaseline } from './classify-update.mjs';
-import { hashBytes, isCrlfText } from './template-baseline.mjs';
+import { hashBytes, isCrlfText, activatedRuleBase } from './template-baseline.mjs';
 import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 export const TEMPLATE_BASE_DIR = '.template-base';
@@ -203,6 +216,9 @@ export function mergeTemplateFiles({ root, payload = null, baseline = null, out 
   }
 
   const classification = classifyUpdate({ root: absRoot, payload: absPayload, baseline });
+  const { baseline: resolvedBaseline } = resolveBaseline({ root: absRoot, payload: absPayload, baseline });
+  // The baseline's entry for a path: what a base staged there is checked against.
+  const recordedHash = (path) => (resolvedBaseline ? resolvedBaseline.files[path] : undefined);
   // differs entries are plain paths, or { file, reason } for paths with a
   // registered modification (gh:194). Normalize to one shape and keep the
   // reasons so they ride along on the merge output.
@@ -211,14 +227,15 @@ export function mergeTemplateFiles({ root, payload = null, baseline = null, out 
     if (typeof reason === 'string') reasonByFile.set(file, reason);
   };
   // Where the three sides of each mergeable file sit, keyed by the path the
-  // merge is reported under. A file in place has all three at its own path.
-  // Two kinds of file are classified against a path other than the one the
-  // payload ships it at, and merge with their sides where they are: a file
-  // that moved into the plugin and differs on both sides — the workspace's
-  // copy and the base's at the old path, the template's at the new one — and
-  // an optional rule the workspace activated, edited, that the template
-  // changed too — the workspace's copy at the active path, the base's and
-  // the template's at the .skip path.
+  // merge is reported under, with the baseline entry each base is checked
+  // against. A file in place has all three at its own path. Two kinds of
+  // file are classified against a path other than the one the payload ships
+  // it at, and merge with their sides where they are: a file that moved into
+  // the plugin and differs on both sides — the workspace's copy and the
+  // base's at the old path, the template's at the new one — and an optional
+  // rule the workspace activated, edited, that the template changed too —
+  // the workspace's copy at the active path, and the base's and the
+  // template's where the rule's ancestor is recorded.
   const sidesOf = new Map();
   const addSides = (reported, sides, reason) => {
     sidesOf.set(reported, sides);
@@ -226,15 +243,29 @@ export function mergeTemplateFiles({ root, payload = null, baseline = null, out 
   };
   for (const entry of classification.differs) {
     const file = typeof entry === 'string' ? entry : entry.file;
-    addSides(file, { local: file, base: file, template: file }, typeof entry === 'string' ? undefined : entry.reason);
+    addSides(file, { local: file, base: file, template: file, baselineHash: recordedHash(file) },
+      typeof entry === 'string' ? undefined : entry.reason);
   }
   for (const entry of classification.moved) {
     if (entry.kind !== 'differs') continue;
-    addSides(entry.file, { local: entry.from, base: entry.from, template: entry.file }, entry.reason);
+    addSides(entry.file, {
+      local: entry.from, base: entry.from, template: entry.file, baselineHash: recordedHash(entry.from),
+    }, entry.reason);
   }
   for (const entry of classification.activated) {
     if (entry.kind !== 'differs') continue;
-    addSides(entry.active, { local: entry.active, base: entry.skip, template: entry.skip }, entry.reason);
+    // Under a baseline that cannot vouch for any entry of the rule — one
+    // written before it tracked activated rules — the rule has no ancestor:
+    // a staged .skip that hashes to that baseline's entry is still no
+    // ancestor, and is never merged against.
+    const ruleBase = activatedRuleBase(resolvedBaseline, entry.skip, entry.active);
+    addSides(entry.active, {
+      local: entry.active,
+      base: ruleBase === null ? entry.skip : ruleBase.path,
+      template: entry.skip,
+      baselineHash: ruleBase?.hash,
+      noAncestor: ruleBase === null,
+    }, entry.reason);
   }
   const mergeable = [...sidesOf.keys()];
   const mergeableSet = new Set(mergeable);
@@ -259,17 +290,21 @@ export function mergeTemplateFiles({ root, payload = null, baseline = null, out 
     }
   }
 
-  const { baseline: resolvedBaseline } = resolveBaseline({ root: absRoot, payload: absPayload, baseline });
   for (const rel of targets) {
     const reason = reasonByFile.get(rel);
     // Each side is read where it sits: all three at the file's own path,
     // unless the file is one the move or the activation holds at two paths.
-    const { local: localPath, base: basePath, template: templatePath } = sidesOf.get(rel);
-    const local = join(absRoot, localPath);
-    const template = join(absPayload, templatePath);
-    const base = join(baseDir, basePath);
+    const sides = sidesOf.get(rel);
+    const local = join(absRoot, sides.local);
+    const template = join(absPayload, sides.template);
+    const base = join(baseDir, sides.base);
     if (!existsSync(local) || !existsSync(template)) {
       result.errors.push({ path: rel, message: 'local or template copy missing' });
+      continue;
+    }
+    // A rule with no ancestor its baseline vouches for is not merged, whatever is staged.
+    if (sides.noAncestor) {
+      result.noBase.push(reason === undefined ? rel : { path: rel, reason });
       continue;
     }
     if (!existsSync(base)) {
@@ -278,7 +313,7 @@ export function mergeTemplateFiles({ root, payload = null, baseline = null, out 
     }
     // The base is trusted only when the baseline's entry for the path it was
     // read from says it is what this workspace's version shipped.
-    const baselineHash = resolvedBaseline ? resolvedBaseline.files[basePath] : undefined;
+    const baselineHash = sides.baselineHash;
     if (baselineHash !== undefined && hashBytes(readFileSync(base)) !== baselineHash) {
       result.noBase.push(reason === undefined ? rel : { path: rel, reason });
       continue;

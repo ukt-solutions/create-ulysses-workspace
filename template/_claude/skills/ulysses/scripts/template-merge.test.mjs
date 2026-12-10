@@ -441,6 +441,35 @@ console.log('# template-merge');
   }
 }
 
+// The fixture of the activated-rule tests (10–12): an optional rule this
+// workspace activated, under its two names — the .skip the payload ships and
+// the .md the workspace holds.
+const ACTIVE = '.claude/rules/scope-guard.md';
+const SKIP = `${ACTIVE}.skip`;
+
+// A workspace holding `local` at the active path, a payload shipping
+// `template` under the .skip name and, unless null, the same .skip staged as
+// the merge base. Its baseline records `baselineHash` for the .skip, and
+// carries the mark of one that tracks activated rules unless `tracked` says
+// otherwise.
+function buildActivated({
+  base = cleanBase, local = cleanLocal, template = cleanTemplate,
+  baselineHash = sha(base ?? ''), tracked = true,
+}) {
+  const root = mkdtempSync(join(tmpdir(), 'template-merge-activated-'));
+  const payload = join(root, '.workspace-update');
+  writeRel(root, ACTIVE, local);
+  writeRel(payload, SKIP, template);
+  if (base !== null) writeRel(join(payload, TEMPLATE_BASE_DIR), SKIP, base);
+  writeRel(root, '.claude/.template-baseline.json', JSON.stringify({
+    templateVersion: '0.22.0',
+    ...(tracked ? { activatedRules: 'tracked' } : {}),
+    files: { [SKIP]: baselineHash },
+  }, null, 2) + '\n');
+  return { root, payload };
+}
+const clean = (root) => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
 // 10. mergeActivatedDiffers — an optional rule this workspace activated and
 //     then edited, which the template changed too (`activated`, kind
 //     differs, gh:306). Its three sides sit at two names: the workspace's
@@ -449,25 +478,6 @@ console.log('# template-merge');
 //     written under the active path, nothing is written under the .skip one,
 //     and the workspace's file is not touched.
 {
-  const ACTIVE = '.claude/rules/scope-guard.md';
-  const SKIP = `${ACTIVE}.skip`;
-
-  // A workspace holding an edited active rule, its baseline recording the
-  // .skip as last shipped, and a payload shipping the changed .skip.
-  function buildActivated({ base = cleanBase, local = cleanLocal, template = cleanTemplate, baselineHash = sha(base ?? '') }) {
-    const root = mkdtempSync(join(tmpdir(), 'template-merge-activated-'));
-    const payload = join(root, '.workspace-update');
-    writeRel(root, ACTIVE, local);
-    writeRel(payload, SKIP, template);
-    if (base !== null) writeRel(join(payload, TEMPLATE_BASE_DIR), SKIP, base);
-    writeRel(root, '.claude/.template-baseline.json', JSON.stringify({
-      templateVersion: '0.22.0',
-      files: { [SKIP]: baselineHash },
-    }, null, 2) + '\n');
-    return { root, payload };
-  }
-  const clean = (root) => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-
   // A clean merge: the workspace's edit at the top, the template's at the
   // bottom, both landing under the active path.
   {
@@ -527,11 +537,13 @@ console.log('# template-merge');
     clean(misplaced.root);
   }
 
-  // A baseline without an entry for the .skip says nothing against the
-  // staged base, which is used as it is — as for a file in place.
+  // A marked baseline without an entry for the .skip says nothing against
+  // the staged base, which is used as it is — as for a file in place. (An
+  // unmarked baseline says noBase instead: test 11.)
   {
     const unrecorded = buildActivated({});
-    writeRel(unrecorded.root, '.claude/.template-baseline.json', JSON.stringify({ templateVersion: '0.22.0', files: {} }) + '\n');
+    writeRel(unrecorded.root, '.claude/.template-baseline.json',
+      JSON.stringify({ templateVersion: '0.22.0', activatedRules: 'tracked', files: {} }) + '\n');
     assertEq(mergeTemplateFiles({ root: unrecorded.root }).merged.map((entry) => entry.path), [ACTIVE],
       'mergeActivatedDiffers: a base with no baseline entry to check it against is merged as it is');
     clean(unrecorded.root);
@@ -613,6 +625,123 @@ console.log('# template-merge');
     }
     assertEq([result.conflicted, result.noBase, result.errors], [[], [], []], 'mergeActivatedDiffers: nothing else is reported');
     clean(root);
+  }
+}
+
+// 11. mergeActivatedDiffers against an older baseline — one written before
+//     activated rules were tracked. Its .skip entry is the hash of the last
+//     payload, not of the active file, so it vouches for nothing; a staged
+//     base that hashes to it is still no ancestor. The rule reports noBase
+//     and nothing is merged: the skill asks two ways, and the operator sees
+//     the template's version instead of a merge that would keep a fix the
+//     workspace missed out of it.
+{
+  const { root, payload } = buildActivated({ tracked: false });
+  const result = mergeTemplateFiles({ root });
+  assertEq(result.noBase, [ACTIVE], 'mergeActivatedUntracked: a rule under an older baseline reports noBase');
+  assertEq([result.merged, result.conflicted, result.errors], [[], [], []],
+    'mergeActivatedUntracked: nothing is merged, and nothing else is reported');
+  assertEq(result.templateBase, join(payload, TEMPLATE_BASE_DIR),
+    'mergeActivatedUntracked: though a base is staged, and hashes to the entry that is not believed');
+  assertTrue(!existsSync(join(payload, MERGED_DIR)), 'mergeActivatedUntracked: no merged text is written');
+  assertEq(readFileSync(at(root, ACTIVE), 'utf8'), cleanLocal, 'mergeActivatedUntracked: the workspace file is untouched');
+  clean(root);
+
+  // --files does not force it.
+  const forced = buildActivated({ tracked: false });
+  assertEq(mergeTemplateFiles({ root: forced.root, files: ACTIVE }).noBase, [ACTIVE],
+    'mergeActivatedUntracked: naming the rule in --files changes nothing');
+  clean(forced.root);
+}
+
+// 12. mergeActivatedDiffers for a rule the template demoted from mandatory
+//     to optional. While it was mandatory the rule shipped as a .md, so the
+//     installed version staged that .md as the base and the workspace's
+//     baseline — marked or not — records it at the active path; there is no
+//     .skip entry. An in-place entry is trustworthy in any baseline, so the
+//     merge reads the base at the active path and checks it against that
+//     entry, and reports under the active path as for any activated rule.
+{
+  // A workspace holding `local` at the active path, a payload shipping
+  // `template` as the .skip, the base staged at the ACTIVE path unless null,
+  // and a baseline recording `baselineHash` for the active path — with the
+  // mark when `tracked`.
+  function buildDemoted({
+    base = cleanBase, local = cleanLocal, template = cleanTemplate,
+    baselineHash = sha(base ?? ''), tracked = false,
+  }) {
+    const root = mkdtempSync(join(tmpdir(), 'template-merge-demoted-'));
+    const payload = join(root, '.workspace-update');
+    writeRel(root, ACTIVE, local);
+    writeRel(payload, SKIP, template);
+    if (base !== null) writeRel(join(payload, TEMPLATE_BASE_DIR), ACTIVE, base);
+    writeRel(root, '.claude/.template-baseline.json', JSON.stringify({
+      templateVersion: '0.22.0',
+      ...(tracked ? { activatedRules: 'tracked' } : {}),
+      files: { [ACTIVE]: baselineHash },
+    }, null, 2) + '\n');
+    return { root, payload };
+  }
+
+  // An edited rule merges cleanly against the base at the active path, from
+  // an older baseline and from a marked one alike.
+  for (const tracked of [false, true]) {
+    const { root, payload } = buildDemoted({ tracked });
+    const result = mergeTemplateFiles({ root });
+    assertEq(result.merged, [{ path: ACTIVE, conflicts: 0, out: at(join(payload, MERGED_DIR), ACTIVE) }],
+      `mergeActivatedDemoted: an edited demoted rule merges (baseline ${tracked ? 'marked' : 'unmarked'})`);
+    assertEq(readFileSync(at(join(payload, MERGED_DIR), ACTIVE), 'utf8'),
+      'local top\nline1\nline2\nline3\ntemplate bottom\n',
+      'mergeActivatedDemoted: both sides are kept');
+    assertTrue(!existsSync(at(join(payload, MERGED_DIR), SKIP)),
+      'mergeActivatedDemoted: nothing is written under the .skip path');
+    assertEq(readFileSync(at(root, ACTIVE), 'utf8'), cleanLocal, 'mergeActivatedDemoted: the workspace file is untouched');
+    assertEq([result.conflicted, result.noBase, result.errors], [[], [], []], 'mergeActivatedDemoted: nothing else is reported');
+    clean(root);
+  }
+
+  // A real conflict is reported the same way.
+  {
+    const { root, payload } = buildDemoted({
+      base: conflictBase, local: conflictLocal, template: conflictTemplate, baselineHash: sha(conflictBase),
+    });
+    const result = mergeTemplateFiles({ root });
+    assertEq(result.conflicted.map((entry) => [entry.path, entry.conflicts]), [[ACTIVE, 1]],
+      'mergeActivatedDemoted: a conflicting demoted rule is reported as conflicted, with its count');
+    assertTrue(readFileSync(at(join(payload, MERGED_DIR), ACTIVE), 'utf8').includes('<<<<<<< local'),
+      'mergeActivatedDemoted: the conflict output marks the sides');
+    clean(root);
+  }
+
+  // The base at the active path is checked against the active path's entry:
+  // one whose hash that entry disproves is no base.
+  {
+    const disproved = buildDemoted({ baselineHash: sha('tampered\n') });
+    const result = mergeTemplateFiles({ root: disproved.root });
+    assertEq(result.noBase, [ACTIVE], 'mergeActivatedDemoted: a base the in-place entry disproves is no base');
+    assertEq([result.merged, result.conflicted], [[], []], 'mergeActivatedDemoted: and nothing is merged against it');
+    clean(disproved.root);
+  }
+
+  // A base staged only at the .skip path is not the rule's base — the entry
+  // is the active path's — and with both staged it is the active path's that
+  // is read, whatever the .skip's holds.
+  {
+    const misplaced = buildDemoted({ base: null });
+    writeRel(join(misplaced.payload, TEMPLATE_BASE_DIR), SKIP, cleanBase);
+    assertEq(mergeTemplateFiles({ root: misplaced.root }).noBase, [ACTIVE],
+      'mergeActivatedDemoted: a base staged at the .skip path alone is no base for a demoted rule');
+    clean(misplaced.root);
+
+    const both = buildDemoted({});
+    writeRel(join(both.payload, TEMPLATE_BASE_DIR), SKIP, 'a base that is not the rule\'s\n');
+    const result = mergeTemplateFiles({ root: both.root });
+    assertEq(result.merged.map((entry) => entry.path), [ACTIVE],
+      'mergeActivatedDemoted: with a base staged at both paths, the active path\'s is the one merged against');
+    assertEq(readFileSync(at(join(both.payload, MERGED_DIR), ACTIVE), 'utf8'),
+      'local top\nline1\nline2\nline3\ntemplate bottom\n',
+      'mergeActivatedDemoted: merged cleanly, so against the base that hashes to the entry');
+    clean(both.root);
   }
 }
 

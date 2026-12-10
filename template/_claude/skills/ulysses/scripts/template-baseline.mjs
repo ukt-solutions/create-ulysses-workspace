@@ -8,16 +8,31 @@
 //
 // Shape:
 //   { "templateVersion": "0.21.0",
+//     "activatedRules": "tracked",
 //     "files": { ".claude/skills/workspace-update/SKILL.md": "<sha256>", … } }
 // Keys are root-relative posix paths covering the verbatim-installed roots
 // (.claude/**, .mcp.json, .claudeignore). The file is committed with the
 // workspace — every machine that pulls gets the same template files, so it
 // gets the same baseline.
 //
+// `activatedRules` is the mark of a baseline whose entries for optional
+// rules — the `.md.skip` files, which a workspace may hold activated as
+// `{name}.md` — were kept with the active file in mind. A baseline written
+// before the mark has no field, and its .skip entries lie: that writer
+// looked for the rule at the .skip path, found nothing in a workspace that
+// had activated it, and recorded the payload's hash, so the entry is that of
+// the last payload while the active file may hold content from several
+// updates back. Such an entry is believed only under the mark
+// (activatedRuleBase, below). The first update that rewrites an older
+// baseline writes a marked one, so the doubt lasts one update.
+//
 // Written by `--init` scaffolding (lib/init.mjs), by /workspace-init once the
 // remaining components are installed, and at the end of every /workspace-update
 // (classify-update.mjs --write-baseline). Interactive scaffolding writes it
-// from the template tree (lib/scaffold.mjs).
+// from the template tree (lib/scaffold.mjs), and --upgrade builds one from
+// the installed version's tarball for a workspace that has none. Each goes
+// through buildBaseline, and each carries the mark: a reconstructed .skip
+// entry is that version's own template .skip.
 //
 // The rule every entry follows: record the hash of the payload's content —
 // what the template last shipped — never the workspace's on-disk bytes. A
@@ -30,11 +45,12 @@
 // payload ships something new (the user declined the `updated` batch) — keeps
 // the old entry, so the file re-presents as `updated` next time instead of
 // being filed away as a local edit. An activated optional rule takes the
-// exception too: the workspace holds it under its active name, `.md`, while
-// the baseline records the payload's `.md.skip`, so it is the active file
-// that is held against the .skip entry. The invariant that matters either
-// way: a file the user never touched (workspace == baseline) is never
-// reported as a local edit.
+// exception too, in a baseline that tracks them (`activatedRules`, below):
+// the workspace holds it under its active name, `.md`, while the baseline
+// records the payload's `.md.skip`, so it is the active file that is held
+// against the .skip entry. The invariant that matters either way: a file the
+// user never touched (workspace == baseline) is never reported as a local
+// edit.
 //
 // All hashes are CRLF-normalized for text files (see hashBytes): a Windows
 // autocrlf checkout stores CRLF where the payload carries LF, and byte-exact
@@ -62,6 +78,10 @@ import { dirname, join, resolve } from 'node:path';
 import { legacyPath } from './plugin-move.mjs';
 
 export const BASELINE_PATH = '.claude/.template-baseline.json';
+
+// What `activatedRules` holds in a baseline whose .skip entries may be
+// believed about a rule the workspace activated — see the shape above.
+export const ACTIVATED_RULES_TRACKED = 'tracked';
 
 // Where --upgrade stages a RECONSTRUCTED baseline (built from the installed
 // version's npm tarball) inside the payload. It never lands in the launcher:
@@ -142,10 +162,13 @@ function* walkFiles(dir, prefix = '') {
 
 /**
  * Read a baseline JSON file at an explicit path. Returns
- * { templateVersion, files, reconstructed } or null when absent or
- * unparseable — a corrupt baseline is treated exactly like a missing one
- * (gh:186) so classification falls back to the two-way behavior rather than
- * failing the update, and reconstruction is not blocked by a broken file.
+ * { templateVersion, activatedRules, files, reconstructed } or null when
+ * absent or unparseable — a corrupt baseline is treated exactly like a
+ * missing one (gh:186) so classification falls back to the two-way behavior
+ * rather than failing the update, and reconstruction is not blocked by a
+ * broken file. `activatedRules` is ACTIVATED_RULES_TRACKED in a baseline
+ * that carries the mark and null in any other, a baseline written before it
+ * or one whose value is not the mark.
  */
 export function readBaselineFile(path) {
   if (!existsSync(path)) return null;
@@ -156,6 +179,7 @@ export function readBaselineFile(path) {
     }
     return {
       templateVersion: typeof parsed.templateVersion === 'string' ? parsed.templateVersion : null,
+      activatedRules: parsed.activatedRules === ACTIVATED_RULES_TRACKED ? ACTIVATED_RULES_TRACKED : null,
       files: parsed.files,
       reconstructed: parsed.reconstructed === true,
     };
@@ -178,6 +202,11 @@ export function readBaseline(root) {
  * live names, or the template tree via INERT_PAIRS). `version` overrides the
  * payload manifest's templateVersion — pass it when the source has no
  * .manifest.json (the template tree).
+ *
+ * Every baseline is built here, so every one is marked as tracking activated
+ * rules: from this writer on, the entries it holds for a rule the workspace
+ * may have activated are kept with the active file in mind (writeBaseline
+ * below), and the mark is true of all it builds.
  */
 export function buildBaseline(sourceDir, { pairs = LIVE_PAIRS, version = null } = {}) {
   const absSource = resolve(sourceDir);
@@ -207,7 +236,11 @@ export function buildBaseline(sourceDir, { pairs = LIVE_PAIRS, version = null } 
       // No manifest (or unreadable) — caller should pass `version`.
     }
   }
-  return { templateVersion, files: Object.fromEntries(Object.keys(files).sort().map((k) => [k, files[k]])) };
+  return {
+    templateVersion,
+    activatedRules: ACTIVATED_RULES_TRACKED,
+    files: Object.fromEntries(Object.keys(files).sort().map((k) => [k, files[k]])),
+  };
 }
 
 // Where a workspace holds an optional rule it activated: the active name of
@@ -217,6 +250,41 @@ export function buildBaseline(sourceDir, { pairs = LIVE_PAIRS, version = null } 
 function activatedRulePath(rel) {
   if (!rel.startsWith('.claude/rules/') || !rel.endsWith('.md.skip')) return null;
   return rel.slice(0, -'.skip'.length);
+}
+
+/**
+ * The baseline entry that is the ancestor of an optional rule the workspace
+ * activated — the payload's {name}.md.skip, which it holds as {name}.md.
+ * Returns { path, hash }: `path` the entry's key, which is also where the
+ * rule's staged base sits, and `hash` what it records, undefined when the
+ * baseline has no entry there. Or null, when nothing in this baseline can
+ * be trusted to be that ancestor's record.
+ *
+ * Which entry it is, in order:
+ *   - the .skip entry, under the mark (`activatedRules: "tracked"`). Such a
+ *     baseline's writer held the active file against the entry, so it is
+ *     what the template last shipped here — or what the workspace still
+ *     holds, if it declined;
+ *   - failing that, the entry for the active path itself. That is the record
+ *     of a version that shipped the rule as a mandatory .md, before demoting
+ *     it to an optional .skip, and an in-place entry is trustworthy in any
+ *     baseline, marked or not: it was always kept against the file;
+ *   - a marked baseline with neither has nothing recorded for the rule, and
+ *     says so — the .skip path, with no hash — for the caller to treat as no
+ *     entry, as it would a file the baseline does not know;
+ *   - an unmarked baseline with no in-place entry can vouch for nothing:
+ *     null. Its .skip entry is the hash of the last payload, not of the
+ *     active file. Taken for an ancestor, it would call a fix the workspace
+ *     missed an edit of its own to keep — or, while the template leaves the
+ *     rule alone, a local edit never to ask about (gh:306).
+ */
+export function activatedRuleBase(baseline, skip, active) {
+  const tracked = baseline?.activatedRules === ACTIVATED_RULES_TRACKED;
+  const files = baseline?.files ?? {};
+  if (tracked && typeof files[skip] === 'string') return { path: skip, hash: files[skip] };
+  if (typeof files[active] === 'string') return { path: active, hash: files[active] };
+  if (tracked) return { path: skip, hash: undefined };
+  return null;
 }
 
 /**
@@ -234,14 +302,20 @@ function activatedRulePath(rel) {
  * change instead of filing the file away as a local edit. The old entry is
  * read under the file's own path, or — for a file that moved into the
  * plugin, when the previous baseline is one from before the move — under the
- * path it had then. The workspace's content is read at that same path,
- * except for an optional rule the workspace activated: it holds the rule
- * under the active name while the payload ships the .skip, so the active file
- * is what is compared. A file installed under neither name is not compared
- * at all, as any other missing file is not. The previous baseline defaults
- * to <root>/.claude/.template-baseline.json; pass opts.previous to override
- * (the worktree flow reads the payload's reconstructed baseline when the
- * root has none of its own).
+ * path it had then, and the workspace's content is read at that same path.
+ *
+ * An optional rule the workspace activated is the exception on both counts:
+ * it is installed under its active name while the payload ships the .skip,
+ * and the previous baseline knows it by whichever entry activatedRuleBase
+ * trusts for it — its .skip entry in a baseline that carries the mark, or
+ * the in-place entry a demoted rule left at the active path, which counts
+ * in any baseline. From a baseline that vouches for neither nothing is
+ * carried: its .skip entry was recorded without a look at the active file,
+ * so a hash match with it is no evidence of a declined update. A file
+ * installed nowhere is not compared, as any other missing file is not. The
+ * previous baseline defaults to <root>/.claude/.template-baseline.json; pass
+ * opts.previous to override (the worktree flow reads the payload's
+ * reconstructed baseline when the root has none of its own).
  */
 export function writeBaseline(root, sourceDir, opts = {}) {
   const absRoot = resolve(root);
@@ -254,11 +328,22 @@ export function writeBaseline(root, sourceDir, opts = {}) {
   const previous = 'previous' in opts ? opts.previous : readBaseline(absRoot);
   if (previous) {
     for (const rel of Object.keys(baseline.files)) {
-      const oldHash = previous.files[rel] ?? previous.files[legacyPath(rel) ?? rel];
+      // The entry the previous baseline holds for the file, and where the
+      // workspace holds the file.
+      let oldHash = previous.files[rel] ?? previous.files[legacyPath(rel) ?? rel];
+      let heldAt = rel;
+      const active = activatedRulePath(rel);
+      if (active !== null && !existsSync(join(absRoot, rel))) {
+        // From a baseline that vouches for none of the rule's entries — one
+        // written before the mark — nothing is carried: a hash match with
+        // its .skip entry is no evidence of a declined update.
+        const ruleBase = activatedRuleBase(previous, rel, active);
+        if (ruleBase === null) continue;
+        oldHash = ruleBase.hash;
+        heldAt = active;
+      }
       if (typeof oldHash !== 'string' || oldHash === baseline.files[rel]) continue;
-      const heldAt = [rel, activatedRulePath(rel)].find((path) => path !== null && existsSync(join(absRoot, path)));
-      if (heldAt === undefined) continue;
-      if (hashBytes(readFileSync(join(absRoot, heldAt))) === oldHash) {
+      if (existsSync(join(absRoot, heldAt)) && hashBytes(readFileSync(join(absRoot, heldAt))) === oldHash) {
         // Unapplied update: the workspace never took the payload's change.
         baseline.files[rel] = oldHash;
       }

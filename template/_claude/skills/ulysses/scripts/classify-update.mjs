@@ -69,15 +69,23 @@
 //                the .skip never lands beside the active rule. The rule is
 //                still the template's file, though, so it is classified
 //                exactly as it would be in place — by the workspace's bytes
-//                at the active path, the baseline entry for the .skip path,
-//                and the payload's bytes there — and reported as
+//                at the active path, the baseline entry for the rule, and
+//                the payload's bytes at the .skip — and reported as
 //                { skip, active, kind, reason? }: `skip` the payload's path,
 //                `active` the installed one, `kind` one of identical,
 //                updated, localOnly or differs with the meanings they carry
-//                above — and differs, too, when the baseline has no entry
-//                for the .skip path — and `reason` the modification
-//                registered for the active path, or failing that for the
-//                .skip path. The entry is in no other list (gh:180, gh:306).
+//                above — and differs, too, when the baseline has no entry to
+//                go by — and `reason` the modification registered for the
+//                active path, or failing that for the .skip path. The entry
+//                is in no other list (gh:180, gh:306).
+//                Which baseline entry is the rule's is
+//                template-baseline.mjs's activatedRuleBase to say. The .skip
+//                entry counts only in a baseline marked activatedRules:
+//                "tracked": one written before the mark recorded it without
+//                a look at the active file, so under one of those every rule
+//                that differs from the payload is differs and is asked
+//                about. The in-place entry of a rule the template demoted
+//                from mandatory to optional counts in any baseline.
 //   removed    — installed file with no payload counterpart: the template
 //                stopped shipping it. Excludes what the workspace owns:
 //                the config files above (the template dropping one hands it
@@ -329,8 +337,11 @@
 //                     except unapplied updates (workspace still holds the old
 //                     baseline content), which keep the old entry so they
 //                     present as `updated` again next time. An activated
-//                     rule is one of them: its active file is what is held
-//                     against the .skip entry. See template-baseline.mjs.
+//                     rule is one of them where the previous baseline can
+//                     vouch for an entry of the rule: its active file is
+//                     what is held against it. From an older baseline nothing
+//                     is kept for a rule. The baseline written is marked
+//                     activatedRules: "tracked". See template-baseline.mjs.
 //                     Throws rather than writing an empty baseline.
 //   --merge-claude-md print JSON { claudeMd, droppedIncludes, droppedLines,
 //                     missingIncludes }: CLAUDE.md with the payload's
@@ -386,6 +397,7 @@ import { compareVersions } from '../lib/registry-check.mjs';
 import {
   BASELINE_PATH,
   RECONSTRUCTED_BASELINE_NAME,
+  activatedRuleBase,
   hashBytes,
   isCrlfText,
   readBaselineFile,
@@ -933,19 +945,23 @@ function movedEntry(absRoot, absPayload, file, from, baseline, modifications) {
  * which it keeps as {name}.md. Activation changes the rule's name, not whose
  * file it is, so it is judged by the three hashes an installed file is — the
  * workspace's bytes, the baseline entry, the payload's bytes — with the
- * workspace's side read at the active path and the other two at the .skip
- * path, where the baseline records the rule. The kinds are the four an
- * installed file gets, with the meanings they have in place: without a
- * baseline entry for the .skip nothing tells a local edit from a template
- * change, and the rule is `differs`, as an installed file with no entry is.
- * A reason registered for the active path follows the rule; failing that,
- * one registered for the .skip path.
+ * workspace's side read at the active path and the payload's at the .skip.
+ * The kinds are the four an installed file gets, with the meanings they have
+ * in place: without a baseline entry for the rule nothing tells a local edit
+ * from a template change, and the rule is `differs`, as an installed file
+ * with no entry is. Which entry is the rule's is activatedRuleBase's to say:
+ * the .skip entry counts only under the mark of a baseline that tracks
+ * activated rules, the in-place entry of a demoted rule in any baseline. An
+ * older baseline's .skip entry was recorded without a look at the active
+ * file, so under one of those every rule that differs from the payload is
+ * `differs` and is asked about. A reason registered for the active path
+ * follows the rule; failing that, one registered for the .skip path.
  */
 function activatedEntry(absRoot, absPayload, skip, active, baseline, modifications) {
   const entry = { skip, active };
   const wsHash = hashBytes(readFileSync(join(absRoot, active)));
   const payloadHash = hashBytes(readFileSync(join(absPayload, skip)));
-  const baseHash = baseline ? baseline.files[skip] : undefined;
+  const baseHash = activatedRuleBase(baseline, skip, active)?.hash;
   if (wsHash === payloadHash) entry.kind = 'identical';
   else if (baseHash !== undefined && wsHash === baseHash) entry.kind = 'updated';
   else if (baseHash !== undefined && payloadHash === baseHash) entry.kind = 'localOnly';

@@ -1752,6 +1752,57 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
   cleanup(bare);
 }
 
+// 19c. An optional rule the workspace activated (gh:306) is registered under
+//      its active name and installed there, while the baseline records it
+//      under the .skip the template ships — and not under the .md. The active
+//      file is compared against that entry: one back at the template's
+//      content is stale, an edit that remains is live, and a rule the
+//      baseline records under neither name is not judged. The baseline's
+//      mark makes no difference here — the entry says what the template last
+//      shipped, and a file equal to it has lost its edit either way.
+for (const tracked of [true, false]) {
+  const sha = (s) => createHash('sha256').update(s).digest('hex');
+  const root = makeWorkspace({}, (r) => {
+    writeFileSync(join(r, '.claude', 'rules', 'reverted.md'), 'template v1\n');
+    writeFileSync(join(r, '.claude', 'rules', 'live.md'), 'our local take\n');
+    writeFileSync(join(r, '.claude', 'rules', 'unrecorded.md'), 'template v1\n');
+    writeFileSync(join(r, '.claude', '.template-baseline.json'), JSON.stringify({
+      templateVersion: '0.22.0',
+      ...(tracked ? { activatedRules: 'tracked' } : {}),
+      files: {
+        '.claude/rules/reverted.md.skip': sha('template v1\n'),
+        '.claude/rules/live.md.skip': sha('template v1\n'),
+      },
+    }, null, 2) + '\n');
+    writeFileSync(join(r, '.claude', 'template-modifications.json'), JSON.stringify({
+      modifications: {
+        'rules/reverted.md': 'activated and edited, then took the template back',
+        'rules/live.md': 'activated and still ours',
+        'rules/unrecorded.md': 'the baseline never recorded the rule',
+      },
+    }, null, 2) + '\n');
+    writeCatalogs(r);
+  });
+  const result = await audit(root);
+  const st = bySection(result, 'structure');
+  const label = tracked ? 'a marked' : 'an unmarked';
+  assertTrue(
+    st.some((f) => f.severity === 'info' && f.file === '.claude/template-modifications.json'
+      && f.message.includes('rules/reverted.md') && f.message.includes('stale')),
+    `an activated rule back at the template's content is a stale info, read from ${label} baseline's .skip entry`,
+  );
+  assertTrue(
+    !st.some((f) => f.message.includes('rules/live.md')),
+    'an activated rule that still carries its edit reports nothing',
+  );
+  assertTrue(
+    !st.some((f) => f.message.includes('rules/unrecorded.md')),
+    'a rule the baseline records under neither name is not judged',
+  );
+  assertEq(result.summary.exitCode, 0, 'registry infos alone exit 0');
+  cleanup(root);
+}
+
 // 20. gh:205 — leftover Claude Code agent worktrees: every worktree-agent-*
 //     worktree under .claude/worktrees/agent-* (workspace repo and repos/*
 //     alike) is one info finding plus one summary.agentWorktrees entry, and
