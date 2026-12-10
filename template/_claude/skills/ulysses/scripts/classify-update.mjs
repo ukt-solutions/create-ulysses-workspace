@@ -883,11 +883,14 @@ export function classifyUpdate({ root, payload, baseline: baselineArg = null }) 
   // reason describes nothing. The skill offers to drop them. A path missing
   // on either side never reports — a registered deletion is a live decision
   // (it explains a deletedLocally entry), not a stale one — and neither does
-  // a key naming a directory: only regular files on both sides compare.
+  // a key naming a directory: only regular files on both sides compare. An
+  // activated optional rule is registered under its active name while the
+  // payload ships it as .skip, so the active file compares with the .skip.
   result.staleModifications = Object.entries(mods.modifications)
     .filter(([key]) => {
       const installed = join(absRoot, `.claude/${key}`);
-      const inPayload = join(absPayload, `.claude/${key}`);
+      const activatedSkip = result.activated.find((entry) => entry.active === `.claude/${key}`)?.skip;
+      const inPayload = join(absPayload, activatedSkip ?? `.claude/${key}`);
       if (!isRegularFile(installed) || !isRegularFile(inPayload)) return false;
       return hashBytes(readFileSync(installed)) === hashBytes(readFileSync(inPayload));
     })

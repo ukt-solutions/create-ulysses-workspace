@@ -87,7 +87,7 @@ Report with version info from the manifest:
 
 When `moved` is non-empty, add one sentence: "This update moves Ulysses into a plugin at `.claude/skills/ulysses/`: {X} machinery files move, and {H} hook registrations in settings.json are retired." — `{X}` the `moved` entries, `{H}` the `retire` ones. It is the update from 0.29 to 0.30, and it runs once per workspace.
 
-If `new`, `updated`, `differs`, `config` (an entry with empty `added`/`workspaceOnly`/`changed` lists and no array elements to merge counts as empty), `deletedLocally`, `moved`, `activated`, `removed`, and `implicitDefaults` are all empty, and `hookMigration.retire` is too, report: "Workspace is up to date (template v{templateVersion}). No changes needed." (`localOnly` files are informational and `staleTests` may still be worth offering.)
+If `new`, `updated`, `differs`, `config` (an entry with empty `added`/`workspaceOnly`/`changed` lists and no array elements to merge counts as empty), `deletedLocally`, `moved`, `removed`, and `implicitDefaults` are all empty, `hookMigration.retire` is too, and `activated` holds only `identical` and `localOnly` entries, report: "Workspace is up to date (template v{templateVersion}). No changes needed." (`localOnly` files are informational and `staleTests` may still be worth offering.)
 
 ### Step 2b: Historical .gitignore safety check
 

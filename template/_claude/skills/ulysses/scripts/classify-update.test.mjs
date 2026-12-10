@@ -835,6 +835,34 @@ console.log('# classify-update');
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
+// 8i-a. staleModifications for an activated optional rule (gh:306): the
+//       workspace holds the rule as rules/{name}.md while the payload ships
+//       rules/{name}.md.skip, so a registration on the active path compares
+//       the active file with the payload's .skip. Equal bytes are stale;
+//       still-edited ones stay live.
+{
+  const root = setupWorkspace();
+  const payload = setupPayload(root);
+  mkdirSync(join(payload, '.claude', 'rules'), { recursive: true });
+  mkdirSync(join(root, '.claude', 'rules'), { recursive: true });
+  writeFileSync(join(payload, '.claude', 'rules', 'on.md.skip'), 'v2\n');
+  writeFileSync(join(root, '.claude', 'rules', 'on.md'), 'v2\n');
+  writeFileSync(join(payload, '.claude', 'rules', 'mine.md.skip'), 'v2\n');
+  writeFileSync(join(root, '.claude', 'rules', 'mine.md'), 'ours\n');
+  writeFileSync(join(root, '.claude', 'template-modifications.json'), JSON.stringify({
+    modifications: {
+      'rules/on.md': 'activated and edited, then took the template back',
+      'rules/mine.md': 'activated and still ours',
+    },
+  }, null, 2) + '\n');
+
+  const result = classifyUpdate({ root });
+  assertEq(result.staleModifications,
+    [{ file: '.claude/rules/on.md', reason: 'activated and edited, then took the template back' }],
+    'activatedStale: a registered activated rule equal to the payload .skip reports stale');
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
 // 8i-b. non-file and escaped registry keys (gh:194 review): a key naming a
 //       directory — present as a directory on BOTH sides — or one that
 //       normalizes away ('.claude/') must not crash the stale check (only
