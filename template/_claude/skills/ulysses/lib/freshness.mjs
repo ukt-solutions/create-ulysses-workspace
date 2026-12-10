@@ -60,9 +60,19 @@ function unknownResult({ current, checkedAt, bannerPath }) {
  * wrong. The result carries `bannerCleared: true` when a banner was deleted
  * this way.
  *
- * The cache stores the raw dist-tags rather than the chosen version, so a
- * channel switch between cache write and read (e.g. an upgrade from a beta
- * to a stable release inside the TTL) still picks the right tag.
+ * The cache is stale by age and by version. An upgrade can land inside the
+ * TTL, and a cache fetched for another version of the workspace cannot say
+ * whether a newer build has followed the one installed: when its tags name,
+ * for the workspace's channel, a version below the installed one, and it
+ * was not fetched for the installed version, it is refreshed whatever its
+ * age. Each cache records the templateVersion it was fetched for
+ * (`checkedFor`), which keeps a workspace ahead of its channel's tag — a
+ * build not yet published — to one fetch per TTL rather than one per check.
+ * A cache from before the field counts as fetched for another version, and
+ * so is refreshed once when the install has passed it. The cache stores the
+ * raw dist-tags rather than the chosen version, so a channel switch between
+ * cache write and read (e.g. an upgrade from a beta to a stable release
+ * inside the TTL) still picks the right tag.
  *
  * Returns:
  *   { status: 'outdated', current, latest, checkedAt }
@@ -105,12 +115,20 @@ export async function refreshIfStale({
   let cache = readCache(cachePath);
   const now = nowFn();
   const cacheAgeMs = cache?.checkedAt ? now.getTime() - new Date(cache.checkedAt).getTime() : Infinity;
-  const stale = cacheAgeMs > ttlMs;
+  // Stale by age, or by version: the cached tags name, for the workspace's
+  // channel, a version below the one installed, and were not fetched for
+  // the installed version. Naming nothing comparable for the channel is not
+  // that, and leaves the cache to its age.
+  const cachedComparison = pickComparisonVersion(current, cache?.tags).version;
+  const stale = cacheAgeMs > ttlMs
+    || (cachedComparison !== null
+      && cache.checkedFor !== current
+      && compareVersions(current, cachedComparison) > 0);
 
   if (stale) {
     const fresh = await getLatestVersion({ current, fetchFn });
     if (fresh.version) {
-      cache = { tags: fresh.tags, checkedAt: now.toISOString() };
+      cache = { tags: fresh.tags, checkedAt: now.toISOString(), checkedFor: current };
       writeCache(cachePath, cache);
     }
     // On fetch error, keep whatever cache we already had (could be null).
