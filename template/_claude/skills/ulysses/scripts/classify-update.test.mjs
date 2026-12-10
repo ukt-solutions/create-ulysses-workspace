@@ -619,8 +619,8 @@ console.log('# classify-update');
   const result = classifyUpdate({ root });
   assertEq(result.baselineSource, '.workspace-update/.template-baseline.reconstructed.json',
     'activatedReconstructed: the payload\'s baseline is the one in reach');
-  assertEq(result.activated, [{ skip: SKIP, active: ACTIVE, kind: 'updated' }],
-    'activatedReconstructed: a marked reconstructed baseline classifies the rule three ways');
+  assertEq(result.activated, [{ skip: SKIP, active: ACTIVE, kind: 'differs' }],
+    'activatedReconstructed: a reconstructed baseline is never believed about an activated rule, marked or not');
 
   writeFileSync(join(payload, '.template-baseline.reconstructed.json'), reconstructed(false));
   assertEq(classifyUpdate({ root }).activated, [{ skip: SKIP, active: ACTIVE, kind: 'differs' }],

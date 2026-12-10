@@ -23,8 +23,12 @@
 // had activated it, and recorded the payload's hash, so the entry is that of
 // the last payload while the active file may hold content from several
 // updates back. Such an entry is believed only under the mark
-// (activatedRuleBase, below). The first update that rewrites an older
-// baseline writes a marked one, so the doubt lasts one update.
+// (activatedRuleBase, below). A reconstructed baseline is never believed
+// about one either, mark or no mark: it is the installed version's template,
+// but a workspace that had no baseline never had its activated rules updated
+// by the updates before it, so the rule may hold an older version than that.
+// The first update that rewrites an unbelieved baseline writes a marked one,
+// so the doubt lasts one update.
 //
 // Written by `--init` scaffolding (lib/init.mjs), by /workspace-init once the
 // remaining components are installed, and at the end of every /workspace-update
@@ -179,7 +183,9 @@ export function readBaselineFile(path) {
     }
     return {
       templateVersion: typeof parsed.templateVersion === 'string' ? parsed.templateVersion : null,
-      activatedRules: parsed.activatedRules === ACTIVATED_RULES_TRACKED ? ACTIVATED_RULES_TRACKED : null,
+      activatedRules: parsed.activatedRules === ACTIVATED_RULES_TRACKED && parsed.reconstructed !== true
+        ? ACTIVATED_RULES_TRACKED
+        : null,
       files: parsed.files,
       reconstructed: parsed.reconstructed === true,
     };
