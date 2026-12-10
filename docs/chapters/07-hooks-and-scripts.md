@@ -117,7 +117,7 @@ This is how `/start-work` and `/complete-work` find the chat's record and the la
 
 **Fires:** When Claude Code launches a subagent (a separate Claude instance for a subtask).
 
-**Does:** Injects the workspace's canonical truths — the files in `workspace-context/shared/locked/` — into the subagent's context. Subagents do not load CLAUDE.md, so they start with no conversation history and no team context unless something provides it. This hook solves that structurally: every subagent automatically receives team knowledge without anyone remembering to provide it.
+**Does:** Injects the workspace's canonical truths — the files in `workspace-context/shared/locked/` — into the subagent's context. Subagents start without the conversation's history. Most of them load CLAUDE.md, and the canonical truths with it, but the built-in Explore and Plan subagents skip it. The hook covers those: every subagent receives the team's canonical truths without anyone remembering to pass them on.
 
 Not every file is pasted in whole. A locked file is inlined, with its frontmatter stripped, when it is at most `workspace.subagentInlineMaxBytes` (8 KB from the template). A longer one becomes a one-line pointer giving the file's name, description and size, for the subagent to read if its task touches it. Gitignored files and `local-only-*` files are never included. If the inlined files together exceed `workspace.subagentContextMaxBytes` (32 KB), the largest are turned into pointers first, until the total fits.
 

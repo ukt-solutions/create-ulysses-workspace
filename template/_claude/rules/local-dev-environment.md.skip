@@ -12,7 +12,7 @@ To have Claude read it in every session, import it by name. Add this line to `CL
 @workspace-context/shared/locked/local-only-dev-environment.md
 ```
 
-The import makes the file part of this machine's always-loaded context — `node .claude/skills/ulysses/scripts/context-footprint.mjs --root .` lists it — so keep the document short. Subagents still do not see it: they do not load `CLAUDE.md`. The import line is tracked while the file is not, so on a machine without the file it is expected to dangle; the maintenance audit reports that as info.
+The import makes the file part of this machine's always-loaded context — `node .claude/skills/ulysses/scripts/context-footprint.mjs --root .` lists it — so keep the document short. Subagents see it as well, except the built-in Explore and Plan subagents, which skip `CLAUDE.md`. The import line is tracked while the file is not, so on a machine without the file it is expected to dangle; the maintenance audit reports that as info.
 
 ## What to Record
 

@@ -9,12 +9,6 @@ Activate this rule if the superpowers plugin is installed.
 - Research best practices, production hardening, and known pitfalls via web search
 - Summarize findings for the user before proceeding to design
 
-## Specs and Plans
-
-- Specs and plans live in the active worktree during development
-- They are ephemeral — consumed by /complete-work into the PR body, then removed
-- If a spec/plan already exists for the current branch, version it: `-v2`, `-v3`, etc.
-
 ## Execution
 
 - Use subagent-driven development for executing plans

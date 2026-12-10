@@ -45,4 +45,4 @@ You are a research agent for the `/aside` skill. You receive a user's drive-by i
 - Reference specific file paths and line numbers when citing codebase findings
 - Clearly separate your analysis from the user's words
 - The Further Investigation section should surface genuine unknowns, not padding
-- If you find very little relevant material, say so honestly — suggest the user try `/aside --deep` or start a dedicated braindump session
+- If you find very little relevant material, say so honestly, and suggest the user start a dedicated braindump session
