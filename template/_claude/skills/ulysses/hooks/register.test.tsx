@@ -1,7 +1,7 @@
 // The hooks module against a fake workspace, run by `claude plugin test`.
 // The test kit puts nothing beneath $.fs or $.session, so the hooks below
 // stand in for the disk and the session.
-import { expect, test, type Engine } from 'claude-code/testing'
+import { expect, mock, test, type Engine } from 'claude-code/testing'
 import type { FsStat, On } from 'claude-code'
 
 const WARNING =
@@ -31,6 +31,8 @@ type World = {
   session?: string
   /** What `gh pr view` answers: its exit code and output. Exit 1, no PR, by default. `hold`, when given, is awaited first, as a slow gh would be. */
   gh?: { exitCode: number; stdout?: string; hold?: Promise<void> }
+  /** What glab answers, by its arguments. Without it glab is not installed: running it throws. */
+  glab?: (args: string[]) => { exitCode: number; stdout?: string; stderr?: string }
 }
 
 /** A workspace at `base`: a source clone with a task worktree, team context and the scratchpad. */
@@ -114,6 +116,7 @@ function world(on: On, opts: World = {}) {
   // git, as the launcher check asks it: `git -C <root> …`.
   const git = opts.git ?? {}
   const gitCalls: string[][] = []
+  const glabCalls: string[][] = []
   const ghCalls: { argv: string[]; cwd: string | undefined; timeoutMs: number | undefined }[] = []
   on('process.run', async (_, e) => {
     if (e.argv[0] === 'gh') {
@@ -121,6 +124,12 @@ function world(on: On, opts: World = {}) {
       const gh = opts.gh ?? { exitCode: 1 }
       if (gh.hold) await gh.hold
       return { value: { exitCode: gh.exitCode, stdout: gh.stdout ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    if (e.argv[0] === 'glab') {
+      const args = e.argv.slice(1)
+      glabCalls.push(args)
+      if (!opts.glab) throw new Error('ENOENT glab')
+      return { value: { stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...opts.glab(args) } }
     }
     gitCalls.push([...e.argv])
     const args = e.argv.slice(3).join(' ')
@@ -136,7 +145,7 @@ function world(on: On, opts: World = {}) {
   on('tool.call', () => ({ result: undefined as never, text: 'ok' }))
 
   // The disk is returned live, so a test can change it between calls.
-  return { toasts, statuses, files, dirs, gitCalls, ghCalls }
+  return { toasts, statuses, files, dirs, gitCalls, ghCalls, glabCalls }
 }
 
 const edit = (file_path: string) => ({ tool: 'Edit' as const, file_path, old_string: 'a', new_string: 'b' })
@@ -855,4 +864,126 @@ test('a configured scratchpadDir: the band still reads the records where chat-re
   await startSession($, on)
 
   expect(await bandRows($)).toEqual(['gh:199 · feature/x · app · no PR'])
+})
+
+// === gitlab-link-previews ===
+
+const MR_12 = 'https://gitlab.com/acme/api/-/merge_requests/12'
+const TICKET_7 = 'https://gitlab.com/acme/api/-/work_items/7'
+const REPLY = `Merged ${MR_12} for [the login bug](${TICKET_7}).`
+const REPLY_DRAWN = `Merged 🟢 [acme/api!12 · Fix the login](${MR_12}) for 🔴 [the login bug](${TICKET_7}).`
+const MR_NODE = {
+  title: 'Fix the login', state: 'opened', draft: false, createdAt: '2026-12-23T00:00:00Z', author: { username: 'sam' },
+  diffStatsSummary: { additions: 5, deletions: 2, fileCount: 3 }, headPipeline: { status: 'RUNNING' },
+  approved: false, approvalsRequired: 2, approvalsLeft: 1, resolvableDiscussionsCount: 0, resolvedDiscussionsCount: 0,
+}
+const TICKET_NODE = { title: 'Login fails', state: 'closed', createdAt: '2026-12-22T00:00:00Z', author: { username: 'kim' }, assignees: { nodes: [{ username: 'sam' }] }, labels: { nodes: [{ title: 'bug' }] } }
+const GITLAB_ANSWER = JSON.stringify({ data: { r0: { mergeRequest: MR_NODE }, r1: { issue: TICKET_NODE } } })
+
+/** glab signed in to gitlab.com alone, answering a query with `api`. */
+const glabSignedIn = (api: (query: string) => { exitCode: number; stdout?: string; stderr?: string }) => (args: string[]) =>
+  args[0] === 'config' ? { exitCode: 0, stdout: args.at(-1) === 'gitlab.com' ? 'sam\n' : '' } : api(args.at(-1) ?? '')
+const glabAnswers = glabSignedIn(() => ({ exitCode: 0, stdout: GITLAB_ANSWER }))
+
+type PreviewWorld = World & { workspace?: object; text?: string; surface?: 'terminal' | 'desktop'; onScreen?: null }
+
+/** A reply drawn in a workspace that uses GitLab, before and after glab has had time to answer. */
+async function drawReply($: Engine, on: On, { workspace = { forge: { type: 'gitlab' } }, text = REPLY, surface = 'desktop', onScreen, ...opts }: PreviewWorld) {
+  const clock = mock.clock(on, { now: Date.parse('2026-12-23T00:21:00Z') })
+  const ws = workspaceAt('/ws', JSON.stringify({ workspace }))
+  const { glabCalls } = world(on, { files: ws.files, dirs: ws.dirs, ...opts })
+  let reply = ''
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    reply = (e.props as { text: string }).text
+    return <Text>the reply</Text>
+  })
+  const props = { text, isFirstOfReply: true, ...(onScreen === null ? { onScreen } : {}) }
+  const ui = await $.ui.mount({ plugin: 'ulysses', surface, component: 'AssistantMessage', requestId: 'm1', props } as never)
+  const first = reply
+  await clock.advance(1000)
+  const texts = async () => (await ui.findAll({ type: 'Text' })).map(t => t.text)
+  return { ui, clock, glabCalls, first, reply: () => reply, texts }
+}
+
+for (const surface of ['desktop', 'terminal'] as const) {
+  test(`a GitLab link gets its state and title, and a card under the reply (${surface})`, async ($, on) => {
+    const { ui, glabCalls, first, reply, texts } = await drawReply($, on, { glab: glabAnswers, surface })
+
+    expect(first).toBe(REPLY) // drawn at once: nothing waits for glab
+    expect(reply()).toBe(REPLY_DRAWN)
+    expect(await texts()).toEqual([
+      'the reply',
+      '!12 open', 'Fix the login', 'acme/api!12', 'sam · 21m ago · +5 −2 · 3 files', 'open · pipeline running · 1/2 approvals',
+      '#7 closed', 'Login fails', 'acme/api#7', 'kim · 24h ago', 'closed', '@sam · bug',
+    ])
+    expect(glabCalls.map(c => c.slice(0, 2).join(' '))).toEqual(['config get', 'api graphql']) // one query for both links
+    await ui.unmount()
+  })
+}
+
+test('links into two projects say which project each number is in', async ($, on) => {
+  const { ui, texts } = await drawReply($, on, { glab: glabAnswers, text: `${MR_12} and https://gitlab.com/acme/web/-/issues/7` })
+  expect((await texts()).filter(t => / (open|closed)$/.test(t))).toEqual(['api!12 open', 'web#7 closed'])
+  await ui.unmount()
+})
+
+const LEFT_ALONE: [string, PreviewWorld, string[]][] = [
+  ['a workspace on GitHub', { glab: glabAnswers, workspace: { forge: { type: 'github' }, tracker: { type: 'github-issues' } } }, []],
+  ['no workspace', { glab: glabAnswers, files: {}, dirs: ['/ws'] }, []],
+  ['disabledHooks: gitlab-link-previews', { glab: glabAnswers, workspace: { forge: { type: 'gitlab' }, disabledHooks: ['gitlab-link-previews'] } }, []],
+  ['a reply with no GitLab link', { glab: glabAnswers, text: 'See https://github.com/a/b/pull/3.' }, []],
+  ['a reply scrolled out of view', { glab: glabAnswers, onScreen: null }, []],
+  ['glab not installed', {}, ['config get']],
+  ['a host glab is not signed in to', { glab: glabAnswers, text: 'See https://git.example.com/a/b/-/issues/3.' }, ['config get']],
+  ['glab failing', { glab: glabSignedIn(() => ({ exitCode: 1, stderr: '401 Unauthorized' })) }, ['config get', 'api graphql']],
+  ['glab answering something else', { glab: glabSignedIn(() => ({ exitCode: 0, stdout: 'not json' })) }, ['config get', 'api graphql']],
+  ['a disk that has gone away', { glab: glabAnswers, failFs: true }, []],
+]
+for (const [name, opts, calls] of LEFT_ALONE) {
+  test(`the reply is drawn as written: ${name}`, async ($, on) => {
+    const { ui, glabCalls, reply, texts } = await drawReply($, on, opts)
+    expect(reply()).toBe(opts.text ?? REPLY)
+    expect(await texts()).toEqual(['the reply'])
+    expect(glabCalls.map(c => c.slice(0, 2).join(' '))).toEqual(calls)
+    await ui.unmount()
+  })
+}
+
+test('GitLab Community Edition, which has no approval counts, is asked again without them', async ($, on) => {
+  const glab = glabSignedIn(query =>
+    query.includes('approvalsLeft')
+      ? { exitCode: 1, stdout: `{"errors":[{"message":"Field 'approvalsRequired' doesn't exist on type 'MergeRequest'"}]}` }
+      : { exitCode: 0, stdout: GITLAB_ANSWER },
+  )
+  const { ui, glabCalls, reply } = await drawReply($, on, { glab })
+  expect(reply()).toBe(REPLY_DRAWN)
+  expect(glabCalls.filter(c => c[0] === 'api').length).toBe(2)
+  await ui.unmount()
+})
+
+test('six links on one host are asked about in two queries', async ($, on) => {
+  const text = Array.from({ length: 6 }, (_, i) => `https://gitlab.com/acme/api/-/issues/${i + 1}`).join(' ')
+  const { ui, glabCalls } = await drawReply($, on, { glab: glabAnswers, text })
+  const queries = glabCalls.filter(c => c[0] === 'api').map(c => (c.at(-1)?.match(/issue\(/g) ?? []).length)
+  expect(queries).toEqual([5, 1])
+  await ui.unmount()
+})
+
+test('a preview is asked for again only once it is old: a minute for an open item, longer for a closed one', async ($, on) => {
+  const { ui, clock, glabCalls } = await drawReply($, on, { glab: glabAnswers })
+  const queries = () => glabCalls.filter(c => c[0] === 'api').map(c => c.at(-1) ?? '')
+  const redraw = async () => {
+    const again = await $.ui.mount({ plugin: 'ulysses', surface: 'desktop', component: 'AssistantMessage', requestId: 'm2', props: { text: REPLY, isFirstOfReply: true } } as never)
+    await clock.advance(1000)
+    await again.unmount()
+  }
+  await redraw()
+  expect(queries().length).toBe(1)
+
+  await clock.advance(61_000)
+  await redraw()
+  expect(queries().length).toBe(2)
+  expect(queries()[1]?.includes('issue(')).toBe(false)
+  await ui.unmount()
 })

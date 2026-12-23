@@ -4223,8 +4223,8 @@ console.log('# classify-update');
     const r = runCli(['--apply-hook-migration', '--root', off.root, '--all-hooks-off']);
     assertEq(r.status, 0, `functionHooksCountAsShipped: --all-hooks-off exits 0 (stderr: ${r.stderr.trim().slice(0, 200)})`);
     assertEq(readJson(off.root, 'workspace.json').workspace.disabledHooks, [
-      'bash-output-advisory', 'post-compact', 'pre-compact', 'repo-write-detection', 'session-end', 'session-start',
-      'subagent-start', 'version-freshness-check', 'workspace-update-check',
+      'bash-output-advisory', 'gitlab-link-previews', 'post-compact', 'pre-compact', 'repo-write-detection', 'session-end',
+      'session-start', 'subagent-start', 'version-freshness-check', 'workspace-update-check',
     ], 'functionHooksCountAsShipped: the all-off answer disables the function hooks too, each once');
     rmSync(off.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }

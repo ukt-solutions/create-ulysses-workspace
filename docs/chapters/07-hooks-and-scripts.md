@@ -12,7 +12,7 @@ A hook is a Node.js script in the `ulysses` plugin's `hooks/` folder — `.claud
 
 Hooks communicate with Claude through a simple mechanism: they can return an `additionalContext` string that gets injected into Claude's context, at session start, when a subagent starts, or alongside a tool call. This is how hooks influence behavior without requiring user action. The string goes where Claude Code's hooks documentation says it does: under `hookSpecificOutput`, with `hookEventName` naming the event that fired. The shared `respond()` helper in `hooks/_utils.mjs` builds that shape from the event each hook passes it. Before v0.32 it printed the string at the top level, which Claude Code does not read, so none of these hooks reached the model. A hook can say "this workspace still has sessions to drain" or "you are about to write to a repo outside a worktree" and Claude will see that information and act on it.
 
-The workspace ships with nine hooks. The plugin registers seven of them as scripts in its own `hooks/hooks.json`, across five Claude Code events. Its hooks module runs the before-tool-call checks in-process (see below), so no tool call starts `node`:
+The workspace ships with ten hooks. The plugin registers seven of them as scripts in its own `hooks/hooks.json`, across five Claude Code events. Its hooks module runs the before-tool-call checks and the GitLab link previews in-process (see below), so neither a tool call nor a reply starts `node`:
 
 | Event | Hooks |
 |---|---|
@@ -22,6 +22,7 @@ The workspace ships with nine hooks. The plugin registers seven of them as scrip
 | `PostCompact` | `post-compact.mjs` |
 | `PreToolUse` | the hooks module: `workspace-update-check`, `bash-output-advisory` and `repo-write-detection` |
 | `SessionEnd` | `session-end.mjs` |
+| A reply being drawn | the hooks module: `gitlab-link-previews` |
 
 ### Where hooks are registered
 
@@ -55,7 +56,7 @@ Each hook is registered in **exec form**: the program and its arguments are sepa
 
 All the events sit under one `hooks` key. Beside it only `modules` and a `description` are allowed. An event written at the top level of the file is not read: `claude plugin validate` rejects a file shaped that way, and the plugin loads with no hooks.
 
-`modules` names the plugin's **hooks module**, `hooks/register.tsx`. It holds function hooks, which Claude Code runs inside its own process from 2.1.331 on, so a function hook starts no `node` on the tool call it judges. The manifest declares that floor under `engines`. The module's hooks sit beside the command hooks: a hook moves into the module on its own, keeping its name, and `hooks/_function-hooks.mjs` lists the names that have moved so the audits still count and check them. Claude Code takes one tool-call hook per module, so the checks that have moved share it, each failing on its own without holding up the call. All three before-tool-call hooks have moved: `bash-output-advisory` and `repo-write-detection` whole, and the before-tool-call half of `workspace-update-check`, whose session-start half stays a command hook. The module also draws the task band above the prompt, described at the end of the inventory below. Its own tests, `hooks/register.test.tsx`, run with `claude plugin test`.
+`modules` names the plugin's **hooks module**, `hooks/register.tsx`. It holds function hooks, which Claude Code runs inside its own process from 2.1.331 on, so a function hook starts no `node` on the tool call it judges. The manifest declares that floor under `engines`. The module's hooks sit beside the command hooks: a hook moves into the module on its own, keeping its name, and `hooks/_function-hooks.mjs` lists the names that have moved so the audits still count and check them. Claude Code takes one tool-call hook per module, so the checks that have moved share it, each failing on its own without holding up the call. All three before-tool-call hooks have moved: `bash-output-advisory` and `repo-write-detection` whole, and the before-tool-call half of `workspace-update-check`, whose session-start half stays a command hook. `gitlab-link-previews` has only ever run there. The module also draws the task band above the prompt, described at the end of the inventory below. Its own tests, `hooks/register.test.tsx`, run with `claude plugin test`.
 
 ```json
 {
@@ -78,13 +79,13 @@ The plugin registers the hooks, and a workspace cannot unregister what a plugin 
 }
 ```
 
-An entry is a hook's name, the one this chapter lists it by: for a command hook, its script's file name without `.mjs`. The nine are `bash-output-advisory`, `post-compact`, `pre-compact`, `repo-write-detection`, `session-end`, `session-start`, `subagent-start`, `version-freshness-check` and `workspace-update-check`. Because the switch works by name, one entry covers every place the hook runs: `workspace-update-check` is off at session start and before tool calls alike, in its command hook and in the hooks module.
+An entry is a hook's name, the one this chapter lists it by: for a command hook, its script's file name without `.mjs`. The ten are `bash-output-advisory`, `gitlab-link-previews`, `post-compact`, `pre-compact`, `repo-write-detection`, `session-end`, `session-start`, `subagent-start`, `version-freshness-check` and `workspace-update-check`. Because the switch works by name, one entry covers every place the hook runs: `workspace-update-check` is off at session start and before tool calls alike, in its command hook and in the hooks module.
 
 Three edges of the list are worth knowing:
 
 - **It silences the plugin's copy only.** The list takes effect when the plugin is what runs the hook. A registration the workspace wrote itself in `settings.json` is its own, and it keeps running.
 - **Invalid input disables nothing.** No `workspace.json`, one that does not parse, or a `disabledHooks` that is not an array all mean every hook runs. A broken file must never silence the guards.
-- **A name that is not one of the nine matches nothing.** `/maintenance` reports each such entry as an info finding, because it reads as though a guard were off while nothing is.
+- **A name that is not one of the ten matches nothing.** `/maintenance` reports each such entry as an info finding, because it reads as though a guard were off while nothing is.
 
 ## Hook Inventory
 
@@ -173,6 +174,20 @@ The hook takes the workspace from the session's project directory — the one Cl
 **Fires:** When a Claude Code conversation ends.
 
 **Does:** Appends one entry to the disposable session log at `workspace-scratchpad/session-log.jsonl`, and does nothing else. The line records when the chat ended and why; `/maintenance` and `workspace-diagnostics.mjs` read the log, aggregated by event and reason. A hook that threw would break the chat's end, so the line is written whatever the hook is given.
+
+### gitlab-link-previews
+
+**Fires:** Each time one of Claude's replies is drawn, in the hooks module, in a workspace that uses GitLab. That is one whose `workspace.json` has a `gitlab-issues` tracker or a `gitlab` forge. When the forge names no `type`, a repo whose `remote` is on gitlab.com, or on the forge's `host`, counts too. Claude Desktop previews GitHub links by itself, and this leaves them alone.
+
+**Does:** Previews the GitLab merge requests and tickets a reply links to, on gitlab.com or a self-managed host:
+- **In the reply,** each link gets a mark for its state: 🟢 open, ⚪ draft, 🔵 merged, 🔴 closed. A bare address, or a link whose words only name the item (`!12`), also gets the title. A link with words of its own keeps them.
+- **Under the reply,** a row has an entry for each, such as `!12 open`. Hovering one shows a card: title, author, age and state, then a merge request's changed lines, pipeline, approvals and unresolved threads, or a ticket's assignees and labels. In the terminal the card needs the fullscreen layout.
+
+Only the drawing changes. The stored reply, and what Claude reads back, stay as written, and links inside code are left alone.
+
+**Reads:** `glab api graphql`, one query for up to five links on a host and at most 20 links a reply. A reply can link to any host, so only a host `glab` is signed in to is asked, and someone signed in through `GITLAB_TOKEN` alone sees no previews. The reply never waits: it is drawn as written, and again when the answer lands. When `glab` is missing, signed out, fails, or takes more than 8 seconds, it stays as written and nothing is reported.
+
+**Refreshes:** Only when a reply is drawn again and what is known of a link is old: a minute for an open item, 30 minutes for a merged or closed one, 5 minutes when `glab` had no answer. An old reply can therefore show an old state.
 
 ### The task band
 
@@ -295,7 +310,7 @@ This separation means hooks are simple (detect and report), skills are expressiv
 ## Key Takeaways
 
 - Hooks fire automatically on Claude Code events. You do not invoke them.
-- The workspace ships nine hook scripts across six events. The `ulysses` plugin registers them in `hooks/hooks.json`, each in exec form, and `settings.json` registers none.
+- The workspace ships ten hooks. The `ulysses` plugin registers seven as scripts in `hooks/hooks.json`, each in exec form, and runs the rest in its hooks module. `settings.json` registers none.
 - To switch a hook off, list its name in `workspace.json` → `workspace.disabledHooks`.
 - Hooks influence behavior through `additionalContext` injection — adding information to Claude's context at key moments.
 - The subagent-start hook is critical — it carries the locked context to every subagent, inlining the short files and pointing to the long ones.
