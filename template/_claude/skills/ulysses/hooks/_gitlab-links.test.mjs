@@ -3,7 +3,7 @@
 // the hooks module (register.tsx). The module's own tests, register.test.tsx,
 // cover asking glab and drawing.
 // Run: node template/_claude/skills/ulysses/hooks/_gitlab-links.test.mjs
-import { age, findLinks, lacksApprovals, previewQuery, previewText, readPreviews, usesGitlab } from './_gitlab-links.mjs';
+import { age, findLinks, gitlabHosts, lacksApprovals, previewQuery, previewText, readPreviews } from './_gitlab-links.mjs';
 
 let failed = 0;
 let passed = 0;
@@ -16,35 +16,42 @@ function check(actual, expected, label) {
   }
 }
 
-// === Does the workspace use GitLab? ===
+// === The hosts the workspace names ===
 const ws = (workspace, remote) => ({ workspace, repos: remote ? { app: { remote } } : {} });
-check(usesGitlab(ws({ forge: { type: 'gitlab' } })), true, 'a GitLab forge');
-check(usesGitlab(ws({ forge: { type: 'github' }, tracker: { type: 'gitlab-issues' } })), true, 'a GitLab tracker beside a GitHub forge');
-check(usesGitlab(ws({ forge: false, tracker: { type: 'gitlab-issues' } })), true, 'a GitLab tracker with the forge off');
-check(usesGitlab(ws({ forge: { type: 'github' }, tracker: null }, 'https://gitlab.com/a/b.git')), false, 'a forge that says GitHub is taken at its word');
-check(usesGitlab(ws({}, 'https://gitlab.com/a/b.git')), true, 'no forge type: an https gitlab.com remote');
-check(usesGitlab(ws({}, 'git@gitlab.com:a/b.git')), true, 'no forge type: an scp-style gitlab.com remote');
-check(usesGitlab(ws({ forge: { host: 'Git.Example.com' } }, 'ssh://git@git.example.com:2222/a/b.git')), true, 'no forge type: a remote on the configured host');
-check(usesGitlab(ws({}, 'https://github.com/a/b.git')), false, 'no forge type: a GitHub remote');
-check(usesGitlab(ws({}, 'https://gitlab.com.example.org/a/b.git')), false, 'a host that only starts like gitlab.com');
-check(usesGitlab(ws({ forge: false }, 'https://gitlab.com/a/b.git')), false, 'the forge switched off');
+const hostsOf = (...args) => gitlabHosts(ws(...args));
+check(hostsOf({ forge: { type: 'gitlab' } }), ['gitlab.com'], 'a GitLab forge');
+check(hostsOf({ forge: { type: 'gitlab', host: 'Git.Example.com:8443' } }), ['git.example.com:8443'], 'a self-managed forge names its host, and not gitlab.com');
+check(hostsOf({ forge: { type: 'gitlab', host: 'git.example.com' } }, 'git@gitlab.com:a/b.git'), ['git.example.com', 'gitlab.com'], 'and a repo on gitlab.com adds it');
+check(hostsOf({ forge: { type: 'github' }, tracker: { type: 'gitlab-issues', host: 'git.example.com' } }), ['git.example.com'], 'a GitLab tracker beside a GitHub forge');
+check(hostsOf({ forge: false, tracker: { type: 'gitlab-issues' } }), ['gitlab.com'], 'a GitLab tracker with the forge off');
+check(hostsOf({ forge: { type: 'github' }, tracker: null }, 'https://gitlab.com/a/b.git'), [], 'a forge that says GitHub is taken at its word');
+check(hostsOf({}, 'https://gitlab.com/a/b.git'), ['gitlab.com'], 'no forge type: an https gitlab.com remote');
+check(hostsOf({}, 'git@gitlab.com:a/b.git'), ['gitlab.com'], 'no forge type: an scp-style gitlab.com remote');
+check(hostsOf({ forge: { host: 'git.example.com:8443' } }, 'ssh://git@git.example.com:2222/a/b.git'), ['git.example.com:8443'], 'no forge type: a remote on the configured host, whatever its ssh port');
+check(hostsOf({ forge: { host: 'git.example.com' } }, 'https://github.com/a/b.git'), [], 'no forge type: a GitHub remote');
+check(hostsOf({}, 'https://gitlab.com.example.org/a/b.git'), [], 'a host that only starts like gitlab.com');
+check(hostsOf({ forge: false }, 'https://gitlab.com/a/b.git'), [], 'the forge switched off');
 for (const config of [null, {}, { workspace: null }, { workspace: 'x', repos: null }, { repos: { app: null } }]) {
-  check(usesGitlab(config), false, `an unusable config: ${JSON.stringify(config)}`);
+  check(gitlabHosts(config), [], `an unusable config: ${JSON.stringify(config)}`);
 }
 
 // === Finding links ===
 const MR = 'https://gitlab.com/acme/tools/api/-/merge_requests/12';
 const TICKET = 'https://gitlab.com/acme/tools/api/-/work_items/7';
-const keys = (text) => findLinks(text).map((link) => link.key);
+const HOSTS = ['gitlab.com', 'git.example.com:8443'];
+const keys = (text) => findLinks(text, HOSTS).map((link) => link.key);
 check(keys(`[x](${MR}), ${TICKET} and ${MR}#note_3`), ['gitlab.com/acme/tools/api!12', 'gitlab.com/acme/tools/api#7'], 'each item once, in order');
 check(keys('https://git.example.com:8443/a/b/-/issues/3'), ['git.example.com:8443/a/b#3'], 'a self-managed host with a port');
 check(keys('https://github.com/a/b/pull/3 https://gitlab.com/a/b/-/pipelines/9 https://gitlab.com/a/b'), [], 'other addresses');
+check(keys('https://git.example.com/a/b/-/issues/3 https://gitlab.com.evil.example/a/b/-/issues/3 https://gitlab.com@evil.example/a/b/-/issues/3 http://gitlab.com/a/b/-/issues/3'), [], 'a host the workspace does not name: another port, a lookalike, a user name, plain http');
+check(keys(`https://evil.example/?u=${MR} http://evil.example/${MR} [x](https://evil.example/#${MR}) evil.example/?u=${MR}`), [], 'an address carried inside another');
+check(keys(`${MR}x ${MR}.patch ${MR}/diffs`), ['gitlab.com/acme/tools/api!12'], 'the number must end there');
 check(keys(`\`${MR}\`\n\`\`\`\n${TICKET}\n\`\`\`\n~~~\n${TICKET}\n~~~`), [], 'code is not looked at');
 check(keys(`\`\`\`\n${MR}`), [], 'nor a fence still open');
-check(findLinks(Array.from({ length: 30 }, (_, i) => `https://gitlab.com/a/b/-/issues/${i + 1}`).join(' ')).length, 20, 'at most 20 a reply');
+check(findLinks(Array.from({ length: 30 }, (_, i) => `https://gitlab.com/a/b/-/issues/${i + 1}`).join(' '), HOSTS).length, 20, 'at most 20 a reply');
 
 // === The query ===
-const links = findLinks(`${MR} ${TICKET}`);
+const links = findLinks(`${MR} ${TICKET}`, HOSTS);
 const query = previewQuery(links);
 check(query.startsWith('query{r0:project(fullPath:"acme/tools/api"){mergeRequest(iid:"12"){'), true, 'a read-only query, an alias per link');
 check(query.includes('r1:project(fullPath:"acme/tools/api"){issue(iid:"7"){'), true, 'a ticket is asked as an issue');
@@ -97,6 +104,9 @@ for (const [text, label] of [
   [`\`${MR}\` and\n\`\`\`\n[!12](${MR})\n\`\`\``, 'code'],
   [`![shot](${MR})`, 'an image'],
   [`[a [nested] name](${MR})`, 'words with brackets in them'],
+  [`https://evil.example/?u=${MR}`, 'an item inside another address'],
+  [`[!12](https://evil.example/?u=${MR})`, 'and inside a link to another address'],
+  [`http://evil.example/${MR} evil.example/?u=${MR}`, 'in whatever form'],
   [`[ref]: ${MR}`, 'a reference definition'],
   [`<a href="${MR}">x</a>`, 'an HTML attribute'],
   ['[!3](https://gitlab.com/a/b/-/merge_requests/3)', 'a link with no preview'],

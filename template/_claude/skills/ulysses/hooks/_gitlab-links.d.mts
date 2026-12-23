@@ -24,8 +24,8 @@ export type GitlabPreview = {
   people: string | null
 }
 export const LINKS_PER_QUERY: number
-export function usesGitlab(config: unknown): boolean
-export function findLinks(text: string): GitlabLink[]
+export function gitlabHosts(config: unknown): string[]
+export function findLinks(text: string, hosts: string[]): GitlabLink[]
 export function previewQuery(links: GitlabLink[], options?: { approvals?: boolean }): string
 export function lacksApprovals(output: string): boolean
 export function readPreviews(links: GitlabLink[], stdout: string): (GitlabPreview | null)[]

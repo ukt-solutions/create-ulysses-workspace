@@ -32,13 +32,14 @@
 // says "no PR".
 //
 // gitlab-link-previews, on each of Claude's replies as it is drawn. Claude
-// Desktop previews GitHub links itself; this does it for GitLab merge requests
-// and tickets, in a workspace that uses GitLab (_gitlab-links.mjs decides, and
-// reads and writes the text). A link gets a mark for its state and its title,
-// and a row under the reply opens a card for each on hover: the reply's own
-// text cannot hold one. Only the drawing changes, never the stored reply. glab
-// is asked in the background, so a reply is drawn at once and again when the
-// answer lands, and a missing, signed-out or slow glab leaves it as written.
+// Desktop previews GitHub links itself; this does it for merge requests and
+// tickets on the GitLab hosts workspace.json names, and never asks another
+// (_gitlab-links.mjs finds the hosts and the links, and writes the text). A
+// link gets a mark for its state and its title, and a row under the reply
+// opens a card for each on hover: the reply's own text cannot hold one. Only
+// the drawing changes, never the stored reply. glab is asked in the
+// background, so a reply is drawn at once and again when the answer lands, and
+// a missing, signed-out or slow glab leaves it as written.
 //
 // The module has no Node built-ins: files are read through $.fs, paths are
 // forward-slash strings (_paths.mjs), and symlinks are resolved with
@@ -51,7 +52,7 @@ import type { TaskRow } from '../types'
 import { bashWrites } from './_bash-writes.mjs'
 import { isLauncherPath, launcherRepo, rootIsTaskWorktree } from './_guard.mjs'
 import { detectNoisyPattern } from './_noisy-bash.mjs'
-import { LINKS_PER_QUERY, age, findLinks, lacksApprovals, previewQuery, previewText, readPreviews, usesGitlab } from './_gitlab-links.mjs'
+import { LINKS_PER_QUERY, age, findLinks, gitlabHosts, lacksApprovals, previewQuery, previewText, readPreviews } from './_gitlab-links.mjs'
 import type { GitlabLink, GitlabPreview } from './_gitlab-links.mjs'
 import { fold, inside, joinPath } from './_paths.mjs'
 import { chatStartedAt, updateNotice } from './_update-notice.mjs'
@@ -63,7 +64,7 @@ const UPDATE_STATUS = 'Workspace update pending — run /workspace-update'
 const PREVIEW_COLOR = { open: 'success', draft: 'inactive', merged: 'suggestion', closed: 'error' } as const
 const tasksAtom = atom({ plugin: 'ulysses', key: 'tasks' } as const, [] as TaskRow[])
 
-type Workspace = { root: string; scratchpad: string; disabledHooks: string[]; usesGitlab: boolean }
+type Workspace = { root: string; scratchpad: string; disabledHooks: string[]; gitlabHosts: string[] }
 type WorkspaceConfig = { workspace?: { scratchpadDir?: unknown; workSessionsDir?: unknown; disabledHooks?: unknown } }
 
 /** A configured directory name, or the default for an absent, empty or non-string one — as _utils.mjs reads it. */
@@ -113,7 +114,7 @@ export async function findWorkspace($: EngineInterface): Promise<Workspace | nul
         root: dir,
         scratchpad: joinPath(dir, dirName(config.workspace?.scratchpadDir, 'workspace-scratchpad')),
         disabledHooks: Array.isArray(disabled) ? disabled.filter((d): d is string => typeof d === 'string') : [],
-        usesGitlab: usesGitlab(config),
+        gitlabHosts: gitlabHosts(config),
       }
     }
     dir = parentOf(dir)
@@ -371,24 +372,16 @@ const NO_ANSWER_MS = 5 * 60_000
 /** What is known of each link, null when glab could not say, and until when it is not asked again. */
 const previews = new Map<string, { preview: GitlabPreview | null; until: number }>()
 const linksToAsk = new Map<string, GitlabLink>()
-const signedInHosts = new Set<string>()
 const hostsWithoutApprovals = new Set<string>()
 let isAskingGitlab = false
 
 /** glab's answer about `links`, all on `host`: a preview or null for each. */
 async function askGitlab($: EngineInterface, host: string, links: GitlabLink[]): Promise<(GitlabPreview | null)[]> {
-  const glab = (args: string[], timeoutMs: number) => $.process.run(['glab', ...args], { timeoutMs }).catch(() => null)
   const unknown = links.map(() => null)
-  // A reply can link to any host, and glab may send GITLAB_TOKEN to the host it
-  // is given, so only one it is signed in to is asked. This reads glab's own
-  // config: nothing leaves the machine, and no token is printed.
-  if (!signedInHosts.has(host)) {
-    const user = await glab(['config', 'get', 'user', '--host', host], 4000)
-    if (user?.exitCode !== 0 || user.stdout.trim() === '') return unknown
-    signedInHosts.add(host)
+  const ask = () => {
+    const query = previewQuery(links, { approvals: !hostsWithoutApprovals.has(host) })
+    return $.process.run(['glab', 'api', 'graphql', '--hostname', host, '-f', `query=${query}`], { timeoutMs: 8000 }).catch(() => null)
   }
-  const ask = () =>
-    glab(['api', 'graphql', '--hostname', host, '-f', `query=${previewQuery(links, { approvals: !hostsWithoutApprovals.has(host) })}`], 8000)
   let answer = await ask()
   if (answer && answer.exitCode !== 0 && !hostsWithoutApprovals.has(host) && lacksApprovals(answer.stdout + answer.stderr)) {
     hostsWithoutApprovals.add(host)
@@ -426,12 +419,15 @@ async function askWaitingLinks($: EngineInterface): Promise<void> {
   }
 }
 
-/** The links of a reply that get a preview: none when the workspace does not use GitLab or switched the previews off. */
+/**
+ * The links of a reply that get a preview: those on a GitLab host the
+ * workspace names, none when it names none or switched the previews off.
+ */
 async function linksToPreview($: EngineInterface, text: string): Promise<GitlabLink[]> {
-  const links = findLinks(text)
-  if (links.length === 0) return links
+  if (!text.includes('/-/')) return [] // no GitLab address: the common reply reads no file
   const ws = await findWorkspace($)
-  return ws?.usesGitlab && !ws.disabledHooks.includes('gitlab-link-previews') ? links : []
+  if (ws === null || ws.disabledHooks.includes('gitlab-link-previews')) return []
+  return findLinks(text, ws.gitlabHosts)
 }
 
 /** Ask, in the background, about each of `links` whose preview is missing or old. */

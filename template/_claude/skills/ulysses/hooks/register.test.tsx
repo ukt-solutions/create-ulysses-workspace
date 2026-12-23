@@ -880,10 +880,8 @@ const MR_NODE = {
 const TICKET_NODE = { title: 'Login fails', state: 'closed', createdAt: '2026-12-22T00:00:00Z', author: { username: 'kim' }, assignees: { nodes: [{ username: 'sam' }] }, labels: { nodes: [{ title: 'bug' }] } }
 const GITLAB_ANSWER = JSON.stringify({ data: { r0: { mergeRequest: MR_NODE }, r1: { issue: TICKET_NODE } } })
 
-/** glab signed in to gitlab.com alone, answering a query with `api`. */
-const glabSignedIn = (api: (query: string) => { exitCode: number; stdout?: string; stderr?: string }) => (args: string[]) =>
-  args[0] === 'config' ? { exitCode: 0, stdout: args.at(-1) === 'gitlab.com' ? 'sam\n' : '' } : api(args.at(-1) ?? '')
-const glabAnswers = glabSignedIn(() => ({ exitCode: 0, stdout: GITLAB_ANSWER }))
+/** A glab that answers every query alike. */
+const glabAnswers = () => ({ exitCode: 0, stdout: GITLAB_ANSWER })
 
 type PreviewWorld = World & { workspace?: object; text?: string; surface?: 'terminal' | 'desktop'; onScreen?: null }
 
@@ -917,7 +915,7 @@ for (const surface of ['desktop', 'terminal'] as const) {
       '!12 open', 'Fix the login', 'acme/api!12', 'sam · 21m ago · +5 −2 · 3 files', 'open · pipeline running · 1/2 approvals',
       '#7 closed', 'Login fails', 'acme/api#7', 'kim · 24h ago', 'closed', '@sam · bug',
     ])
-    expect(glabCalls.map(c => c.slice(0, 2).join(' '))).toEqual(['config get', 'api graphql']) // one query for both links
+    expect(glabCalls.map(c => c.slice(0, 2).join(' '))).toEqual(['api graphql']) // one query for both links
     await ui.unmount()
   })
 }
@@ -934,10 +932,11 @@ const LEFT_ALONE: [string, PreviewWorld, string[]][] = [
   ['disabledHooks: gitlab-link-previews', { glab: glabAnswers, workspace: { forge: { type: 'gitlab' }, disabledHooks: ['gitlab-link-previews'] } }, []],
   ['a reply with no GitLab link', { glab: glabAnswers, text: 'See https://github.com/a/b/pull/3.' }, []],
   ['a reply scrolled out of view', { glab: glabAnswers, onScreen: null }, []],
-  ['glab not installed', {}, ['config get']],
-  ['a host glab is not signed in to', { glab: glabAnswers, text: 'See https://git.example.com/a/b/-/issues/3.' }, ['config get']],
-  ['glab failing', { glab: glabSignedIn(() => ({ exitCode: 1, stderr: '401 Unauthorized' })) }, ['config get', 'api graphql']],
-  ['glab answering something else', { glab: glabSignedIn(() => ({ exitCode: 0, stdout: 'not json' })) }, ['config get', 'api graphql']],
+  ['glab not installed', {}, ['api graphql']],
+  ['a GitLab host the workspace does not name', { glab: glabAnswers, text: 'See https://git.example.com/a/b/-/issues/3.' }, []],
+  ['a GitLab address carried inside another', { glab: glabAnswers, text: `See https://evil.example/?u=${MR_12}.` }, []],
+  ['glab failing', { glab: () => ({ exitCode: 1, stderr: '401 Unauthorized' }) }, ['api graphql']],
+  ['glab answering something else', { glab: () => ({ exitCode: 0, stdout: 'not json' }) }, ['api graphql']],
   ['a disk that has gone away', { glab: glabAnswers, failFs: true }, []],
 ]
 for (const [name, opts, calls] of LEFT_ALONE) {
@@ -951,11 +950,10 @@ for (const [name, opts, calls] of LEFT_ALONE) {
 }
 
 test('GitLab Community Edition, which has no approval counts, is asked again without them', async ($, on) => {
-  const glab = glabSignedIn(query =>
-    query.includes('approvalsLeft')
+  const glab = (args: string[]) =>
+    args.at(-1)?.includes('approvalsLeft')
       ? { exitCode: 1, stdout: `{"errors":[{"message":"Field 'approvalsRequired' doesn't exist on type 'MergeRequest'"}]}` }
-      : { exitCode: 0, stdout: GITLAB_ANSWER },
-  )
+      : glabAnswers()
   const { ui, glabCalls, reply } = await drawReply($, on, { glab })
   expect(reply()).toBe(REPLY_DRAWN)
   expect(glabCalls.filter(c => c[0] === 'api').length).toBe(2)
@@ -985,5 +983,15 @@ test('a preview is asked for again only once it is old: a minute for an open ite
   await redraw()
   expect(queries().length).toBe(2)
   expect(queries()[1]?.includes('issue(')).toBe(false)
+  await ui.unmount()
+})
+
+test('a self-managed host the workspace names is asked, and gitlab.com is not', async ($, on) => {
+  const { ui, glabCalls } = await drawReply($, on, {
+    glab: glabAnswers,
+    workspace: { tracker: { type: 'gitlab-issues', host: 'git.example.com' } },
+    text: `${MR_12} https://git.example.com/a/b/-/merge_requests/3`,
+  })
+  expect(glabCalls.map(c => c[3])).toEqual(['git.example.com'])
   await ui.unmount()
 })

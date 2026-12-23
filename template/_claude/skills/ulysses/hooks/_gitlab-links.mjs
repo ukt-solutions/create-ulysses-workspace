@@ -1,6 +1,6 @@
 // The pure half of the GitLab link previews the hooks module draws
-// (register.tsx): whether the workspace uses GitLab, which merge request and
-// ticket links a reply holds, the one query that asks about them, what the
+// (register.tsx): which GitLab hosts the workspace uses, which merge request
+// and ticket links a reply holds, the one query that asks about them, what the
 // answer says, and the reply's text with the previews in it. Nothing here
 // runs glab or draws.
 
@@ -14,44 +14,63 @@ const TITLE_LENGTH = 50;
 
 const nonEmpty = (value) => typeof value === 'string' && value !== '';
 
-/** The host a git remote names, in its https://, ssh:// or git@host:path spelling; '' when it names none. */
+/** The host a git remote names, without a port, in its https://, ssh:// or git@host:path spelling; '' when it names none. */
 function remoteHost(remote) {
   const m = /^(?:https?|ssh|git):\/\/(?:[^@/]+@)?([^:/]+)|^[^@/\s]+@([^:/]+):/.exec(String(remote ?? ''));
   return (m?.[1] ?? m?.[2] ?? '').toLowerCase();
 }
 
 /**
- * Whether a parsed workspace.json uses GitLab: as its tracker, as its forge,
- * or, when the forge names no type and each repo's own remote decides, for one
- * of its repos.
+ * The GitLab hosts a parsed workspace.json names, none when it does not use
+ * GitLab: its tracker's, its forge's, and, unless the forge says GitHub, that
+ * of each repo whose remote is on gitlab.com or the forge's host. These are
+ * the hosts the tracker and forge adapters already send glab to, and the only
+ * ones a preview asks: a reply can link anywhere, and glab may send a token to
+ * whatever host it is given.
  */
-export function usesGitlab(config) {
+export function gitlabHosts(config) {
   const { tracker, forge } = config?.workspace ?? {};
-  if (tracker?.type === 'gitlab-issues' || forge?.type === 'gitlab') return true;
-  if (forge === false || nonEmpty(forge?.type)) return false;
-  const hosts = [GITLAB_DEFAULT_HOST, ...(nonEmpty(forge?.host) ? [forge.host.toLowerCase()] : [])];
-  return Object.values(config?.repos ?? {}).some((repo) => hosts.includes(remoteHost(repo?.remote)));
+  const hostOf = (block) => (nonEmpty(block?.host) ? block.host.toLowerCase() : GITLAB_DEFAULT_HOST);
+  const hosts = new Set();
+  if (tracker?.type === 'gitlab-issues') hosts.add(hostOf(tracker));
+  if (forge?.type === 'gitlab') hosts.add(hostOf(forge));
+  if (forge !== false && (forge?.type === 'gitlab' || !nonEmpty(forge?.type))) {
+    const remotes = Object.values(config?.repos ?? {}).map((repo) => remoteHost(repo?.remote));
+    for (const host of [GITLAB_DEFAULT_HOST, hostOf(forge)]) if (remotes.includes(host.replace(/:\d+$/, ''))) hosts.add(host);
+  }
+  return [...hosts];
 }
 
-// `/-/` is GitLab's own path marker, so the address alone says it is GitLab,
-// on gitlab.com or a self-managed host. New tickets say work_items for issues.
-const LINK = /https:\/\/([A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)?)\/([A-Za-z0-9._/-]+?)\/-\/(merge_requests|issues|work_items)\/(\d{1,9})(?!\w)/g;
 // Fenced blocks and inline code, which are left exactly as written.
 const CODE = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)/;
+// A whole web address, so one carried inside another (`?u=https://…`) is never
+// taken for the link itself.
+const ADDRESS = /(?<![\w/=&?#%+-])https?:\/\/[^\s<>()[\]"'`|]+/g;
+// What a sentence leaves at the end of a bare address.
+const PUNCTUATION = /[.,;:!?'"*_]+$/;
+// `/-/` is GitLab's own path marker. New tickets say work_items for issues.
+const ITEM = /^https:\/\/([A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)?)\/([A-Za-z0-9._/-]+?)\/-\/(merge_requests|issues|work_items)\/(\d{1,9})(?=[/?#]|$)/;
 
-function linksIn(text) {
-  return [...text.matchAll(LINK)].map(([url, host, project, what, number]) => {
-    const kind = what === 'merge_requests' ? 'mr' : 'ticket';
-    const label = `${project}${kind === 'mr' ? '!' : '#'}${number}`;
-    return { key: `${host.toLowerCase()}/${label}`, url, host: host.toLowerCase(), project, kind, number, label };
-  });
+/** The merge request or ticket `address` is the address of, or null. The whole address counts, not one inside it. */
+function itemAt(address) {
+  const m = ITEM.exec(address);
+  if (m === null) return null;
+  const [url, name, project, what, number] = m;
+  const host = name.toLowerCase();
+  const kind = what === 'merge_requests' ? 'mr' : 'ticket';
+  const label = `${project}${kind === 'mr' ? '!' : '#'}${number}`;
+  return { key: `${host}/${label}`, url, host, project, kind, number, label };
 }
 
-/** The merge requests and tickets a reply links to outside code, each once, in order. */
-export function findLinks(text) {
+/** The merge requests and tickets on `hosts` that a reply links to outside code, each once, in order. */
+export function findLinks(text, hosts) {
   const byKey = new Map();
   text.split(CODE).forEach((part, i) => {
-    if (i % 2 === 0) for (const link of linksIn(part)) if (!byKey.has(link.key)) byKey.set(link.key, link);
+    if (i % 2 === 1) return;
+    for (const [address] of part.matchAll(ADDRESS)) {
+      const link = itemAt(address.replace(PUNCTUATION, ''));
+      if (link && hosts.includes(link.host) && !byKey.has(link.key)) byKey.set(link.key, link);
+    }
   });
   return [...byKey.values()].slice(0, LINKS_PER_REPLY);
 }
@@ -152,7 +171,7 @@ const shorten = (text) => {
 // address that belongs to something else is passed over: an image, a link
 // whose words the first form cannot read, a reference definition, an HTML
 // attribute.
-const MARKDOWN_LINK = /(?<!!)\[([^\]\n]+)\]\(<?(https:\/\/[^\s)>]+)>?(?:\s+"[^"\n]*")?\)|(?<!\]\(<?|\]:\s*|["'=])<?(https:\/\/[^\s)>\]]+)>?/g;
+const MARKDOWN_LINK = /(?<!!)\[([^\]\n]+)\]\(<?(https?:\/\/[^\s)>]+)>?(?:\s+"[^"\n]*")?\)|(?<!\]\(<?|\]:\s*|["'\w/=&?#%+-])<?(https?:\/\/[^\s)>\]]+)>?/g;
 // Words that only name the item: `!12`, `api#7`, `group/api!12`, `MR !12`.
 const ONLY_A_REFERENCE = /^(?:(?:mr|merge request|issue|ticket)\s+)?[\w./-]*[!#]\d+$/i;
 
@@ -167,9 +186,9 @@ export function previewText(text, previewOf) {
     .split(CODE)
     .map((part, i) => (i % 2 === 1 ? part : part.replace(MARKDOWN_LINK, (written, words, href, bare) => {
       // A bare address in a sentence brings the punctuation after it along.
-      const tail = bare ? (/[.,;:!?'"*_]+$/.exec(bare)?.[0] ?? '') : '';
+      const tail = bare ? (PUNCTUATION.exec(bare)?.[0] ?? '') : '';
       const url = href ?? bare.slice(0, bare.length - tail.length);
-      const link = linksIn(url)[0];
+      const link = itemAt(url);
       const preview = link && previewOf(link.key);
       if (!preview) return written;
       const isBare = words === undefined || words === url;

@@ -177,15 +177,15 @@ The hook takes the workspace from the session's project directory — the one Cl
 
 ### gitlab-link-previews
 
-**Fires:** Each time one of Claude's replies is drawn, in the hooks module, in a workspace that uses GitLab. That is one whose `workspace.json` has a `gitlab-issues` tracker or a `gitlab` forge. When the forge names no `type`, a repo whose `remote` is on gitlab.com, or on the forge's `host`, counts too. Claude Desktop previews GitHub links by itself, and this leaves them alone.
+**Fires:** Each time one of Claude's replies is drawn, in the hooks module, in a workspace that uses GitLab. That is one whose `workspace.json` names a GitLab host: that of a `gitlab-issues` tracker, that of a `gitlab` forge, or, unless the forge's `type` is `github`, that of a repo whose `remote` is on gitlab.com or the forge's `host`. A tracker or forge with no `host` means gitlab.com. Claude Desktop previews GitHub links by itself, and this leaves them alone.
 
-**Does:** Previews the GitLab merge requests and tickets a reply links to, on gitlab.com or a self-managed host:
+**Does:** Previews the GitLab merge requests and tickets a reply links to on those hosts:
 - **In the reply,** each link gets a mark for its state: 🟢 open, ⚪ draft, 🔵 merged, 🔴 closed. A bare address, or a link whose words only name the item (`!12`), also gets the title. A link with words of its own keeps them.
 - **Under the reply,** a row has an entry for each, such as `!12 open`. Hovering one shows a card: title, author, age and state, then a merge request's changed lines, pipeline, approvals and unresolved threads, or a ticket's assignees and labels. In the terminal the card needs the fullscreen layout.
 
 Only the drawing changes. The stored reply, and what Claude reads back, stay as written, and links inside code are left alone.
 
-**Reads:** `glab api graphql`, one query for up to five links on a host and at most 20 links a reply. A reply can link to any host, so only a host `glab` is signed in to is asked, and someone signed in through `GITLAB_TOKEN` alone sees no previews. The reply never waits: it is drawn as written, and again when the answer lands. When `glab` is missing, signed out, fails, or takes more than 8 seconds, it stays as written and nothing is reported.
+**Reads:** `glab api graphql`, one query for up to five links on a host and at most 20 links a reply. A reply can link to any host, and `glab` may send a token to the one it is given, so only the hosts `workspace.json` names are asked. The reply never waits: it is drawn as written, and again when the answer lands. When `glab` is missing, signed out, fails, or takes more than 8 seconds, it stays as written and nothing is reported.
 
 **Refreshes:** Only when a reply is drawn again and what is known of a link is old: a minute for an open item, 30 minutes for a merged or closed one, 5 minutes when `glab` had no answer. An old reply can therefore show an old state.
 
