@@ -12,6 +12,7 @@ Sessions from the lifecycle earlier template versions had are neither started no
 ## Parameters
 - `/start-work` (no param) — start new work as a task
 - `/start-work gh:42` — start a task on that issue (`#42` and an issue URL mean the same)
+- `/start-work` in a chat with an open task, for work that belongs to it — add the repo to that task (**Add a repo to a running task**) instead of starting another
 - `/start-work blank` — the same as no parameter (kept so the invocation from earlier versions still works)
 - `/start-work handoff` — list the handoff files and resume from the one the operator picks: the work item it names is the task to start or resume
 
@@ -25,13 +26,13 @@ If `workspace.tracker` is absent (the hook's `Workspace config` line reads `trac
 
 **Invoked as `/start-work handoff`: settle the work from a handoff before step 1.** List the handoff files for the operator to pick from — every `handoff_*.md` in the chat drawers under `workspace-scratchpad/chats/*/` (each chat has its own drawer, so one is usually in an earlier chat's), and every `handoff_*.md` under `workspace-context/team-member/{user}/` and `workspace-context/shared/`, the `local-only-` drafts among them. With none to list, say so and take step 1 as though `handoff` had not been given. Read the one picked. When its frontmatter names a work item (`workItem: {id}`), the invocation is now `/start-work {id}`: step 1's issue-named path starts that issue's task, or resumes it when a chat already has one — adopting it into this chat, leaving it with its owner, or continuing your own. When it names none, its `## Next Steps` is the work at hand: take the issue from step 1's list, or describe something new, and let the branch and repo it mentions default steps 2 and 3. Either way the flow continues from step 1.
 
-1. **Identify or create the tracker issue and claim it.** If the invocation's arguments already name an issue — `gh:N`, `#N`, or an issue URL — normalize it to the adapter's id (`#42` and a `.../issues/42` URL both mean `gh:42`) and fetch it with `tracker.getIssue(id)`. Then check whether the issue already has a task before claiming anything — another chat may have started it (gh:188):
+1. **Identify or create the tracker issue and claim it.** If the invocation's arguments already name an issue — `gh:N`, `#N`, or an issue URL — normalize it to the adapter's id (`#42` and a `.../issues/42` URL both mean `gh:42`). An issue in a repo other than the tracker's keeps its repo in the id — `gh:owner/name#42`, or `gl:group/project#42` on GitLab — because a bare `gh:42` always means the tracker's own #42; that holds for an issue the operator names in words too ("#42 in the app repo"). Then fetch it with `tracker.getIssue(id)`, use the `id` it returns from here on, and check whether the issue already has a task before claiming anything — another chat may have started it (gh:188):
 
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --root . --owner '{workItem}'
    ```
 
-   Exit 1 means no chat owns a task for the issue: claim it when it is not yet assigned to you (with the same `ALREADY_ASSIGNED` handling as the fallback pick below) and skip the candidate list entirely. Exit 0 prints `{ chat, branches }` — a task exists, one `{ branch, repos }` per branch the issue is open on (gh:206: one issue may carry several branches, each its own worktree and PR). First make sure the worktrees are there: run step 4's `--create` once per branch, for each repo in that branch's `repos`; over an existing branch or worktree `--create` REUSES what it finds (`created: false`) — it never fails or duplicates. Then ask the operator which way to take it:
+   Exit 1 means no chat owns a task for the issue: claim it when it is not yet assigned to you (with the same `ALREADY_ASSIGNED` handling as the fallback pick below) and skip the candidate list entirely. Exit 0 prints `{ chat, branches }` — a task exists, one `{ branch, repos }` per branch the issue is open on (gh:206: one issue may carry several branches, each its own worktree and PR), with `bases` naming the base of each repo that merges somewhere other than its default branch: pass it on as `--base` to both scripts. First make sure the worktrees are there: run step 4's `--create` once per branch, for each repo in that branch's `repos`; over an existing branch or worktree `--create` REUSES what it finds (`created: false`) — it never fails or duplicates. Then ask the operator which way to take it:
    - **Adopt into this chat** — record each adopted branch with step 5's `--add-task`, and remove it from the old chat's record (`--remove-task --chat '{owner.chat}' --work-item '{workItem}' --branch '{branch}' --repo '{repo}'`) only when the operator says that chat is done with it. While both chats still work a branch, both records legitimately list it — the branch and worktrees are shared, not duplicated — and a sibling branch the owner keeps is not this adoption's to take.
    - **Leave it with the owner** — message the owning chat via SendMessage using the name `--owner` printed (the record name doubles as the session-registry name SendMessage reaches a chat by) and stop here.
    - When `--owner` names this chat, it is a resume of your own task: reuse the worktrees as above and continue.
@@ -109,7 +110,7 @@ If `workspace.tracker` is absent (the hook's `Workspace config` line reads `trac
 
    Remember `workItem: {issue.id}`.
 
-2. **Pick repo(s)** — a numbered list from `repos` in `workspace.json` with multi-select (`1,3` or `all`), defaulting to the repo marked `"primary": true`, falling back to the first entry when none is marked. The list also offers the **workspace repo itself**, shown as `workspace (this repo)` and addressed as `.`. Include it when the task changes anything tracked in the workspace repo — `workspace-context/`, the workspace's own `.claude/` (rules, hooks, scripts, skills), or, in a dogfood workspace, mirrors of template changes. Steps 4 and 5 take `.` like any other repo name (`--repo "."`).
+2. **Pick repo(s)** — a numbered list from `repos` in `workspace.json` with multi-select (`1,3` or `all`), defaulting to the repo marked `"primary": true`, falling back to the first entry when none is marked. The list also offers the **workspace repo itself**, shown as `workspace (this repo)` and addressed as `.`. Include it when the task changes anything tracked in the workspace repo — `workspace-context/`, the workspace's own `.claude/` (rules, hooks, scripts, skills), or, in a dogfood workspace, mirrors of template changes. A repo the work turns out to need later joins the same task (**Add a repo to a running task**, below). Steps 4 and 5 take `.` like any other repo name (`--repo "."`).
 
 3. **Propose the branch** — `{prefix}/{slug}`, where the prefix comes from the type (`feature/` for `feat`, `bugfix/` for `bug`, `chore/` for `chore`) and `{slug}` is a kebab-case slug of the issue title, or of the description when there is no issue. Wait for confirmation.
 
@@ -119,15 +120,30 @@ If `workspace.tracker` is absent (the hook's `Workspace config` line reads `trac
    ```
    The script fetches origin best-effort (offline is fine) before choosing the base. A project repo's worktree lands at `repos/{repo}/.claude/worktrees/{slug}/` — Claude Code's native worktree location — based on `origin/{defaultBranch}` when that ref exists and the local `{defaultBranch}` otherwise — a local-mode repo (`merge: "local"`) bases on the local `{defaultBranch}` itself, since its merges land there and its origin ref never advances — and never tracking it. For `.` the worktree lands at `.claude/worktrees/{slug}/` — the same native location, one level up — based on the workspace origin's HEAD (falling back to `main`); the workspace's own `.gitignore` already covers the path. A repo without a forge remote — no origin at all, or `merge: "local"` in `workspace.json` — runs the task in local mode: nothing is pushed for it, and `/complete-work` merges it into its source clone instead.
 
+   **A repo whose work goes to an integration branch** (such as `integration/wave-3`, released to the default branch later as one PR) needs that branch as its base (gh:313): add `--base '{base}'` here and in step 5, for that repo alone. The worktree then starts from it, and `/complete-work` rebases onto it and opens the PR against it. Take the base only from the operator, the issue or the repo's own `CLAUDE.md`; when integration branches exist and nothing says which one applies, ask. With no base the task goes to the default branch.
+
    **In Claude Desktop, add each worktree to this chat's folders.** When the `mcp__ccd_directory__request_directory` tool is available, call it once per worktree with the `path` the script printed. Desktop decides which chat a pull request belongs to by looking at the chat's folders, and it binds a PR to the chat by itself when one of those folders has the PR's branch checked out. The launcher has neither the project repo nor the task branch. Without this step a task PR never reaches the chat's PR bar, and in a chat started from Remote Control it isn't even matched, because Desktop ignores the launcher's `repo-*` remotes there. With the worktree among the chat's folders, the PR binds and counts as the chat's own work, so the chat can archive when it merges. In auto mode Desktop grants a folder inside a trusted workspace without asking; in other modes the person approves it once. When the tool isn't there (the CLI, an editor), or the person declines, go on: nothing else depends on it.
 
 5. **Record the task on this chat's record:**
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --root . --add-task --chat '{chat}' --work-item '{workItem}' --branch '{branch}' --repo '{repo}'
    ```
-   Omit `--work-item` when the task has none — the entry is recorded with a null work item, keyed by repo + branch. `{chat}` is the name from the `Chat record:` line the SessionStart hook injected into this conversation. If there is no such line, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --whoami --root .` first — compaction can drop the hook line, and this recovers the name by matching the chat's session id. When that too prints nothing, say so and skip recording rather than guessing a name.
+   Omit `--work-item` when the task has none — the entry is recorded with a null work item, keyed by repo + branch. Add `--base '{base}'` for a repo given one in step 4; recording the same task again with another base changes it. `{chat}` is the name from the `Chat record:` line the SessionStart hook injected into this conversation. If there is no such line, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --whoami --root .` first — compaction can drop the hook line, and this recovers the name by matching the chat's session id. When that too prints nothing, say so and skip recording rather than guessing a name.
 
 6. **Tell the user where the work happens:** the worktree path(s) above — edits belong there, not in the source clones at `repos/{repo}/`. Work continues from this chat by path. A chat started inside a **project** worktree would not load the workspace's conventions or hooks (a worktree is a context boundary), so staying here is the default. A `.` worktree does load a copy of the workspace's `CLAUDE.md`/`.claude/` — but with the worktree as root, so its chat records land in the worktree's own scratchpad rather than the launcher's; the task still belongs to this chat.
+
+## Add a repo to a running task
+
+Work that began in one repo often turns out to need another: an API change behind the UI fix, or an update to `workspace-context/` or the workspace's own `.claude/` that belongs with the code. That repo joins the open task, on the task's own branch, so `/complete-work` lands everything together. It is not a new task, and it needs no new issue. When the chat has several open tasks, ask which one it belongs to; when the change has nothing to do with any of them, it is new work and goes through **Flow**.
+
+With `{workItem}` and `{branch}` from the task's entry on this chat's record, and `.` as `{repo}` for the workspace repo:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --root . --create --repo '{repo}' --branch '{branch}'
+node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --root . --add-task --chat '{chat}' --work-item '{workItem}' --branch '{branch}' --repo '{repo}'
+```
+
+The rest is as in steps 4 and 5 of **Flow**: a base of its own when the repo's work goes to an integration branch, no `--work-item` when the task has none, and in Claude Desktop the new worktree added to the chat's folders. Changes already made in that repo's source clone, or at the workspace root, are carried over as in **Retroactive**.
 
 ## Retroactive (called mid-session)
 
@@ -158,4 +174,4 @@ Until step 4 the entry stays in the stack, so an interruption before it loses no
 ## Notes
 - All repos (workspace + project repos) get the same branch name for traceability
 - The task lives on this chat's record at `workspace-scratchpad/chats/{chat}.json`; the chat's in-progress designs, plans and notes live in its drawer beside it, `workspace-scratchpad/chats/{chat}/` — machine-local, which is why notes another chat needs go on the issue and `/complete-work` asks what deserves to move into `workspace-context/`
-- The `workItem:` on a record's task entry holds the adapter-prefixed issue ID (e.g., `gh:42`) — the tracker itself is authoritative for status, assignment, and labels
+- The `workItem:` on a record's task entry holds the adapter-prefixed issue ID (e.g., `gh:42`, or `gh:owner/name#42` for an issue outside the tracker's repo) — the tracker itself is authoritative for status, assignment, and labels

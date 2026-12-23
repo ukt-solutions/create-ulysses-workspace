@@ -198,6 +198,41 @@ function buildSpawn(responses) {
   catch (e) { if (/Not a GitHub issue ID/.test(e.message)) ok(); else fail(`wrong error: ${e.message}`); }
 }
 
+// An id naming another repo acts there; one naming the tracker's own repo is
+// the bare id (gh:313).
+{
+  const calls = [];
+  const issue = (assignees) => JSON.stringify({ number: 7, title: 't', body: '', state: 'OPEN', assignees: assignees.map((login) => ({ login })), labels: [], milestone: null, url: 'u', createdAt: 'd', updatedAt: 'd' });
+  let assigned = false;
+  const spawnFn = (cmd, args) => {
+    calls.push(args.join(' '));
+    if (args.includes('user') || args.join(' ').includes('api user')) return { status: 0, stdout: 'alice\n', stderr: '' };
+    if (args[1] === 'view') return { status: 0, stdout: issue(assigned ? ['alice'] : []), stderr: '' };
+    if (args[1] === 'edit') assigned = true;
+    return { status: 0, stdout: '', stderr: '' };
+  };
+  const t = createTracker({ type: 'github-issues', repo: 'foo/bar' }, { spawnFn });
+  const check = (cond, msg) => { if (cond) ok(); else fail(`${msg}: ${JSON.stringify(calls)}`); };
+  const inRepo = (verb, repo) => calls.some((c) => c.startsWith(`issue ${verb} 7 `) && c.includes(`--repo ${repo} `.trimEnd()));
+  const claimed = await t.claim('gh:acme/app#7');
+  check(claimed.id === 'gh:acme/app#7', `claim returns the qualified id, got ${claimed.id}`);
+  check(inRepo('view', 'acme/app') && inRepo('edit', 'acme/app'), 'view and claim act on the named repo');
+  await t.comment('gh:acme/app#7', 'hi');
+  await t.closeIssue('gh:acme/app#7', { comment: 'done' });
+  check(inRepo('comment', 'acme/app') && inRepo('close', 'acme/app'), 'comment and close act on the named repo');
+  check(!calls.some((c) => c.includes('--repo foo/bar')), "nothing reached the tracker's own repo");
+  const same = await t.getIssue('gh:FOO/BAR#7');
+  check(same.id === 'gh:7' && inRepo('view', 'foo/bar'), "the tracker's own repo normalizes to the bare id");
+  check(t.issueRef('gh:acme/app#7', { fromRepo: 'acme/app' }) === '#7'
+    && t.issueRef('gh:acme/app#7', { fromRepo: 'foo/bar' }) === 'acme/app#7'
+    && t.issueRef('gh:acme/app#7') === 'acme/app#7', 'issueRef is relative to the issue, not the tracker');
+  try { await t.setIssueEpic('gh:acme/app#7', null); fail('an epic on another repo\'s issue should throw'); }
+  catch (e) { check(/is not in/.test(e.message), `epic refusal wrong: ${e.message}`); }
+  for (const bad of ['gh:#7', 'gh:app#7', 'gh:a/b#', 'gh:a/b/7']) {
+    try { t.issueRef(bad); fail(`${bad} should be rejected`); } catch { ok(); }
+  }
+}
+
 // ---- Epics (gh:195) ----
 
 // listEpics walks all labels via the API (--paginate + jq streams one name

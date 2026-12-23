@@ -207,7 +207,7 @@ async function main() {
   }
 
   if (warn) {
-    let warning = "You're on main. All work should happen in a task worktree — repos/{repo}/.claude/worktrees/{slug}/, or .claude/worktrees/{slug}/ for the workspace repo itself. Run /start-work to start a task.";
+    let warning = "You're on main. All work should happen in a task worktree — repos/{repo}/.claude/worktrees/{slug}/, or .claude/worktrees/{slug}/ for the workspace repo itself. If this chat's open task now needs this repo, add the repo to that task, on the task's branch (/start-work, \"Add a repo to a running task\"), so /complete-work lands them together. Otherwise run /start-work to start a task.";
     // A chat opened inside a worktree the old session lifecycle left behind
     // has no task for /start-work to resume or /complete-work to finish from
     // here: detection says none, and the skills stop at "No active task".
