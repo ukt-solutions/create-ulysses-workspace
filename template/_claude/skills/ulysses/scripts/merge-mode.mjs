@@ -190,25 +190,68 @@ function mergeModeFor(root, repo, deps = {}) {
   return parseForgeRemote(String(res.stdout || '').trim(), { hosts: forgeHosts(ws) }) ? 'forge' : null;
 }
 
-/**
- * Resolve who approves a task repo's merge (gh:202): "ask" — the default —
- * /complete-work presents the summary and asks once before merging;
- * "operator" — the skill stops after the PRs are created and their checks
- * read, merging only when the operator says so in a later turn (or never:
- * a merge done in the forge UI is detected by --merge's re-run). The
- * setting is per repo — repos.{repo}.mergeApproval, or
- * workspace.mergeApproval for the workspace repo — addressed exactly the
- * way `merge` is (mergeModeFor above). An unrecognized value throws: a
- * typo silently read as "ask" would change who merges without anyone
- * noticing.
- */
-function mergeApprovalFor(root, repo) {
-  const ws = readWorkspace(resolve(root));
-  const setting = repo === WORKSPACE_REPO ? 'workspace.mergeApproval' : `repos.${repo}.mergeApproval`;
-  const value = repo === WORKSPACE_REPO ? ws?.workspace?.mergeApproval : ws?.repos?.[repo]?.mergeApproval;
-  if (value === undefined || value === null) return 'ask';
-  if (value === 'ask' || value === 'operator') return value;
-  throw new Error(`unknown ${setting} "${value}" — expected "ask" or "operator"`);
+// The branch a base names. A task's base is written as a branch, but the
+// same branch is often at hand as its remote-tracking ref
+// (origin/integration/wave-3, what a worktree starts from), and a PR's base
+// or a local merge target can only be the branch.
+function baseBranchName(ref) {
+  return String(ref).replace(/^refs\/heads\//, '').replace(/^(?:refs\/remotes\/)?origin\//, '');
 }
 
-export { WORKSPACE_REPO, repoDirFor, readWorkspace, parseForgeRemote, sshHostname, forgeHosts, perRepoForge, forgeConfigForRepo, mergeModeFor, mergeApprovalFor };
+// Does {base} match a pattern key of a per-base setting? `*` stands for any
+// run of characters, slashes included; everything else is literal.
+function matchesBase(pattern, base) {
+  const source = pattern.split('*').map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+  return new RegExp(`^${source}$`).test(base);
+}
+
+// A per-repo setting that may depend on the branch the task merges into
+// (gh:313): repos.{repo}.{key}, or workspace.{key} for the workspace repo,
+// addressed exactly the way `merge` is (mergeModeFor above). It is either
+// one value for every base or a map from base pattern to value, where the
+// first matching key in written order wins and no match means the default.
+// An unrecognized value throws, wherever in the map it sits: a typo silently
+// read as the default would change who merges, or how, without anyone
+// noticing.
+function settingForBase(root, repo, key, base, { values, fallback }) {
+  const ws = readWorkspace(resolve(root));
+  const setting = repo === WORKSPACE_REPO ? `workspace.${key}` : `repos.${repo}.${key}`;
+  const value = repo === WORKSPACE_REPO ? ws?.workspace?.[key] : ws?.repos?.[repo]?.[key];
+  if (value === undefined || value === null) return fallback;
+  const expected = values.map((v) => `"${v}"`).join(', ');
+  const check = (v, name) => {
+    if (!values.includes(v)) throw new Error(`unknown ${name} ${JSON.stringify(v)} — expected one of ${expected}`);
+    return v;
+  };
+  if (typeof value !== 'object' || Array.isArray(value)) return check(value, setting);
+  const entries = Object.entries(value);
+  for (const [pattern, v] of entries) check(v, `${setting}["${pattern}"]`);
+  const hit = entries.find(([pattern]) => matchesBase(pattern, base ?? ''));
+  return hit ? hit[1] : fallback;
+}
+
+/**
+ * Resolve who approves a task repo's merge into {base} (gh:202, gh:313):
+ * "ask" — the default — /complete-work presents the summary and asks once
+ * before merging; "operator" — the skill stops after the PRs are created and
+ * their checks read, merging only when the operator says so in a later turn
+ * (or never: a merge done in the forge UI is detected by --merge's re-run);
+ * "auto" — the operator approved these merges in advance, so nothing is
+ * asked once the checks allow it. "auto" is meant for an integration branch,
+ * as { "integration/*": "auto" }, whose own PR into the default branch keeps
+ * whatever policy that base has.
+ */
+function mergeApprovalFor(root, repo, base = null) {
+  return settingForBase(root, repo, 'mergeApproval', base, { values: ['ask', 'operator', 'auto'], fallback: 'ask' });
+}
+
+/**
+ * Resolve how a task repo's PR merges into {base} (gh:313): "squash" — the
+ * default — "merge" for a merge commit, or "rebase". Local-mode repos do not
+ * read it: they fast-forward.
+ */
+function mergeMethodFor(root, repo, base = null) {
+  return settingForBase(root, repo, 'mergeMethod', base, { values: ['squash', 'merge', 'rebase'], fallback: 'squash' });
+}
+
+export { WORKSPACE_REPO, repoDirFor, readWorkspace, parseForgeRemote, sshHostname, forgeHosts, perRepoForge, forgeConfigForRepo, mergeModeFor, mergeApprovalFor, mergeMethodFor, baseBranchName };

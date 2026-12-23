@@ -27,7 +27,8 @@ to a blank describe-the-work flow rather than fabricating a local mirror.
 ## Task linkage
 
 `/start-work` records the adapter-prefixed issue ID on the chat record's task entry as
-`workItem: gh:42`. The prefix makes it self-describing across adapter swaps.
+`workItem: gh:42`. The prefix makes it self-describing across adapter swaps. An issue outside the
+tracker's repo names its own: `gh:owner/name#42`. A bare `gh:42` is always the tracker's #42.
 
 ## When to create issues
 

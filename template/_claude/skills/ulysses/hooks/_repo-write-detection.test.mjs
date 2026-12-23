@@ -120,6 +120,7 @@ try {
   const direct = runHook(hook, sourceEdit, fx);
   check(direct.status, 0, 'hook exits 0 (direct)', 'direct spawn');
   check(String(direct.stdout).includes(WARN), true, 'source-clone edit warns (direct)', 'direct spawn');
+  check(String(direct.stdout).includes('add the repo to that task'), true, 'the warning offers the running task before a new one (gh:313)', 'direct spawn');
 
   // Symlinked spawn: import.meta.url realpaths through the link while
   // argv[1] keeps it — the entry guard must realpath both (N1).

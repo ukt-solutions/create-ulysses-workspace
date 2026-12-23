@@ -59,6 +59,8 @@ For each **keep** action:
 
 For the **promote** actions, all of them together: the workspace root is the launcher and stays on the repo's default branch, so a promoted file is never written or committed there. It goes into one task worktree of the workspace repo and lands through one PR.
 
+**When this chat has an open task the files belong with**, offer to put them on it: "Add these to {branch}, or open a separate PR? [task/separate]". On `task`, create the worktree in step 1 with `--branch '{branch}'` instead (an existing one is reused), record it with `node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --root '{launcher-root}' --add-task --chat '{chat}' --work-item '{workItem}' --branch '{branch}' --repo .` (no `--work-item` when the task has none), do steps 2 to 5, and stop there: `/complete-work` opens the PR and merges it with the rest of the task. Keep every local-only source until that has merged, and say so in the report. Otherwise the promotion gets a branch and a PR of its own:
+
 1. **Create the worktree.** `{name}` is the promoted file's topic, or one kebab-case name when several files are promoted together. The `path` in the output is `{worktree}`:
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --root '{launcher-root}' --create --repo . --branch 'chore/promote-{name}'
@@ -96,9 +98,10 @@ For the **promote** actions, all of them together: the workspace root is the lau
    ```
    Show the PR's link and check state; a local entry reports `none`.
    - `ask` (the default): ask once: "Merge `promote: {name}` into the workspace's default branch? [Y/n]", or "Merge it locally?" when the entry is local. Only an explicit yes merges.
+   - `auto`: the operator approved these merges in advance. Do not ask; merge as below.
    - `operator`: do not ask and do not merge. Report the link and check state and stop; the PR waits until the operator says merge in a later turn, or merges it in the forge UI.
 
-   On yes, or on the operator's later go (add `--approved`), merge:
+   Under `auto`, on yes, or on the operator's later go (add `--approved`), merge:
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/task-pr.mjs" --merge --root '{launcher-root}' --prs '{launcher-root}/workspace-scratchpad/promote-prs-{name}.json'
    ```

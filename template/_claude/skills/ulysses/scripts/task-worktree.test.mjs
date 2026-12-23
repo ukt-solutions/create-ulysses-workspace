@@ -847,5 +847,34 @@ console.log('# CLI round-trip');
   } finally { clean(root); }
 }
 
+console.log('# create --base: an integration branch resolves as the default does (gh:313)');
+{
+  const { root, app } = makeRoot();
+  const bare = makeOrigin(app);
+  try {
+    const subject = (p) => git(p, 'log -1 --format=%s').trim();
+    git(app, 'checkout -q -b integration/w');
+    git(app, 'commit -q --allow-empty -m on-origin');
+    git(app, 'push -q origin integration/w');
+    git(app, 'commit -q --allow-empty -m local-only');
+    git(app, 'checkout -q main');
+    // The fixture's origin is a bare path, not a forge, and has no override:
+    // it resolves like a forge repo, from origin's copy.
+    const plain = createTaskWorktree(root, { repo: 'app', branch: 'feature/a', base: 'integration/w' });
+    assertEq(subject(plain.path), 'on-origin', "a name starts from origin's copy");
+    const qualified = createTaskWorktree(root, { repo: 'app', branch: 'feature/b', base: 'origin/integration/w' });
+    assertEq(subject(qualified.path), 'on-origin', 'the remote ref means the same');
+    const ws = JSON.parse(readFileSync(join(root, 'workspace.json'), 'utf-8'));
+    ws.repos.app.merge = 'local';
+    writeFileSync(join(root, 'workspace.json'), JSON.stringify(ws));
+    const local = createTaskWorktree(root, { repo: 'app', branch: 'feature/c', base: 'integration/w' });
+    assertEq(subject(local.path), 'local-only', 'local mode starts from the local branch');
+    const sha = git(app, 'rev-parse main').trim();
+    const bySha = createTaskWorktree(root, { repo: 'app', branch: 'feature/d', base: sha });
+    assertEq(git(bySha.path, 'rev-parse HEAD').trim(), sha, 'any other ref is used as given');
+    throws(() => createTaskWorktree(root, { repo: 'app', branch: 'feature/e', base: 'integration/gone' }), 'a base that does not exist fails');
+  } finally { clean(root); clean(bare); }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

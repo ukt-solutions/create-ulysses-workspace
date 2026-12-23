@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { run, parseArgs, parseForgeRemote, mergeModeFor, mergeApprovalFor } from './task-pr.mjs';
+import { run, parseArgs, parseForgeRemote, mergeModeFor, mergeApprovalFor, mergeMethodFor } from './task-pr.mjs';
 import { sshHostname } from './merge-mode.mjs';
 import { createGitlabAdapter } from './forges/gitlab.mjs';
 import { createTracker } from './trackers/interface.mjs';
@@ -340,7 +340,7 @@ console.log('# mergeApprovalFor: default ask, per-repo and workspace overrides, 
     writeFileSync(wsPath, JSON.stringify(ws, null, 2));
     assertEq(mergeApprovalFor(root, '.'), 'operator', 'workspace.mergeApproval overrides for the workspace repo');
 
-    ws.repos.app.mergeApproval = 'auto';
+    ws.repos.app.mergeApproval = 'operater';
     writeFileSync(wsPath, JSON.stringify(ws, null, 2));
     let err = null;
     try { mergeApprovalFor(root, 'app'); } catch (e) { err = e; }
@@ -2559,6 +2559,163 @@ console.log('# --merge tolerates a UTF-8 BOM in the PRs file');
       { gitFn: gitWith([pullOk]), forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
     assertEq(out.merged.map((m) => m.repo), ['app'], 'the BOM-prefixed file parses and merges');
   } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# settings by base: patterns, first match, defaults, typos anywhere (gh:313)');
+{
+  const { root, bares } = makeLauncher({ app: 'none' });
+  try {
+    const wsPath = join(root, 'workspace.json');
+    const ws = JSON.parse(readFileSync(wsPath, 'utf-8'));
+    const set = (fields, target = ws.repos.app) => { Object.assign(target, fields); writeFileSync(wsPath, JSON.stringify(ws, null, 2)); };
+    assertEq(mergeMethodFor(root, 'app', 'main'), 'squash', 'the default method is squash');
+    set({
+      mergeApproval: { 'integration/hold': 'operator', 'integration/*': 'auto' },
+      mergeMethod: { 'integration/*': 'merge' },
+    });
+    assertEq(mergeApprovalFor(root, 'app', 'integration/wave-3'), 'auto', 'a pattern matches');
+    assertEq(mergeApprovalFor(root, 'app', 'integration/team/wave-3'), 'auto', '* crosses slashes');
+    assertEq(mergeApprovalFor(root, 'app', 'integration/hold'), 'operator', 'the first matching pattern wins');
+    assertEq(mergeApprovalFor(root, 'app', 'main'), 'ask', 'a base no pattern matches gets the default');
+    assertEq(mergeApprovalFor(root, 'app', 'old-integration/x'), 'ask', 'a pattern matches the whole name, not a part of it');
+    assertEq(mergeApprovalFor(root, '.', 'integration/wave-3'), 'ask', "a repo's map does not leak to the workspace repo");
+    assertEq(mergeMethodFor(root, 'app', 'integration/wave-3'), 'merge', 'the method follows the base');
+    assertEq(mergeMethodFor(root, 'app', 'main'), 'squash', 'and stays squash elsewhere');
+    set({ mergeMethod: 'rebase' });
+    assertEq(mergeMethodFor(root, 'app', 'main'), 'rebase', 'one value covers every base');
+    set({ mergeMethod: 'rebase' }, ws.workspace);
+    assertEq(mergeMethodFor(root, '.', 'main'), 'rebase', 'workspace.mergeMethod is the workspace repo');
+    set({ mergeApproval: { main: 'ask', 'integration/*': 'atuo' } });
+    await rejects(async () => mergeApprovalFor(root, 'app', 'main'), 'a typo in the map throws even for a base it does not cover', 'repos.app.mergeApproval["integration/*"]');
+    set({ mergeApproval: ['auto'] });
+    await rejects(async () => mergeApprovalFor(root, 'app', 'main'), 'an array is not a map', 'repos.app.mergeApproval');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+// Puts an integration branch one commit ahead of main in a repo's source
+// clone, as a local branch or as the remote-tracking ref a fetch would leave.
+function addIntegration(root, repo, name, { remote = true } = {}) {
+  const dir = join(root, 'repos', repo);
+  const tree = git(dir, ['rev-parse', 'main^{tree}']).trim();
+  const sha = git(dir, ['commit-tree', tree, '-p', 'main', '-m', 'feat: already on the integration branch']).trim();
+  git(dir, ['update-ref', remote ? `refs/remotes/origin/${name}` : `refs/heads/${name}`, sha]);
+}
+
+console.log('# a task into an integration branch: counted over it, PR against it, merged its way, workspace PR last (gh:313)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' }, { launcherOrigin: 'forge' });
+  const scratch = mkdtempSync(join(tmpdir(), 'task-pr-base-'));
+  try {
+    const wsPath = join(root, 'workspace.json');
+    const ws = JSON.parse(readFileSync(wsPath, 'utf-8'));
+    ws.repos.app.mergeApproval = { 'integration/*': 'auto' };
+    ws.repos.app.mergeMethod = { 'integration/*': 'merge' };
+    writeFileSync(wsPath, JSON.stringify(ws, null, 2));
+    addIntegration(root, 'app', 'integration/wave-3');
+
+    const wt = createTaskWorktree(root, { repo: 'app', branch: 'feature/x', base: 'integration/wave-3' });
+    assertEq(git(wt.path, ['log', '-1', '--format=%s']).trim(), 'feat: already on the integration branch', 'the worktree starts from the integration branch');
+    git(wt.path, ['commit', '-q', '--allow-empty', '-m', 'feat: app']);
+    const wsWt = createTaskWorktree(root, { repo: '.', branch: 'feature/x' });
+    git(wsWt.path, ['commit', '-q', '--allow-empty', '-m', 'docs: context']);
+    reconcile(root, { sessionId: 'sid', name: 'worker' });
+    addTask(root, 'worker', { workItem: 'gh:7', branch: 'feature/x', repo: 'app', base: 'integration/wave-3' });
+    addTask(root, 'worker', { workItem: 'gh:7', branch: 'feature/x', repo: '.' });
+
+    const body = join(scratch, 'body.md');
+    writeFileSync(body, 'Summary.\n');
+    const log = [];
+    const create = argvCreate(['--root', root, '--branch', 'feature/x', '--chat', 'worker', '--work-item', 'gh:7', '--body-file', `app=${body}`, '--body-file', `.=${body}`]);
+    const out = await run(create, { gitFn: gitWith([pushOk]), forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
+    assertEq(out.prs.map((p) => [p.repo, p.base, p.commits, p.mergeApproval, p.mergeMethod]),
+      [['app', 'integration/wave-3', 1, 'auto', 'merge'], ['.', 'main', 1, 'ask', 'squash']], 'each entry carries its own base, count and settings');
+    assertEq(log.filter((e) => e.op === 'prCreate').map((e) => [e.repo, e.base]),
+      [['acme/app', 'integration/wave-3'], ['acme/workspace', 'main']], 'each PR is opened against its base');
+
+    // An open PR for the branch against another base is not this task's PR.
+    const other = [];
+    await run(create, { gitFn: gitWith([pushOk]),
+      forgeFactory: fakeForgeFactory(other, { openPrsFor: { 'acme/app': [{ number: 5, url: 'u', headRefName: 'feature/x', baseRefName: 'main' }] } }),
+      trackerFactory: fakeTrackerFactory(other) });
+    assert(other.some((e) => e.op === 'prCreate' && e.repo === 'acme/app'), 'a PR against main is not reused for the integration base');
+
+    const file = join(scratch, 'prs.json');
+    writeFileSync(file, JSON.stringify(out));
+    const mergeLog = [];
+    const merged = await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', file, '--work-item', 'gh:7'],
+      { gitFn: gitWith([pullOk]), forgeFactory: fakeForgeFactory(mergeLog), trackerFactory: fakeTrackerFactory(mergeLog) });
+    assertEq(mergeLog.filter((e) => e.op === 'prMerge').map((e) => [e.repo, e.strategy, e.deleteBranch]),
+      [['acme/app', 'merge', true], ['acme/workspace', 'squash', true]], 'the project merges its way first, the workspace last');
+    assertEq(merged.closed, 'gh:7', 'the issue closes, with checks at none and no --approved');
+
+    // --base wins over the record.
+    const flagged = await run([...create, '--base', 'app=main'],
+      { gitFn: gitWith([pushOk]), forgeFactory: fakeForgeFactory([]), trackerFactory: fakeTrackerFactory([]) });
+    assertEq(flagged.prs.map((p) => [p.repo, p.base, p.commits]), [['app', 'main', 2], ['.', 'main', 1]], '--base overrides the recorded base');
+  } finally { clean(root); bares.forEach(clean); clean(scratch); }
+}
+
+console.log('# a base that cannot work refuses before any push (gh:313)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git', lone: 'none' });
+  try {
+    for (const repo of ['app', 'lone']) {
+      const wt = createTaskWorktree(root, { repo, branch: 'feature/x' });
+      git(wt.path, ['commit', '-q', '--allow-empty', '-m', 'feat: x']);
+    }
+    // A local branch alone is not enough for a forge repo: the PR needs it on origin.
+    addIntegration(root, 'app', 'integration/local-only', { remote: false });
+    const tryBase = async (base, msg, expect, repos = ['app']) => {
+      const gitFn = gitWith([pushOk]);
+      const log = [];
+      await rejects(() => run(argvCreate(['--root', root, '--branch', 'feature/x', ...repos.flatMap((r) => ['--repo', r]), '--base', base]),
+        { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) }), msg, expect);
+      assert(!gitFn.calls.some((c) => c.args.includes('push')) && log.length === 0, `${msg}: nothing pushed or opened`);
+    };
+    await tryBase('app=integration/gone', 'a base missing on origin', 'does not exist on origin');
+    await tryBase('app=integration/local-only', 'a base that is only local', 'does not exist on origin');
+    await tryBase('lone=integration/gone', 'a base missing from a local repo', 'does not exist in its source clone', ['lone']);
+    await tryBase('app=feature/x', 'the task branch as its own base', "the task's own branch");
+    await tryBase('lone=main', 'a base for a repo outside the task', 'not part of this task');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# a local integration base is fast-forwarded without leaving the default branch (gh:313)');
+{
+  const { root, bares } = makeLauncher({ app: 'none' });
+  try {
+    const app = join(root, 'repos', 'app');
+    addIntegration(root, 'app', 'integration/w', { remote: false });
+    const wt = createTaskWorktree(root, { repo: 'app', branch: 'feature/x', base: 'integration/w' });
+    git(wt.path, ['commit', '-q', '--allow-empty', '-m', 'feat: local work']);
+    const deps = { gitFn: gitWith(), forgeFactory: fakeForgeFactory([]), trackerFactory: fakeTrackerFactory([]) };
+    const out = await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--base', 'app=integration/w']), deps);
+    assertEq(out.prs.map((p) => [p.mode, p.base, p.commits]), [['local', 'integration/w', 1]], 'the local entry carries its base');
+    const merge = ['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', prsFile(root, out.prs)];
+    const main = git(app, ['rev-parse', 'main']);
+
+    // Diverged first: the base moved on, so the merge must refuse and leave it.
+    const before = git(app, ['rev-parse', 'integration/w']).trim();
+    const moved = git(app, ['commit-tree', 'main^{tree}', '-p', before, '-m', 'moved on']).trim();
+    git(app, ['update-ref', 'refs/heads/integration/w', moved]);
+    await rejects(() => run(merge, deps), 'a diverged integration base refuses', 'rebase the task branch onto integration/w');
+    assertEq(git(app, ['rev-parse', 'integration/w']).trim(), moved, 'and is left where it was');
+    git(app, ['update-ref', 'refs/heads/integration/w', before]);
+
+    await run(merge, deps);
+    assertEq(git(app, ['log', '-1', '--format=%s', 'integration/w']).trim(), 'feat: local work', 'the integration branch moved to the task branch');
+    assertEq([git(app, ['branch', '--show-current']).trim(), git(app, ['rev-parse', 'main'])], ['main', main], 'the clone stays on an untouched main');
+    const again = await run(merge, deps);
+    assertEq(again.merged.map((m) => m.repo), ['app'], 'a re-run counts it as merged');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# --base parsing (gh:313)');
+{
+  await rejects(() => run(argvCreate(['--root', '/w', '--branch', 'b', '--repo', 'app', '--base', 'main'])), '--base needs repo=branch', '--base expects');
+  await rejects(() => run(argvCreate(['--root', '/w', '--branch', 'b', '--repo', 'app', '--base', 'app=a', '--base', 'app=b'])), 'one base per repo', 'twice');
+  await rejects(() => run(['node', 'task-pr.mjs', '--merge', '--root', '/w', '--prs', 'x.json', '--base', 'app=a']), '--base is --create\'s alone', 'only valid with --create');
+  assertEq([...parseArgs(argvCreate(['--root', '/w', '--branch', 'b', '--repo', '.', '--base', '.=integration/w'])).bases], [['.', 'integration/w']], 'the workspace repo takes a base too');
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

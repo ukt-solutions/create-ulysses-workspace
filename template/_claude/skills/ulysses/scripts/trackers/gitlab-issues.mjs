@@ -1,7 +1,8 @@
 // GitLab Issues adapter. Wraps the `glab` CLI via an injectable spawnFn
-// (mirrors trackers/github-issues.mjs). Issue IDs are opaque strings of the
-// form "gl:N" — adapters outside this file don't need to parse them;
-// routing is handled by interface.mjs.
+// (mirrors trackers/github-issues.mjs). Issue IDs are opaque strings:
+// "gl:N" for an issue in the tracker's project, "gl:group/sub/project#N" for
+// one in any other on the same host (gh:313). Code outside this file does not
+// need to parse them; routing is handled by interface.mjs.
 //
 // The repo is a `group/sub/project` path (any depth); a self-managed
 // instance is selected with `host` in the tracker config (GITLAB_HOST for
@@ -86,9 +87,17 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
     return loginCache;
   }
 
-  function normalize(raw) {
+  function sameRepo(a, b) {
+    return a.toLowerCase() === b.toLowerCase();
+  }
+
+  function idFor(num, inRepo) {
+    return sameRepo(inRepo, repo) ? `gl:${num}` : `gl:${inRepo}#${num}`;
+  }
+
+  function normalize(raw, inRepo = repo) {
     return {
-      id: `gl:${raw.iid}`,
+      id: idFor(raw.iid, inRepo),
       number: raw.iid,
       title: raw.title,
       body: raw.description || '',
@@ -102,10 +111,15 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
     };
   }
 
-  function parseIssueNumber(issueId) {
-    const m = issueId.match(/^gl:(\d+)$/);
-    if (!m) throw new Error(`Not a GitLab issue ID: ${issueId}`);
-    return parseInt(m[1], 10);
+  // An id names its repo when that is not the tracker's (gh:313): a
+  // workspace may track its own work in one repo and take tasks from issues
+  // that live beside the code. A qualified id naming the tracker's own repo
+  // is the same issue as the bare one.
+  function parseIssueId(issueId) {
+    const m = String(issueId).match(/^gl:(?:([\w.-]+(?:\/[\w.-]+)+)#)?(\d+)$/);
+    if (!m) throw new Error(`Not a GitLab issue ID: ${issueId} — expected gl:N, or gl:group/sub/project#N for an issue outside ${repo}`);
+    const own = !m[1] || sameRepo(m[1], repo);
+    return { number: parseInt(m[2], 10), repo: own ? repo : m[1] };
   }
 
   async function listAssignedToMe() {
@@ -113,7 +127,7 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
     // `glab issue list` defaults to open issues; JSON output is -O here,
     // -F on the single-entity commands.
     const stdout = glab(['issue', 'list', '--repo', repo, '--assignee', me, '-O', 'json', '--per-page', '100']);
-    return JSON.parse(stdout).map(normalize);
+    return JSON.parse(stdout).map((raw) => normalize(raw));
   }
 
   async function listUnassigned() {
@@ -121,13 +135,13 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
     // a client-side filter over one `issue list` page saw only the first
     // hundred open issues.
     return apiListAll(`projects/${encodeURIComponent(repo)}/issues`, ['state=opened', 'assignee_id=None'])
-      .map(normalize);
+      .map((raw) => normalize(raw));
   }
 
   async function getIssue(issueId) {
-    const num = parseIssueNumber(issueId);
-    const stdout = glab(['issue', 'view', String(num), '--repo', repo, '-F', 'json']);
-    return normalize(JSON.parse(stdout));
+    const target = parseIssueId(issueId);
+    const stdout = glab(['issue', 'view', String(target.number), '--repo', target.repo, '-F', 'json']);
+    return normalize(JSON.parse(stdout), target.repo);
   }
 
   async function claim(issueId) {
@@ -140,7 +154,7 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
     if (!issue.assignees.includes(me)) {
       // --assignee replaces the assignee list; with no other assignees
       // (checked above) that is exactly "assign me".
-      glab(['issue', 'update', String(issue.number), '--repo', repo, '--assignee', me]);
+      glab(['issue', 'update', String(issue.number), '--repo', parseIssueId(issueId).repo, '--assignee', me]);
       return getIssue(issueId);
     }
     return issue;
@@ -167,19 +181,19 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
   }
 
   async function comment(issueId, body) {
-    const num = parseIssueNumber(issueId);
+    const target = parseIssueId(issueId);
     // glab has no --body-file: the message travels as an argv element.
-    glab(['issue', 'note', String(num), '--repo', repo, '--message', body]);
+    glab(['issue', 'note', String(target.number), '--repo', target.repo, '--message', body]);
   }
 
   // A closing reference for MR bodies: `#N` closes an issue in the MR's own
   // project, `group/sub/project#N` reaches one living elsewhere — the same
   // shapes github-issues renders, with GitLab's full-path reference for the
-  // cross-project case. No `fromRepo` means the MR is in this adapter's own
+  // cross-project case. No `fromRepo` means the MR is in the tracker's
   // project.
-  function issueRef(issueId, { fromRepo } = {}) {
-    const num = parseIssueNumber(issueId);
-    return fromRepo && fromRepo !== repo ? `${repo}#${num}` : `#${num}`;
+  function issueRef(issueId, { fromRepo = repo } = {}) {
+    const target = parseIssueId(issueId);
+    return !sameRepo(fromRepo, target.repo) ? `${target.repo}#${target.number}` : `#${target.number}`;
   }
 
   // The canonical URL for an issue — what a cross-forge reference needs
@@ -190,16 +204,16 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
   // takes `gl:N` ids rather than parsing glab's printed URLs, so this is
   // the only other place the URL shape is chosen, deliberately.
   function issueUrl(issueId) {
-    const num = parseIssueNumber(issueId);
-    return `https://${host}/${repo}/-/issues/${num}`;
+    const target = parseIssueId(issueId);
+    return `https://${host}/${target.repo}/-/issues/${target.number}`;
   }
 
   async function closeIssue(issueId, { comment: commentBody } = {}) {
-    const num = parseIssueNumber(issueId);
+    const target = parseIssueId(issueId);
     if (commentBody) {
-      glab(['issue', 'note', String(num), '--repo', repo, '--message', commentBody]);
+      glab(['issue', 'note', String(target.number), '--repo', target.repo, '--message', commentBody]);
     }
-    glab(['issue', 'close', String(num), '--repo', repo]);
+    glab(['issue', 'close', String(target.number), '--repo', target.repo]);
   }
 
   async function ensureLabels() {
@@ -372,7 +386,10 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
   // unassigning DELETEs the association id, which only the epic's own
   // issue list carries.
   async function setIssueEpic(issueId, name) {
-    const num = parseIssueNumber(issueId);
+    const { number: num, repo: issueRepo } = parseIssueId(issueId);
+    // Epics are read from the tracker's repo, and another repo's issue
+    // cannot carry them.
+    if (issueRepo !== repo) throw new Error(`${issueId} is not in ${repo} — an epic covers the tracker's own issues`);
     const epic = name === null || name === undefined ? null : await requireEpic(name);
     const raw = JSON.parse(glab(['issue', 'view', String(num), '--repo', repo, '-F', 'json']));
 
@@ -429,12 +446,12 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
         apiListAll(`groups/${epicGroupRef(epic.groupId)}/epics/${epic.id}/issues`));
       return members
         .filter((i) => state === 'all' || i.state === gitlabState)
-        .map(normalize);
+        .map((raw) => normalize(raw));
     }
     return apiListAll(
       `projects/${encodeURIComponent(repo)}/issues`,
       [`labels=${encodeURIComponent(`${epicLabelPrefix}${epic.name}`)}`, `state=${gitlabState}`],
-    ).map(normalize);
+    ).map((raw) => normalize(raw));
   }
 
   return {

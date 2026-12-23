@@ -22,20 +22,25 @@
 //   node chat-record.mjs --root <dir> --reconcile --session-id <id> --name <n>
 //   node chat-record.mjs --root <dir> --whoami
 //   node chat-record.mjs --root <dir> --owner <work-item>
-//   node chat-record.mjs --root <dir> --add-task    --chat <n> --branch <b> [--repo <r>] [--work-item <id>]
+//   node chat-record.mjs --root <dir> --add-task    --chat <n> --branch <b> [--repo <r>] [--work-item <id>] [--base <b>]
 //   node chat-record.mjs --root <dir> --remove-task --chat <n> (--work-item <id> [--branch <b>] | --branch <b>) [--repo <r>]
 //
-// --add-task / --remove-task report `action`: "added" | "unchanged" for
-// --add-task, "removed" | "unchanged" for --remove-task, which also reports
-// a `removed` count — removing by work item without a branch takes every
+// --base names the branch the task merges into in that repo, when it is not
+// the repo's default (gh:313): an integration branch. /complete-work rebases
+// onto it and opens the PR against it.
+//
+// --add-task / --remove-task report `action`: "added" | "updated" (the same
+// task given another base) | "unchanged" for --add-task, "removed" |
+// "unchanged" for --remove-task, which also reports a `removed` count — removing by work item without a branch takes every
 // branch of the item. --whoami prints this chat's record name by matching
 // $CLAUDE_CODE_SESSION_ID against the records' sessionId, nothing and exit
 // 1 when there is no match: the `Chat record:` hook line can be missing
 // after context compaction, and this is the recovery path. --owner prints
 // the chat a work item's open task belongs to as `{ chat, branches }` — one
-// `{ branch, repos }` per branch the item is open on — and nothing with
-// exit 1 when no record lists it: /start-work uses it to offer adopting a
-// task another chat started (gh:188).
+// `{ branch, repos }` per branch the item is open on, with a `bases` map
+// from repo to base when any entry has one — and nothing with exit 1 when no
+// record lists it: /start-work uses it to offer adopting a task another chat
+// started (gh:188).
 
 import {
   readFileSync, writeFileSync, existsSync, mkdirSync,
@@ -44,6 +49,7 @@ import {
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { baseBranchName } from './merge-mode.mjs';
 import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 function isMainModule(metaUrl) {
@@ -211,16 +217,29 @@ function resolveChatName(root, { sessionId, registryName = null } = {}) {
 // keyed by branch + repo instead — the branch is the only identity it has —
 // so add always takes the branch, and remove by branch alone touches only
 // those tracker-less entries.
-function addTask(root, chatName, { workItem = null, branch, repo = null } = {}) {
+//
+// The base is an attribute of the entry, not part of its identity (gh:313):
+// recording a task again with another base moves it there, and recording it
+// without one leaves the base it has. An entry with no base merges into the
+// repo's default branch and carries no `base` key.
+function addTask(root, chatName, { workItem = null, branch, repo = null, base = null } = {}) {
   if (!branch) throw new Error('addTask: branch is required');
   const rec = readRecord(root, chatName);
   if (!rec) throw new Error(`addTask: no chat record for "${chatName}"`);
   const i = rec.tasks.findIndex(
     (t) => (t.workItem ?? null) === workItem && (t.repo ?? null) === repo && t.branch === branch,
   );
-  if (i < 0) rec.tasks.push({ workItem, branch, repo });
+  const baseBranch = base ? baseBranchName(base) : null;
+  let action = 'unchanged';
+  if (i < 0) {
+    rec.tasks.push({ workItem, branch, repo, ...(baseBranch ? { base: baseBranch } : {}) });
+    action = 'added';
+  } else if (baseBranch && rec.tasks[i].base !== baseBranch) {
+    rec.tasks[i].base = baseBranch;
+    action = 'updated';
+  }
   writeRecord(root, rec);
-  return { record: rec, action: i >= 0 ? 'unchanged' : 'added' };
+  return { record: rec, action };
 }
 
 // Removal selects by the same identity, one dimension at a time: a given
@@ -265,7 +284,9 @@ function whoami(root, { env = process.env } = {}) {
 // One issue may be open on several branches (gh:206), so the answer carries
 // one `{ branch, repos }` per branch — a multi-repo task is several entries
 // sharing a branch — rather than one flattened branch that would hide the
-// rest behind whichever entry happened to come first.
+// rest behind whichever entry happened to come first. A branch with a repo
+// that merges somewhere other than its default also carries `bases`, repo →
+// base, so a chat adopting the task records the same base.
 function findOwner(root, workItem) {
   if (!workItem) return null;
   const dir = chatsDir(root);
@@ -284,9 +305,10 @@ function findOwner(root, workItem) {
     if (hits.length === 0) continue;
     const branches = [];
     for (const t of hits) {
-      const b = branches.find((x) => x.branch === t.branch);
-      if (b) { if (!b.repos.includes(t.repo)) b.repos.push(t.repo); }
-      else branches.push({ branch: t.branch, repos: [t.repo] });
+      let b = branches.find((x) => x.branch === t.branch);
+      if (!b) { b = { branch: t.branch, repos: [] }; branches.push(b); }
+      if (!b.repos.includes(t.repo)) b.repos.push(t.repo);
+      if (t.base) b.bases = { ...b.bases, [t.repo]: t.base };
     }
     return { chat: rec.chat, branches };
   }
@@ -305,7 +327,7 @@ function setScope(root, chatName, { epic = null, labels = [], paths = [] } = {})
 }
 
 function parseArgs(argv) {
-  const args = { root: '.', mode: null, chat: null, sessionId: null, name: null, workItem: null, branch: null, repo: null };
+  const args = { root: '.', mode: null, chat: null, sessionId: null, name: null, workItem: null, branch: null, repo: null, base: null };
   const rest = argv.slice(2);
   for (let i = 0; i < rest.length; i += 1) {
     const a = rest[i];
@@ -321,6 +343,7 @@ function parseArgs(argv) {
     if (a === '--work-item') { args.workItem = rest[++i]; continue; }
     if (a === '--branch') { args.branch = rest[++i]; continue; }
     if (a === '--repo') { args.repo = rest[++i]; continue; }
+    if (a === '--base') { args.base = rest[++i]; continue; }
     if (a === '--session-id') { args.sessionId = rest[++i]; continue; }
     if (a === '--name') { args.name = rest[++i]; continue; }
     throw new Error(`unknown argument: ${a}`);
@@ -335,6 +358,7 @@ function parseArgs(argv) {
   if (args.mode === 'add-task' && (!args.chat || !args.branch)) {
     throw new Error('--add-task requires --chat and --branch (--work-item is optional — omitted without a tracker)');
   }
+  if (args.base && args.mode !== 'add-task') throw new Error('--base is only valid with --add-task');
   if (args.mode === 'remove-task' && (!args.chat || (!args.workItem && !args.branch))) {
     throw new Error('--remove-task requires --chat and --work-item or --branch');
   }
@@ -365,7 +389,7 @@ function main() {
   if (args.mode === 'list') out = listRecords(args.root);
   else if (args.mode === 'read') out = readRecord(args.root, args.chat);
   else if (args.mode === 'add-task') {
-    out = addTask(args.root, args.chat, { workItem: args.workItem ?? null, branch: args.branch, repo: args.repo });
+    out = addTask(args.root, args.chat, { workItem: args.workItem ?? null, branch: args.branch, repo: args.repo, base: args.base });
   } else if (args.mode === 'remove-task') {
     out = removeTask(args.root, args.chat, { workItem: args.workItem ?? null, branch: args.branch, repo: args.repo });
   } else out = reconcile(args.root, { sessionId: args.sessionId, name: args.name });
