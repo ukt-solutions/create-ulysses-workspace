@@ -50,6 +50,7 @@ import { existsSync, readFileSync, writeFileSync, rmSync, realpathSync } from 'n
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 export const QUALIFYING_FILES = 300;
 const TOP_ENTRIES = 25;
@@ -325,13 +326,17 @@ function isMainModule(metaUrl) {
 
 if (isMainModule(import.meta.url)) {
   try {
-    const args = parseArgs(process.argv);
-    const root = resolve(args.root);
-    const reposDir = args.reposDir === null ? join(root, 'repos') : resolve(args.reposDir);
-    const result = args.mode === 'check' ? check(root, reposDir)
-      : args.mode === 'write' ? write(root, args.repos, reposDir)
-        : args.mode === 'decline' ? decline(root) : remove(root);
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    if (wantsHelp(process.argv)) {
+      printUsage(import.meta.url);
+    } else {
+      const args = parseArgs(process.argv);
+      const root = resolve(args.root);
+      const reposDir = args.reposDir === null ? join(root, 'repos') : resolve(args.reposDir);
+      const result = args.mode === 'check' ? check(root, reposDir)
+        : args.mode === 'write' ? write(root, args.repos, reposDir)
+          : args.mode === 'decline' ? decline(root) : remove(root);
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    }
   } catch (err) {
     process.stderr.write(`codebase-map: ${err.message}\n`);
     process.exit(1);

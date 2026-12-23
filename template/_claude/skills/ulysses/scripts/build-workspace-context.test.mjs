@@ -1434,7 +1434,8 @@ priority: critical
 }
 
 {
-  // 27. Stderr warning fires for reference file with no markers.
+  // 27. Stderr warning fires for reference file with no markers — but only
+  // under a budget, so the fixture sets one it stays well within.
   const root = setupFixture();
   writeFileSync(
     join(root, 'workspace-context', 'shared', 'locked', 'ref-no-markers.md'),
@@ -1447,9 +1448,49 @@ priority: reference
 Body without markers.
 `,
   );
+  writeFileSync(
+    join(root, 'workspace.json'),
+    JSON.stringify({ workspace: { canonicalBudgetBytes: 100000 } }),
+  );
   const r = spawnSync('node', [scriptPath, '--check', '--root', root], { encoding: 'utf-8' });
   assert(/no canonical:trim markers/.test(r.stderr), 'warning about missing markers in stderr');
   assert(/ref-no-markers/.test(r.stderr), 'warning names the file');
+  cleanup(root);
+}
+
+{
+  // 27b. Budget off — no workspace.json — and the same unmarked reference file
+  // draws no warning from --check or --write: nothing is ever trimmed, so there
+  // is nothing to warn about. An explicit null budget is off the same way.
+  const root = setupFixture();
+  writeFileSync(
+    join(root, 'workspace-context', 'shared', 'locked', 'ref-no-markers.md'),
+    `---
+priority: reference
+---
+
+# Reference
+
+Body without markers.
+`,
+  );
+  for (const mode of ['--check', '--write']) {
+    const r = spawnSync('node', [scriptPath, mode, '--root', root], { encoding: 'utf-8' });
+    assert(
+      typeof r.stderr === 'string' && !/no canonical:trim markers/.test(r.stderr),
+      `no missing-markers warning from ${mode} when no budget is set`,
+    );
+  }
+
+  writeFileSync(
+    join(root, 'workspace.json'),
+    JSON.stringify({ workspace: { canonicalBudgetBytes: null } }),
+  );
+  const r = spawnSync('node', [scriptPath, '--check', '--root', root], { encoding: 'utf-8' });
+  assert(
+    typeof r.stderr === 'string' && !/no canonical:trim markers/.test(r.stderr),
+    'no missing-markers warning when the budget is explicitly null',
+  );
   cleanup(root);
 }
 

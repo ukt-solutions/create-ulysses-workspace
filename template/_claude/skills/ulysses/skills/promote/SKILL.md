@@ -59,10 +59,13 @@ For each **keep** action:
 
 For the **promote** actions, all of them together: the workspace root is the launcher and stays on the repo's default branch, so a promoted file is never written or committed there. It goes into one task worktree of the workspace repo and lands through one PR.
 
+**When this chat has an open task the files belong with**, offer to put them on it: "Add these to {branch}, or open a separate PR? [task/separate]". On `task`, create the worktree in step 1 with `--branch '{branch}'` instead (an existing one is reused), record it with `node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --root '{launcher-root}' --add-task --chat '{chat}' --work-item '{workItem}' --branch '{branch}' --repo .` (no `--work-item` when the task has none), do steps 2 to 5, and stop there: `/complete-work` opens the PR and merges it with the rest of the task. Keep every local-only source until that has merged, and say so in the report. Otherwise the promotion gets a branch and a PR of its own:
+
 1. **Create the worktree.** `{name}` is the promoted file's topic, or one kebab-case name when several files are promoted together. The `path` in the output is `{worktree}`:
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --root '{launcher-root}' --create --repo . --branch 'chore/promote-{name}'
    ```
+   In Claude Desktop, when the `mcp__ccd_directory__request_directory` tool is available, call it with `{worktree}`. With the worktree among this chat's folders, the promotion PR binds to the chat and counts as its own work. Without the tool, or if the person declines, go on.
 2. **Ask the level** of each file: team-visible (`workspace-context/shared/`), user-scoped (default, `workspace-context/team-member/{user}/`), or locked (`workspace-context/shared/locked/`).
 3. **Write each destination inside the worktree.** Read each source where it is: a gitignored `local-only-*` file exists only at the launcher, never inside the worktree, and auto-memory is outside the workspace.
    ```bash
@@ -95,13 +98,14 @@ For the **promote** actions, all of them together: the workspace root is the lau
    ```
    Show the PR's link and check state; a local entry reports `none`.
    - `ask` (the default): ask once: "Merge `promote: {name}` into the workspace's default branch? [Y/n]", or "Merge it locally?" when the entry is local. Only an explicit yes merges.
+   - `auto`: the operator approved these merges in advance. Do not ask; merge as below.
    - `operator`: do not ask and do not merge. Report the link and check state and stop; the PR waits until the operator says merge in a later turn, or merges it in the forge UI.
 
-   On yes, or on the operator's later go (add `--approved`), merge:
+   Under `auto`, on yes, or on the operator's later go (add `--approved`), merge:
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/task-pr.mjs" --merge --root '{launcher-root}' --prs '{launcher-root}/workspace-scratchpad/promote-prs-{name}.json'
    ```
-   `--merge` reads every check before the first merge and stops if one is failing or still pending; pass `--wait` to poll. It merges the PR and pulls the workspace root `--ff-only`, so the promoted files arrive there. A local entry is fast-forwarded into the root instead, which must sit clean on its default branch for that. If the output reports `pullFailed`, or a `pullSkipped` other than `workspace merged locally`, the root does not have the files yet: pull it by hand before step 8.
+   `--merge` reads every check before the first merge and stops if one is failing or still pending; pass `--wait` to poll. It merges the PR and pulls the workspace root `--no-rebase --ff-only`, so the promoted files arrive there. A local entry is fast-forwarded into the root instead, which must sit clean on its default branch for that. If the output reports `pullFailed`, or a `pullSkipped` other than `workspace merged locally`, the root does not have the files yet: pull it by hand before step 8.
 8. **After the merge, offer to delete each `local-only-*` source**: "Remove the local-only originals now that they are tracked? [Y/n]". Delete them only on a yes.
 9. **Tear down the worktree and its branch**, once the merge has succeeded:
    ```bash

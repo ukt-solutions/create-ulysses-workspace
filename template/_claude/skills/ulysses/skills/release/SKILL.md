@@ -49,6 +49,8 @@ Create a task worktree for the release branch:
 node "${CLAUDE_PLUGIN_ROOT}/scripts/task-worktree.mjs" --root . --create --repo '{repo}' --branch 'release/v{version}'
 ```
 
+In Claude Desktop, when the `mcp__ccd_directory__request_directory` tool is available, call it with the `path` the script printed. With the worktree among this chat's folders, the release PR binds to the chat and counts as its own work. Without the tool, or if the person declines, go on.
+
 If the repo has a `package.json` with a `version`, set it to `{version}` (edit the JSON; keep formatting) and update `package-lock.json`'s top-level version fields if that file is present. Commit `chore: release v{version}`. If the repo has no version file, skip the commit — step 6 tags the current default-branch head instead.
 
 **Step 4: Merge**
@@ -60,7 +62,7 @@ Push the branch and open a PR through the same per-repo forge (`forgeConfigForRe
 Pull the merge, then look at what is about to be tagged: a scripted pattern audit first, an advisory read of the consumer-facing prose second. The tag is the lock point — a published version cannot be taken back — so both run now, before it exists.
 
 ```bash
-git -C repos/{repo} pull --ff-only
+git -C repos/{repo} pull --no-rebase --ff-only
 ```
 
 *5a — Pattern audit (optional).*
@@ -110,7 +112,7 @@ Patterns catch what a workspace can name in advance. They cannot catch prose tha
 
 4. Present the findings as one table. For each, the operator picks **fix**, **accept**, or **dismiss** (with a one-line reason):
 
-   - **Fix** — the release PR is already merged, so the fix goes through its own PR. After it merges, `git pull --ff-only` and re-run Step 5 before tagging.
+   - **Fix** — the release PR is already merged, so the fix goes through its own PR. After it merges, `git pull --no-rebase --ff-only` and re-run Step 5 before tagging.
    - **Accept** and **dismiss** are recorded only in the Step 7 report, never in a file.
 
 The review is advisory: it never blocks the release on its own and never edits a file. Its findings are a prompt for the operator's judgment, the way a match from 5a is.

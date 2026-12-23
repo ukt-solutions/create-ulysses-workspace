@@ -18,11 +18,11 @@ The distinction matters because context works differently at each boundary. When
 
 Every task follows the same arc:
 
-**Start** — `/start-work` identifies or creates the tracker issue and claims it. You pick the repos — the workspace repo itself can be one of them — and confirm a branch of `{prefix}/{slug}`. The skill creates one worktree per repo and records the task on the chat's record.
+**Start** — `/start-work` identifies or creates the tracker issue and claims it. You pick the repos — the workspace repo itself can be one of them — and confirm a branch of `{prefix}/{slug}`. The skill creates one worktree per repo and records the task on the chat's record. In Claude Desktop it also adds each worktree to the chat's folders, so the task's pull requests appear in the chat's PR bar and count as its work: auto-fix, auto-merge and archiving after the merge follow them. In auto mode that needs no click.
 
 **Work** — You make changes in the worktrees. As you go, capture context with `/braindump` or `/handoff`. Both write to the chat's drawer.
 
-**Complete** — `/complete-work` finalizes the task. It rebases each worktree onto its default branch, asks which of the chat's notes deserve to move into `workspace-context/`, builds a PR body per repo, and presents one summary with a single merge approval. After the merge it closes the linked issue and tears down the worktrees and the record entries.
+**Complete** — `/complete-work` finalizes the task. It rebases each worktree onto the branch it merges into, asks which of the chat's notes deserve to move into `workspace-context/` and whether the work left anything there out of date, builds a PR body per repo, and presents one summary with a single merge approval. After the merge it closes the linked issue and tears down the worktrees and the record entries.
 
 ```
 /start-work → work → /complete-work
@@ -75,7 +75,7 @@ The record lists the chat's open tasks. A task that touches two repositories is 
 }
 ```
 
-`workItem` is the adapter-prefixed issue ID — `gh:42` for GitHub Issues — or `null` for a task started without a tracker. The prefix makes it self-describing across adapter swaps. The tracker itself remains authoritative for status, assignment, labels and milestone; the record holds only the pointer.
+`workItem` is the adapter-prefixed issue ID — `gh:42` for GitHub Issues — or `null` for a task started without a tracker. The prefix makes it self-describing across adapter swaps. An issue that lives outside the tracker's repo names its own, as in `gh:acme/my-app#42`; closing it at completion closes it there. The tracker itself remains authoritative for status, assignment, labels and milestone; the record holds only the pointer.
 
 The drawer holds what is not ready for the team: designs, plans, goal artifacts, braindumps and research, written by `/braindump`, `/handoff` and the skills that draft specs. Nothing there is committed, because the drawer is gitignored. At completion, `/complete-work` lists the drawer and asks what deserves to move into `workspace-context/`.
 
@@ -91,7 +91,34 @@ A task can span several project repositories. All of them get the same branch na
 
 This is essential for changes that cross repository boundaries. A UI change in the frontend repo that requires an API change in the backend repo belongs in one unit of work, not two.
 
-At completion, a multi-repo task lands as one. `/complete-work` creates a pull request for each project repo — and one for the workspace repo when there is context to promote — presents them as a single summary, and asks "Merge all?" The pull requests merge together or none does.
+The repos do not all have to be known at the start. When the work turns out to need another one — the API behind a UI fix, or the workspace repo because a rule or a context file changes with the code — `/start-work` adds it to the running task, on the same branch, instead of starting a second task.
+
+At completion, a multi-repo task lands as one. `/complete-work` creates a pull request for each project repo — and one for the workspace repo when it has changes of its own or context to promote — presents them as a single summary, and asks "Merge all?" The project pull requests merge first and the workspace repo's last, so the context never lands ahead of the code it describes.
+
+This only works when completion opens the pull requests. A task finished by hand with `gh pr create` and `gh pr merge` leaves the workspace repo's part, the issue, the worktrees and the record entries behind.
+
+## Integration Branches
+
+A repo may collect several tasks on an integration branch, such as `integration/wave-3`, and release it to the default branch later as one pull request. A task that belongs there has that branch as its **base** in that repo. `/start-work` passes it as `--base` when it creates the worktree and when it records the task, and the entry keeps it:
+
+```json
+{ "workItem": "gh:42", "branch": "bugfix/fix-auth", "repo": "my-app", "base": "integration/wave-3" }
+```
+
+`/complete-work` then rebases that repo's worktree onto its base, opens the pull request against it, and merges there. Bases are per repo: the same task's workspace pull request still goes to the workspace's default branch, after the project ones. The issue closes when the task merges into its base. An entry with no `base` merges into the default branch.
+
+A base that no longer exists, usually because its integration branch has merged and been deleted, stops completion before anything is pushed. Record the new one with `chat-record.mjs --add-task … --base <branch>` and run it again.
+
+Two settings can depend on the base, so that merges into an integration branch need no question and keep their commits while the default branch keeps its own policy:
+
+```json
+"my-app": {
+  "mergeApproval": { "integration/*": "auto" },
+  "mergeMethod": { "integration/*": "merge" }
+}
+```
+
+`mergeMethod` is `squash` by default, `merge` for a merge commit, or `rebase`. In both maps `*` matches any characters, the first matching pattern wins, and a base that matches none gets the default.
 
 ## Parallel Tasks
 
@@ -114,13 +141,13 @@ What the next chat knows about the work is what was put on disk. `/handoff` capt
 
 ## Local mode
 
-A repo whose origin is not a forge — no origin remote at all, or `merge: "local"` under `repos.{repo}` in `workspace.json` (`workspace.merge` for the workspace repo `.`) — completes the task in **local mode**: nothing is pushed and no PR is opened for it. The override exists for a clone whose origin is a third-party upstream nobody here may push to; an origin that is neither forge-hosted nor overridden stops completion with the setting spelled out. Merging a local repo fast-forwards its default branch in the repo's own source clone (`repos/{repo}`, or the launcher for `.`), which must be sitting clean on that branch; a branch that will not fast-forward stops the run and asks for a rebase first. The ordering is unchanged — project repos first, the workspace repo last — and mixed forge/local tasks complete in one run. A workspace with no tracker works the same way: the task is recorded keyed by repo + branch, and completion simply has no issue to close.
+A repo whose origin is not a forge — no origin remote at all, or `merge: "local"` under `repos.{repo}` in `workspace.json` (`workspace.merge` for the workspace repo `.`) — completes the task in **local mode**: nothing is pushed and no PR is opened for it. The override exists for a clone whose origin is a third-party upstream nobody here may push to; an origin that is neither forge-hosted nor overridden stops completion with the setting spelled out. Merging a local repo fast-forwards its default branch in the repo's own source clone (`repos/{repo}`, or the launcher for `.`), which must be sitting clean on that branch; a task with an integration base fast-forwards that branch instead, without checking it out. A branch that will not fast-forward stops the run and asks for a rebase first. The ordering is unchanged — project repos first, the workspace repo last — and mixed forge/local tasks complete in one run. A workspace with no tracker works the same way: the task is recorded keyed by repo + branch, and completion simply has no issue to close.
 
 ## CI checks and merge approval
 
 Before anything merges, the CI of every PR is read through the forge adapter — GitHub's `gh pr checks`, GitLab's head pipeline — and the gate is all-or-nothing: one red or still-running PR stops the whole completion with nothing merged, because a task's PRs describe each other and may not land part-way. The stop lists every PR's state; re-running once checks finish picks the task back up, and `--wait` polls instead — every still-pending PR each round, then one final read of all of them before anything merges so a PR that went red during the wait is caught — up to a timeout. Checks lag both PR creation and every push to the PR, so a PR opened or updated within the last 90 seconds that reports no checks is re-read — all such PRs per round behind one shared pause — twice at most before "none" is accepted. A repo with no CI and a green one both proceed; a GitLab pipeline waiting on a manual job says so; `--skip-checks` is the escape hatch, recorded in the output rather than passed silently. Local-mode repos have no forge to ask, so no checks gate them.
 
-Who says merge is the `mergeApproval` setting: `ask` (the default) keeps one question after the summary that merges everything, while `operator` has completion stop after the PRs are created and their checks read, reporting the links and leaving the merging to a person. One `operator` entry anywhere governs the whole task — the workspace PR cannot merge ahead of the code PRs it describes, so the task cannot merge part-way. The operator either says merge in a later turn (the merge command then runs with `--approved`, which it demands otherwise) or merges without the command — in the forge UI, or for a local-mode repo by fast-forwarding the branch into its default branch by hand — where the completion re-run detects the merged PRs and carries on to the close and teardown. The setting is per repo — `repos.{repo}.mergeApproval`, or `workspace.mergeApproval` for the workspace repo `.`.
+Who says merge is the `mergeApproval` setting: `ask` (the default) keeps one question after the summary that merges everything, while `operator` has completion stop after the PRs are created and their checks read, reporting the links and leaving the merging to a person. `auto` is approval given in advance, meant for an integration branch: once the checks allow it, nothing is asked. A task skips the question only when every one of its pull requests is `auto`, so a workspace pull request still on `ask` keeps one question for the whole task. One `operator` entry anywhere governs the whole task — the workspace PR cannot merge ahead of the code PRs it describes, so the task cannot merge part-way. The operator either says merge in a later turn (the merge command then runs with `--approved`, which it demands otherwise) or merges without the command — in the forge UI, or for a local-mode repo by fast-forwarding its base to the branch by hand — where the completion re-run detects the merged PRs and carries on to the close and teardown. The setting is per repo — `repos.{repo}.mergeApproval`, or `workspace.mergeApproval` for the workspace repo `.` — and may differ by base, as [Integration Branches](#integration-branches) shows.
 
 A long multi-chat effort is a task too. Its thinking lives in the chat's drawer until completion routes it.
 
@@ -157,6 +184,7 @@ The rule that holds it together: a migration only ever touches the workspace it 
 - Work is a task: one issue, one branch, one worktree per repo it touches. There is no folder and no tracker file, and nothing in `workspace.json` selects a lifecycle.
 - A task's state is the issue, the branch, and the chat's record and drawer under `workspace-scratchpad/`. Both are machine-local, which is why what another chat needs goes on the issue.
 - A task's worktrees live at `repos/{repo}/.claude/worktrees/{slug}/`, and at `.claude/worktrees/{slug}/` for the workspace repo itself. The source clones are never disturbed.
-- Multi-repo tasks share one branch name across all repos for traceability, and their pull requests merge together or not at all.
+- Multi-repo tasks share one branch name across all repos for traceability, and their pull requests are opened and merged together by `/complete-work`, the workspace repo's last. A repo can join a task that is already running.
+- A task merges into each repo's default branch unless its record entry names another base, such as an integration branch.
 - Parallel tasks run in separate worktrees, in one chat or several, without conflict.
 - Sessions from earlier versions are resumed and completed by no skill. `/migrate-sessions` is how each one leaves: finished, archived, or — for an empty shell — removed.

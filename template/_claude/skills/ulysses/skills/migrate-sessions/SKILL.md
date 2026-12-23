@@ -84,7 +84,7 @@ Typical for MERGEABLE, and the default offer for READY_TO_COMPLETE. The session'
      --out 'workspace-scratchpad/migrate-prs-{session}.json'
    ```
    One `--repo`, `--worktree` and `--body-file` per project repo; omit `--work-item` when the session has none. A rejected non-fast-forward push asks before `--force-with-lease`.
-5. **Merge under the approval policy:** `task-pr.mjs --checks`, then `--merge` with the same `--prs` file (and `--work-item`, which closes the issue). Under `mergeApproval: "ask"` ask once; under `"operator"` report the links and stop. When every repo came back `empty` there is nothing to merge: say so, leave the issue for the operator to decide, and go to step 6. A declined or failed merge leaves the session exactly as it is.
+5. **Merge under the approval policy:** `task-pr.mjs --checks`, then `--merge` with the same `--prs` file (and `--work-item`, which closes the issue). Under `mergeApproval: "ask"` ask once; under `"operator"` report the links and stop; when every entry says `"auto"`, merge without asking. When every repo came back `empty` there is nothing to merge: say so, leave the issue for the operator to decide, and go to step 6. A declined or failed merge leaves the session exactly as it is.
 6. **Archive** once every PR has merged, or every repo came back `empty`: `node '{drain}' --archive --session '{session}' --root .`. A squash merge leaves the branch's own commits on no remote, so the archive reports them unbacked; their content is on the default branch, and `--allow-unbacked` is then an accurate record — passed only on the operator's yes naming the session.
 
 ### Archive — take it out of the way, destroying nothing

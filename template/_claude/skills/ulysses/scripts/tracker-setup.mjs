@@ -29,6 +29,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTracker } from './trackers/interface.mjs';
+import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 export function parseArgs(argv) {
   const args = { root: process.cwd(), labels: false, milestones: [], epics: [], listEpics: false };
@@ -110,10 +111,14 @@ function isMainModule(metaUrl) {
 
 if (isMainModule(import.meta.url)) {
   try {
-    const args = parseArgs(process.argv);
-    // A writeIdentity token command runs from the workspace root (gh:254).
-    const summary = await runSetup(createTracker(trackerConfig(args.root), { cwd: resolve(args.root) }), args);
-    process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
+    if (wantsHelp(process.argv)) {
+      printUsage(import.meta.url);
+    } else {
+      const args = parseArgs(process.argv);
+      // A writeIdentity token command runs from the workspace root (gh:254).
+      const summary = await runSetup(createTracker(trackerConfig(args.root), { cwd: resolve(args.root) }), args);
+      process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
+    }
   } catch (err) {
     process.stderr.write(`tracker-setup: ${err.message}\n`);
     process.exit(1);

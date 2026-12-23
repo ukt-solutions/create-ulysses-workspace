@@ -25,6 +25,11 @@
 //   node task-worktree.mjs --root <dir> --create --repo <r> --branch <b> [--base <ref>]
 //   node task-worktree.mjs --root <dir> --remove --repo <r> --branch <b> [--force] [--delete-branch]
 //   node task-worktree.mjs --root <dir> --detect [--cwd <dir>] [--chat <name>]
+//
+// --base starts the branch somewhere other than the repo's default branch:
+// an integration branch, by name (gh:313). A name resolves the way the
+// default does — origin's copy for a repo with a forge, the local branch in
+// local mode — and any other ref is used as given.
 
 import {
   readFileSync, writeFileSync, existsSync, mkdirSync, statSync,
@@ -34,7 +39,8 @@ import { join, resolve, relative, sep, isAbsolute, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readRecord } from './chat-record.mjs';
-import { WORKSPACE_REPO, repoDirFor, mergeModeFor } from './merge-mode.mjs';
+import { WORKSPACE_REPO, repoDirFor, mergeModeFor, baseBranchName } from './merge-mode.mjs';
+import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 function isMainModule(metaUrl) {
   if (!process.argv[1]) return false;
@@ -265,14 +271,13 @@ function createTaskWorktree(root, { repo, branch, base = null, gitFn = spawnSync
   // which case the local default branch is the base. Local merges land
   // there and never advance the origin ref, so preferring origin's would
   // hand every task after the first local merge a stale, unmergeable base.
-  const defaultBranch = defaultBranchFor(rootDir, repo, gitFn);
-  const resolvedBase = base
-    || (mergeModeFor(rootDir, repo, { gitFn }) === 'local'
-      ? defaultBranch
-      : null)
-    || (refExists(gitFn, repoDir, `refs/remotes/origin/${defaultBranch}`)
-      ? `origin/${defaultBranch}`
-      : defaultBranch);
+  // An explicit base branch follows the same preference, so a task starts
+  // from what it will merge into rather than from a stale local copy.
+  const baseBranch = base ? baseBranchName(base) : defaultBranchFor(rootDir, repo, gitFn);
+  const preferred = mergeModeFor(rootDir, repo, { gitFn }) === 'local'
+    ? { ref: `refs/heads/${baseBranch}`, name: baseBranch }
+    : { ref: `refs/remotes/origin/${baseBranch}`, name: `origin/${baseBranch}` };
+  const resolvedBase = refExists(gitFn, repoDir, preferred.ref) ? preferred.name : (base ?? baseBranch);
 
   let args;
   if (refExists(gitFn, repoDir, branchRef)) {
@@ -524,7 +529,8 @@ function main() {
 
 if (isMainModule(import.meta.url)) {
   try {
-    main();
+    if (wantsHelp(process.argv)) printUsage(import.meta.url);
+    else main();
   } catch (err) {
     process.stderr.write(`task-worktree: ${err.message}\n`);
     process.exit(2);

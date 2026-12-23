@@ -5,7 +5,7 @@ import { expect, test, type Engine } from 'claude-code/testing'
 import type { FsStat, On } from 'claude-code'
 
 const WARNING =
-  "You're on main. All work should happen in a task worktree — repos/{repo}/.claude/worktrees/{slug}/, or .claude/worktrees/{slug}/ for the workspace repo itself. Run /start-work to start a task."
+  "You're on main. All work should happen in a task worktree — repos/{repo}/.claude/worktrees/{slug}/, or .claude/worktrees/{slug}/ for the workspace repo itself. If this chat's open task now needs this repo, add the repo to that task, on the task's branch (/start-work, \"Add a repo to a running task\"), so /complete-work lands them together. Otherwise run /start-work to start a task."
 
 type World = {
   /** The session's project root ($.session.root), as the host spells it. */

@@ -46,7 +46,7 @@ import { fold, inside, joinPath } from './_paths.mjs'
 import { chatStartedAt, updateNotice } from './_update-notice.mjs'
 
 const WARNING =
-  "You're on main. All work should happen in a task worktree — repos/{repo}/.claude/worktrees/{slug}/, or .claude/worktrees/{slug}/ for the workspace repo itself. Run /start-work to start a task."
+  "You're on main. All work should happen in a task worktree — repos/{repo}/.claude/worktrees/{slug}/, or .claude/worktrees/{slug}/ for the workspace repo itself. If this chat's open task now needs this repo, add the repo to that task, on the task's branch (/start-work, \"Add a repo to a running task\"), so /complete-work lands them together. Otherwise run /start-work to start a task."
 const TOAST = 'Writing on the launcher, outside a task worktree. Run /start-work to start a task.'
 const UPDATE_STATUS = 'Workspace update pending — run /workspace-update'
 const tasksAtom = atom({ plugin: 'ulysses', key: 'tasks' } as const, [] as TaskRow[])
