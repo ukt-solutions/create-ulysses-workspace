@@ -534,5 +534,16 @@ console.log('# repo resolution');
   else fail(`auto-resolve wrong: identity=${forge.identity}`);
 }
 
+console.log('# SSH host alias origin (gh:280)');
+{
+  const spawnFn = buildSpawn({
+    'remote get-url origin': 'git@github-work:foo/bar.git\n',
+    '-G github-work': 'user git\nhostname github.com\n',
+  });
+  const forge = createForge({ type: 'github' }, { spawnFn });
+  if (forge.identity === 'github:foo/bar') ok();
+  else fail(`alias origin resolved wrong: identity=${forge.identity}`);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

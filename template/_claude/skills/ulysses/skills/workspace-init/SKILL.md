@@ -310,7 +310,7 @@ Ask: "Want to link this workspace to an issue tracker? This enables atomic assig
 - **Yes:** invoke `/setup-tracker` — it handles the full flow (pick backend, configure `workspace.json`, initialize labels, create milestones).
 - **No:** skip. Tracking stays disabled; `/start-work` falls back to describe-the-work mode.
 
-The user can run `/setup-tracker` anytime later. This step replaces the old "Populate open-work.md" step — there is no longer a local tracker file. Work items live in the configured tracker from day one.
+The user can run `/setup-tracker` anytime later. Work items live in the configured tracker from day one; the workspace keeps no local tracker file.
 
 If you discovered candidate work items during earlier steps (bugs in braindumps, TODOs in chat history), surface them now as a list:
 

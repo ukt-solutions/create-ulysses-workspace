@@ -15,7 +15,7 @@ import {
   setupHint,
 } from './_utils.mjs';
 import { reconcile, readSessionRegistry, resolveChatName } from '../scripts/chat-record.mjs';
-import { normalizeRoster, sessionStartLines, readGitEmail } from '../lib/team-roster.mjs';
+import { normalizeRoster, sessionStartLines, readGitEmail, accountLine } from '../lib/team-roster.mjs';
 
 const root = getWorkspaceRoot();
 if (isHookDisabled(root, 'session-start')) process.exit(0);
@@ -145,6 +145,21 @@ if (hint) lines.push(hint);
 const roster = normalizeRoster(config.workspace?.team);
 if (roster.present && localUser) {
   lines.push(...sessionStartLines(roster, { user: localUser, gitEmail: readGitEmail(root) }));
+}
+// The gh account this workspace runs as. `account` on workspace.forge and/or
+// workspace.tracker makes Ulysses take that account's stored token for its
+// own calls and pushes, but it is no global switch: gh keeps one active
+// account per machine, and any session may change it with `gh auth switch`.
+// While another account is active, a bare gh command in this chat acts as
+// that one and gets a 403 or a 404 on this workspace's repos, so the session
+// is told — once, and only when they differ. gh's answer comes from its
+// config file (gh config get), offline; a gh that is missing, failing or
+// slow adds nothing, and a workspace with no account is not asked at all.
+try {
+  const mismatch = accountLine(config);
+  if (mismatch) lines.push(mismatch);
+} catch {
+  // A hint, not a precondition for a session: losing it must never stop one.
 }
 if (existing.length > 0) lines.push(`Repos synced: ${existing.join(', ')}`);
 // One line, and only when a remote changed or a clone could not get one:

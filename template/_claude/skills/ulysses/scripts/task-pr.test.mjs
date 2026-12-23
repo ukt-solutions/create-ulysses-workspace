@@ -3,17 +3,23 @@
 // Run: node template/_claude/skills/ulysses/scripts/task-pr.test.mjs
 //
 // Git runs for real under tmpdir (rev-list, remote get-url, log — the parts
-// users get); push and pull are intercepted so nothing leaves the machine,
-// and the forge and tracker are injected — fakes, or the real gitlab adapter
-// over a mocked glab, matching the adapters' spawnFn pattern. Every git call
-// is an argv array, never a shell string.
+// users get), and push and pull are intercepted so nothing leaves the
+// machine. One exception: the launcher pull runs for real, against the
+// fixture's own local origin. The forge and tracker are injected — fakes, or
+// the real gitlab adapter over a mocked glab, matching the adapters'
+// spawnFn pattern. A token command is a real node process, except where a
+// test sets an account: that token command is gh itself, so gh is answered
+// through the spawnFn dep. Every git call is an argv array, never a shell
+// string.
 
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { run, parseArgs, parseForgeRemote, mergeModeFor, mergeApprovalFor } from './task-pr.mjs';
+import { run, parseArgs, parseForgeRemote, mergeModeFor, mergeApprovalFor, mergeMethodFor } from './task-pr.mjs';
+import { sshHostname } from './merge-mode.mjs';
 import { createGitlabAdapter } from './forges/gitlab.mjs';
+import { createTracker } from './trackers/interface.mjs';
 import { createTaskWorktree, taskWorktreePath } from './task-worktree.mjs';
 import { reconcile, addTask } from './chat-record.mjs';
 
@@ -105,14 +111,16 @@ function makeLauncher(repos, {
   return { root, bares };
 }
 
-// gitFn that delegates to real git except where an override matches.
+// gitFn that delegates to real git except where an override matches. Each
+// call is recorded with the options it was given: the environment a push
+// runs with is what the writeIdentity "all" tests read.
 function gitWith(overrides = []) {
   const calls = [];
   const fn = (cmd, args, opts) => {
     for (const o of overrides) {
-      if (o.match(args)) { calls.push({ args, intercepted: true }); return o.result(args); }
+      if (o.match(args)) { calls.push({ args, intercepted: true, opts }); return o.result(args); }
     }
-    calls.push({ args, intercepted: false });
+    calls.push({ args, intercepted: false, opts });
     return spawnSync(cmd, args, { encoding: 'utf8', env: ENV, ...opts });
   };
   fn.calls = calls;
@@ -231,6 +239,58 @@ console.log('# parseForgeRemote shapes');
   assertEq(parseForgeRemote('git@gitlab.com:solo.git'), null, 'a namespace-less gitlab path is not forge-hosted');
 }
 
+console.log('# parseForgeRemote: SSH host aliases (gh:280)');
+{
+  // A fake `ssh -G`: maps an alias to the HostName its ~/.ssh/config gives
+  // it, echoes any other host back (what ssh -G does for an unconfigured
+  // host), and records what it was asked.
+  const asked = [];
+  const resolveHost = (h) => {
+    asked.push(h);
+    return { 'github-work': 'github.com', 'gl-corp': 'gitlab.example.com', 'box': 'box.internal' }[h] ?? h;
+  };
+  const gh = { owner: 'acme', name: 'app', slug: 'acme/app', host: 'github.com', forge: 'github' };
+  assertEq(parseForgeRemote('git@github-work:acme/app.git', { resolveHost }), gh,
+    'an scp-style alias for github.com parses as github.com');
+  assertEq(parseForgeRemote('ssh://git@github-work/acme/app.git', { resolveHost }), gh,
+    'an ssh:// alias for github.com parses as github.com');
+  assertEq(parseForgeRemote('git@gl-corp:team/sub/app.git', { hosts: ['gitlab.example.com'], resolveHost }),
+    { owner: 'team/sub', name: 'app', slug: 'team/sub/app', host: 'gitlab.example.com', forge: 'gitlab' },
+    'an alias for the configured self-managed GitLab host parses as gitlab');
+  assertEq(parseForgeRemote('git@gl-corp:team/app.git', { resolveHost }), null,
+    'an alias for an unconfigured GitLab host is still not forge-hosted');
+  assertEq(parseForgeRemote('git@box:acme/app.git', { resolveHost }), null,
+    'an alias for an unknown host is not forge-hosted');
+  assertEq(parseForgeRemote('git@github-work:acme/app.git', { resolveHost: () => null }), null,
+    'when ssh cannot resolve the alias, the remote is not forge-hosted (today\'s behaviour)');
+
+  asked.length = 0;
+  parseForgeRemote('git@github.com:acme/app.git', { resolveHost });
+  parseForgeRemote('https://github-work/acme/app.git', { resolveHost });
+  parseForgeRemote('/tmp/origin.git', { resolveHost });
+  assertEq(asked, [], 'a known host, an https URL and a local path never consult ssh');
+
+  asked.length = 0;
+  assertEq(parseForgeRemote('git@-oProxyCommand=x:acme/app.git', { resolveHost }), null,
+    'a host that would read as an ssh option is refused before ssh sees it');
+  assertEq(asked, [], 'the option-shaped host never reaches the resolver');
+}
+
+console.log('# sshHostname: reads the hostname line of `ssh -G`');
+{
+  const calls = [];
+  const spawnFn = (cmd, args) => {
+    calls.push([cmd, ...args]);
+    if (args[1] === 'github-work') return { status: 0, stdout: 'user git\nhostname github.com\nport 22\n' };
+    if (args[1] === 'broken') return { status: 255, stdout: '', stderr: 'bad config' };
+    return { error: new Error('spawn ssh ENOENT') };
+  };
+  assertEq(sshHostname('github-work', { spawnFn }), 'github.com', 'the hostname line is returned');
+  assertEq(calls[0], ['ssh', '-G', 'github-work'], 'ssh is run as `ssh -G <host>`');
+  assertEq(sshHostname('broken', { spawnFn }), null, 'a failing ssh resolves to null');
+  assertEq(sshHostname('missing', { spawnFn }), null, 'a missing ssh binary resolves to null');
+}
+
 console.log('# mergeModeFor: override, no origin, forge, non-forge origin');
 {
   const { root, bares } = makeLauncher({
@@ -280,7 +340,7 @@ console.log('# mergeApprovalFor: default ask, per-repo and workspace overrides, 
     writeFileSync(wsPath, JSON.stringify(ws, null, 2));
     assertEq(mergeApprovalFor(root, '.'), 'operator', 'workspace.mergeApproval overrides for the workspace repo');
 
-    ws.repos.app.mergeApproval = 'auto';
+    ws.repos.app.mergeApproval = 'operater';
     writeFileSync(wsPath, JSON.stringify(ws, null, 2));
     let err = null;
     try { mergeApprovalFor(root, 'app'); } catch (e) { err = e; }
@@ -532,10 +592,307 @@ console.log('# --create with a failing writeIdentity token command stops before 
       await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--body-file', `app=${bodyFile}`]),
         { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
     } catch (e) { error = e; }
-    assert(error && error.code === 'IDENTITY_FAILED' && /exit 3/.test(error.message) && /no key/.test(error.message),
-      `--create refuses with the token command's error: ${error?.message}`);
+    assert(error && error.code === 'IDENTITY_FAILED' && /^workspace\.forge\.writeIdentity: token command '.+' failed with exit 3: no key$/.test(error.message),
+      `--create refuses with the token command's error, under the setting it was read from: ${error?.message}`);
     assert(!gitFn.calls.some((c) => c.intercepted), 'nothing was pushed');
     assert(!log.some((e) => e.op === 'prCreate'), 'no PR was opened');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+// Puts a workspace.{kind}.writeIdentity with these fields in the launcher's
+// workspace.json.
+function setWriteIdentity(root, kind, writeIdentity) {
+  const wsPath = join(root, 'workspace.json');
+  const ws = JSON.parse(readFileSync(wsPath, 'utf8'));
+  ws.workspace[kind] = { ...(ws.workspace[kind] ?? {}), writeIdentity };
+  writeFileSync(wsPath, JSON.stringify(ws, null, 2));
+}
+
+// Gives a repo's task worktree one commit over the base, so --create has
+// something to push. The worktree is added with plain git rather than
+// createTaskWorktree, whose best-effort fetch goes out to the origin.
+function addTaskCommit(root, repo, branch) {
+  const path = taskWorktreePath(root, repo, branch);
+  git(repo === '.' ? root : join(root, 'repos', repo), ['worktree', 'add', '-q', '-b', branch, path]);
+  writeFileSync(join(path, repo === '.' ? 'ctx.md' : 'work.txt'), 'done\n');
+  git(path, ['add', '-A']);
+  git(path, ['commit', '-q', '-m', 'feat: do the thing']);
+}
+
+// A real token command, run without a shell, that prints this token.
+const tokenCommandPrinting = (token) => [process.execPath, '-e', `process.stdout.write(${JSON.stringify(token)})`];
+
+// A real token command, run without a shell. It counts its runs in a file,
+// so a test can see how many tokens were minted, and fails once it has run
+// `failAfter` times.
+function tokenCommandCounting(file, failAfter = Infinity) {
+  return [process.execPath, '--input-type=module', '-e', [
+    `import fs from 'node:fs';`,
+    `const f = ${JSON.stringify(file)};`,
+    `const n = (fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0) + 1;`,
+    `fs.writeFileSync(f, String(n));`,
+    `if (n > ${failAfter}) { process.stderr.write('key rotated'); process.exit(5); }`,
+    `process.stdout.write('tok-' + n);`,
+  ].join(' ')];
+}
+const mintsOf = (file) => Number(readFileSync(file, 'utf8'));
+
+// The push is intercepted, as everywhere in this file. What the "all" tests
+// observe is therefore the environment task-pr hands it, which is all the
+// token is to git until a credential helper reads it for an https remote.
+console.log('# --create under operations "all": the push itself carries the identity\'s token (gh:281)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' });
+  // A variable the token knows nothing about, to see that the push keeps
+  // the rest of the environment it inherits.
+  process.env.TASK_PR_ENV_PROBE = 'inherited';
+  try {
+    setWriteIdentity(root, 'forge', { tokenCommand: tokenCommandPrinting('tok-from-identity'), operations: 'all' });
+    addTaskCommit(root, 'app', 'feature/x');
+    const bodyFile = join(root, 'body-app.md');
+    writeFileSync(bodyFile, 'Body.\n');
+
+    const log = [];
+    const gitFn = gitWith([pushOk]);
+    const out = await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--body-file', `app=${bodyFile}`]),
+      { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
+
+    assertEq(out.pushed, ['app'], 'the branch was pushed');
+    const push = gitFn.calls.find((c) => c.intercepted);
+    const ghVars = push?.opts?.env ? Object.keys(push.opts.env).filter((k) => k.startsWith('GH_')) : [];
+    assert(push?.opts?.env?.GH_TOKEN === 'tok-from-identity' && push.opts.env.GH_ENTERPRISE_TOKEN === 'tok-from-identity',
+      `git push runs with the minted token in GH_TOKEN and GH_ENTERPRISE_TOKEN (found: ${ghVars.join(', ') || 'none'})`);
+    assert(push?.opts?.env?.TASK_PR_ENV_PROBE === 'inherited', 'the two variables sit on top of the inherited environment');
+    assert(gitFn.calls.filter((c) => c !== push).every((c) => c.opts?.env === undefined), 'no other git call is given an environment');
+  } finally { delete process.env.TASK_PR_ENV_PROBE; clean(root); bares.forEach(clean); }
+}
+
+console.log('# --create without operations "all": the push environment is left alone');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' });
+  try {
+    // A writeIdentity with the default list: the PR runs under the token,
+    // and the push before it is still the person's own.
+    setWriteIdentity(root, 'forge', { tokenCommand: tokenCommandPrinting('tok-from-identity') });
+    addTaskCommit(root, 'app', 'feature/x');
+    const bodyFile = join(root, 'body-app.md');
+    writeFileSync(bodyFile, 'Body.\n');
+
+    const log = [];
+    const gitFn = gitWith([pushOk]);
+    const out = await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--body-file', `app=${bodyFile}`]),
+      { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
+
+    assertEq(out.pushed, ['app'], 'the branch was pushed');
+    const push = gitFn.calls.find((c) => c.intercepted);
+    assert(push?.opts?.encoding === 'utf8' && push.opts.env === undefined,
+      'git push is handed no environment, so it inherits the process\'s — no token variables added');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# --create under operations "all" for a GitLab repo: the push is the person\'s own, and mints nothing (gh:281)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@gitlab.com:group/sub/app.git' }, { forge: { type: 'gitlab' } });
+  try {
+    // GH_TOKEN is GitHub's: nothing on the GitLab side of a push reads it,
+    // so no token is minted for the push. The preflight before the pushes
+    // runs as it does for any identity, and is the only mint here.
+    const mints = join(root, 'mints');
+    setWriteIdentity(root, 'forge', { tokenCommand: tokenCommandCounting(mints), operations: 'all' });
+    addTaskCommit(root, 'app', 'feature/x');
+    const bodyFile = join(root, 'body-app.md');
+    writeFileSync(bodyFile, 'Body.\n');
+
+    const log = [];
+    const gitFn = gitWith([pushOk]);
+    const out = await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--body-file', `app=${bodyFile}`]),
+      { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
+
+    assertEq(out.pushed, ['app'], 'the branch was pushed');
+    assertEq(log.find((e) => e.op === 'prCreate')?.type, 'gitlab', 'the PR went through the GitLab forge');
+    const push = gitFn.calls.find((c) => c.intercepted);
+    assert(push?.opts?.encoding === 'utf8' && push.opts.env === undefined,
+      'git push is handed no environment — no GH_TOKEN on a GitLab remote');
+    assertEq(mintsOf(mints), 1, 'the preflight minted once; nothing was minted for the push');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+// A forge `account` (gh:278) stands for a writeIdentity of "all" whose token
+// command is gh itself — `gh auth token --user <login>`, which reads that
+// account's stored token without switching the active one — so the push
+// carries the account's token as well. gh is answered through the injected
+// spawnFn: no real CLI is asked for an account on this machine.
+console.log('# --create with a forge account: the push carries that gh account\'s token (gh:278)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' }, { forge: { type: 'github', account: 'octo-work' } });
+  try {
+    addTaskCommit(root, 'app', 'feature/x');
+    const bodyFile = join(root, 'body-app.md');
+    writeFileSync(bodyFile, 'Body.\n');
+
+    const asked = [];
+    const spawnFn = (cmd, args) => {
+      asked.push([cmd, ...args].join(' '));
+      return cmd === 'gh' && args.join(' ') === 'auth token --user octo-work'
+        ? { status: 0, stdout: 'tok-for-octo-work\n', stderr: '' }
+        : { status: 1, stdout: '', stderr: 'unexpected call' };
+    };
+    const log = [];
+    const gitFn = gitWith([pushOk]);
+    const out = await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--body-file', `app=${bodyFile}`]),
+      { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log), spawnFn });
+
+    assertEq(out.pushed, ['app'], 'the branch was pushed');
+    const push = gitFn.calls.find((c) => c.intercepted);
+    assert(push?.opts?.env?.GH_TOKEN === 'tok-for-octo-work' && push.opts.env.GH_ENTERPRISE_TOKEN === 'tok-for-octo-work',
+      'git push runs with the account\'s token in GH_TOKEN and GH_ENTERPRISE_TOKEN');
+    assertEq(asked, ['gh auth token --user octo-work', 'gh auth token --user octo-work'],
+      'the token is gh\'s own — asked for once before the pushes and once for the push — and never through gh auth switch');
+    assert(gitFn.calls.filter((c) => c !== push).every((c) => c.opts?.env === undefined), 'no other git call is given an environment');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# --create with a forge account and a GitLab repo: refused before any push — an account is GitHub-only (gh:278)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git', gl: 'git@gitlab.com:group/sub/app.git' },
+    { forge: { type: 'github', account: 'octo-work' } });
+  try {
+    // Each repo's forge config takes its type from its own origin, so the
+    // GitLab repo meets the account as a GitLab block.
+    addTaskCommit(root, 'app', 'feature/x');
+    addTaskCommit(root, 'gl', 'feature/x');
+    const bodyApp = join(root, 'body-app.md');
+    const bodyGl = join(root, 'body-gl.md');
+    writeFileSync(bodyApp, 'Body.\n');
+    writeFileSync(bodyGl, 'Body.\n');
+
+    const spawnFn = () => ({ status: 0, stdout: 'tok-for-octo-work\n', stderr: '' });
+    const log = [];
+    const gitFn = gitWith([pushOk]);
+    let error = null;
+    try {
+      await run(argvCreate([
+        '--root', root, '--branch', 'feature/x', '--repo', 'app', '--repo', 'gl',
+        '--body-file', `app=${bodyApp}`, '--body-file', `gl=${bodyGl}`,
+      ]), { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log), spawnFn });
+    } catch (e) { error = e; }
+    assert(error && error.code === 'IDENTITY_FAILED' && /workspace\.forge\.account/.test(error.message) && /GitHub-only/.test(error.message),
+      `--create refuses, naming the account: ${error?.message}`);
+    assert(!gitFn.calls.some((c) => c.intercepted), 'nothing was pushed — the GitHub repo least of all');
+    assert(!log.some((e) => e.op === 'prCreate'), 'no PR was opened');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# --merge with a tracker account gh cannot speak for stops before anything merges (gh:278)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' });
+  try {
+    const wt = createTaskWorktree(root, { repo: 'app', branch: 'feature/x' });
+    writeFileSync(join(wt.path, 'work.txt'), 'done\n');
+    git(wt.path, ['add', '-A']);
+    git(wt.path, ['commit', '-q', '-m', 'feat: do the thing']);
+    const bodyFile = join(root, 'body-app.md');
+    writeFileSync(bodyFile, 'Body.\n');
+    const log = [];
+    const out = await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--body-file', `app=${bodyFile}`]),
+      { gitFn: gitWith([pushOk]), forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
+    const file = join(root, 'prs.json');
+    writeFileSync(file, JSON.stringify(out));
+
+    // The issue close runs as an account this machine's gh is not logged in
+    // as: gh says so, and nothing merges with the issue left to close.
+    const wsPath = join(root, 'workspace.json');
+    const ws = JSON.parse(readFileSync(wsPath, 'utf8'));
+    ws.workspace.tracker = { type: 'github-issues', repo: 'acme/app', account: 'octo-wrok' };
+    writeFileSync(wsPath, JSON.stringify(ws, null, 2));
+
+    const asked = [];
+    const spawnFn = (cmd, argsArr) => {
+      asked.push([cmd, ...argsArr].join(' '));
+      return { status: 1, stdout: '', stderr: 'not logged in to github.com as octo-wrok' };
+    };
+    const mergeLog = [];
+    let error = null;
+    try {
+      await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', file, '--work-item', 'gh:9'],
+        { gitFn: gitWith([pullOk]), forgeFactory: fakeForgeFactory(mergeLog), trackerFactory: fakeTrackerFactory(mergeLog), spawnFn });
+    } catch (e) { error = e; }
+    assert(error && error.code === 'IDENTITY_FAILED'
+      && error.message === "workspace.tracker.account: token command 'gh' failed with exit 1: not logged in to github.com as octo-wrok"
+        + ' — the gh CLI must be installed, be version 2.40 or later, and be logged in to octo-wrok',
+    `--merge refuses with gh's own error, naming the setting and what gh has to be: ${error?.message}`);
+    assertEq(asked, ['gh auth token --user octo-wrok'], 'the account was asked for by name, and nothing was switched');
+    assert(!mergeLog.some((e) => e.op === 'prMerge'), 'no PR was merged, so the task is not left half-done');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# --create under operations "all" with a token command that fails: nothing is pushed (gh:281)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' }, { launcherOrigin: 'forge' });
+  try {
+    // The command mints a token on its first run and fails on every later
+    // one: the first repo's push token comes out, the second's does not. The
+    // preflight is taken out of the way so that only the push's own mint can
+    // be what stops the run.
+    const mints = join(root, 'mints');
+    setWriteIdentity(root, 'forge', { tokenCommand: tokenCommandCounting(mints, 1), operations: 'all' });
+    addTaskCommit(root, 'app', 'feature/x');
+    addTaskCommit(root, '.', 'feature/x');
+    const bodyApp = join(root, 'body-app.md');
+    const bodyWs = join(root, 'body-ws.md');
+    writeFileSync(bodyApp, 'Body.\n');
+    writeFileSync(bodyWs, 'Body.\n');
+
+    const log = [];
+    const gitFn = gitWith([pushOk]);
+    let error = null;
+    try {
+      await run(argvCreate([
+        '--root', root, '--branch', 'feature/x', '--repo', 'app', '--repo', '.',
+        '--body-file', `app=${bodyApp}`, '--body-file', `.=${bodyWs}`,
+      ]), { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log), identityPreflight: () => {} });
+    } catch (e) { error = e; }
+    assert(error && error.code === 'IDENTITY_FAILED' && /^workspace\.forge\.writeIdentity: token command '.+' failed with exit 5: key rotated$/.test(error.message),
+      `--create refuses with the push's own mint error, naming the setting: ${error?.message}`);
+    assert(!gitFn.calls.some((c) => c.intercepted), 'nothing was pushed — the first repo least of all, though its token minted');
+    assert(!log.some((e) => e.op === 'prCreate'), 'no PR was opened');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# --create under a tracker identity of "all": the closing line is still built from a string (gh:281)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' });
+  try {
+    // The real GitHub tracker over a mocked gh and token command. Under
+    // "all" getIssue runs as the identity; issueRef, a formatter task-pr.mjs
+    // reads on the spot for the closing line, has to keep answering with a
+    // string rather than a Promise.
+    const issue = JSON.stringify({
+      number: 163, title: 'The issue title', state: 'open', assignees: [], labels: [], url: 'https://tracker.example/163',
+    });
+    const ghCalls = [];
+    const spawnFn = (cmd, args, opts = {}) => {
+      if (cmd === 'mint-token') return { status: 0, stdout: 'tok-tracker\n', stderr: '' };
+      const key = `${cmd} ${args.join(' ')}`;
+      ghCalls.push({ key, token: opts.env?.GH_TOKEN ?? null });
+      if (cmd === 'gh' && args[1] === 'view') return { status: 0, stdout: issue, stderr: '' };
+      return { status: 1, stdout: '', stderr: `unexpected call: ${key}` };
+    };
+    setWriteIdentity(root, 'tracker', { tokenCommand: ['mint-token'], operations: 'all' });
+    addTaskCommit(root, 'app', 'feature/x');
+    const bodyFile = join(root, 'body-app.md');
+    writeFileSync(bodyFile, 'Body.\n');
+
+    const log = [];
+    await run(argvCreate([
+      '--root', root, '--branch', 'feature/x', '--work-item', 'gh:163', '--repo', 'app', '--body-file', `app=${bodyFile}`,
+    ]), { gitFn: gitWith([pushOk]), forgeFactory: fakeForgeFactory(log), trackerFactory: (config) => createTracker(config, { spawnFn }) });
+
+    const create = log.find((e) => e.op === 'prCreate');
+    assertEq([create.title, create.body], ['The issue title', 'Body.\n\nCloses acme/tracker#163\n'],
+      'the title and the closing line come from the issue, as strings');
+    assert(ghCalls.length === 1 && ghCalls[0].key.startsWith('gh issue view 163 --repo acme/tracker ') && ghCalls[0].token === 'tok-tracker',
+      `the one gh call, getIssue, ran as the identity and the formatter made none: ${JSON.stringify(ghCalls)}`);
   } finally { clean(root); bares.forEach(clean); }
 }
 
@@ -569,8 +926,8 @@ console.log('# --merge with a failing tracker writeIdentity stops before anythin
       await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', file, '--work-item', 'gh:9'],
         { gitFn: gitWith([pullOk]), forgeFactory: fakeForgeFactory(mergeLog), trackerFactory: fakeTrackerFactory(mergeLog) });
     } catch (e) { error = e; }
-    assert(error && error.code === 'IDENTITY_FAILED' && /exit 4/.test(error.message),
-      `--merge refuses with the token command's error: ${error?.message}`);
+    assert(error && error.code === 'IDENTITY_FAILED' && /^workspace\.tracker\.writeIdentity: token command '.+' failed with exit 4$/.test(error.message),
+      `--merge refuses with the token command's error, naming the setting: ${error?.message}`);
     assert(!mergeLog.some((e) => e.op === 'prMerge'), 'no PR was merged, so the task is not left half-done');
   } finally { clean(root); bares.forEach(clean); }
 }
@@ -1093,8 +1450,10 @@ console.log('# --merge: projects first, workspace last, then pull and close');
     assertEq(log.find((e) => e.op === 'closeIssue').comment,
       'Merged: https://github.com/acme/app/pull/1 https://github.com/acme/workspace/pull/2',
       'close comment names the merged URLs');
+    // The pull's exact command has its own test (gh:303); this one is about
+    // order: the pull comes after the merges.
     const pull = gitFn.calls.find((c) => c.args.includes('pull'));
-    assert(pull && pull.args.join(' ').endsWith('pull --ff-only'), 'launcher pulled --ff-only after the merges');
+    assert(pull && pull.args.includes('--ff-only'), 'launcher pulled --ff-only after the merges');
     assert(log.findIndex((e) => e.op === 'closeIssue') > log.findIndex((e) => e.op === 'prMerge'), 'close happened after the merges');
   } finally { clean(root); bares.forEach(clean); }
 }
@@ -2040,6 +2399,102 @@ console.log('# a failed launcher pull is a reported flag, not a failed merge');
   } finally { clean(root); bares.forEach(clean); }
 }
 
+console.log('# the launcher pull pins merge mode on its own command line');
+{
+  // --ff-only alone does not keep `git pull` from rebasing: with pull.rebase
+  // set it runs a rebase, and a rebase refuses to start while the tree has
+  // uncommitted changes (gh:303). --no-rebase outranks pull.rebase and
+  // branch.<name>.rebase alike — `-c pull.rebase=false` would lose to the
+  // per-branch setting. This is the command; the real-origin block below is
+  // the behavior.
+  const { root, bares } = makeLauncher({}, { launcherOrigin: true });
+  try {
+    const log = [];
+    const gitFn = gitWith([pullOk]);
+    const prs = [{ repo: 'app', owner: 'acme', name: 'app', number: 1, id: 'acme/app#1', url: 'https://github.com/acme/app/pull/1', isWorkspace: false }];
+    const out = await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', prsFile(root, prs), '--work-item', 'gh:303'],
+      { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
+    assertEq(out.pullFailed, undefined, 'no pull failure is reported');
+    assertEq(gitFn.calls.filter((c) => c.args.includes('pull')).map((c) => c.args.slice(2)),
+      [['pull', '--no-rebase', '--ff-only']], 'the launcher is pulled once, with --no-rebase on the command line');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# a launcher with a rebase setting still fast-forwards over an unrelated uncommitted edit');
+{
+  // The pull runs for real here. Advance the launcher's origin the way
+  // another machine pushing would: a second clone commits `file` and pushes.
+  // Returns the clone, for the test to clean up, and the commit a
+  // fast-forward lands on.
+  const pushToLauncherOrigin = (root, file, content) => {
+    const clone = mkdtempSync(join(tmpdir(), 'task-pr-launcher-push-'));
+    // The fixture's bare origins keep git's default HEAD, a branch nothing
+    // was pushed to — only main was — so the clone names what to check out.
+    git(dirname(clone), ['clone', '-q', '-b', 'main', git(root, ['remote', 'get-url', 'origin']).trim(), clone]);
+    writeFileSync(join(clone, file), content);
+    git(clone, ['add', '-A']);
+    git(clone, ['commit', '-q', '-m', `upstream: ${file}`]);
+    git(clone, ['push', '-q']);
+    return { clone, commit: git(clone, ['rev-parse', 'HEAD']).trim() };
+  };
+
+  // One launcher per setting: configured, its origin advanced, an
+  // uncommitted edit left in .gitignore, the pull run for real, and what the
+  // test needs read back from the repository.
+  const pullWith = async (config, { rewriteGitignore = false } = {}) => {
+    const { root, bares } = makeLauncher({}, { launcherOrigin: true });
+    const scratch = [...bares];
+    try {
+      for (const [key, value] of Object.entries(config)) git(root, ['config', key, value]);
+      // The incoming commit adds a file of its own — or rewrites .gitignore,
+      // when the launcher's edit is meant to be in its way.
+      const incoming = rewriteGitignore
+        ? pushToLauncherOrigin(root, '.gitignore', '.claude/worktrees/\nrepos\n# from upstream\n')
+        : pushToLauncherOrigin(root, 'upstream.md', 'from upstream\n');
+      scratch.push(incoming.clone);
+      const gitignore = join(root, '.gitignore');
+      writeFileSync(gitignore, `${readFileSync(gitignore, 'utf-8')}# my own note\n`);
+      const before = git(root, ['rev-parse', 'HEAD']).trim();
+      const log = [];
+      const prs = [{ repo: 'app', owner: 'acme', name: 'app', number: 1, id: 'acme/app#1', url: 'https://github.com/acme/app/pull/1', isWorkspace: false }];
+      const out = await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', prsFile(root, prs), '--work-item', 'gh:303'],
+        { gitFn: gitWith(), forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
+      const head = git(root, ['rev-parse', 'HEAD']).trim();
+      return {
+        out,
+        fastForwarded: head === incoming.commit,
+        leftWhereItWas: head === before,
+        // Tracked changes only: the PRs file above is untracked.
+        tree: git(root, ['status', '--porcelain', '--untracked-files=no']).trim(),
+        editKept: readFileSync(gitignore, 'utf-8').endsWith('# my own note\n'),
+      };
+    } finally { scratch.forEach(clean); }
+  };
+
+  // The reported case: pull.rebase=true and an edit in a file the incoming
+  // commit never touches.
+  const reported = await pullWith({ 'pull.rebase': 'true' });
+  assertEq(reported.out.pullFailed, undefined, 'pull.rebase=true: the pull is not reported failed');
+  assertEq(reported.fastForwarded, true, 'pull.rebase=true: the launcher caught up with its origin');
+  assertEq([reported.editKept, reported.tree], [true, 'M .gitignore'], 'pull.rebase=true: the edit is still there, uncommitted');
+
+  // branch.<name>.rebase is the same setting for one branch, and it outranks
+  // pull.rebase — so `-c pull.rebase=false` on the pull would not cover it.
+  const perBranch = await pullWith({ 'branch.main.rebase': 'true' });
+  assertEq(perBranch.out.pullFailed, undefined, 'branch.main.rebase=true: the pull is not reported failed');
+  assertEq(perBranch.fastForwarded, true, 'branch.main.rebase=true: the launcher caught up with its origin');
+  assertEq([perBranch.editKept, perBranch.tree], [true, 'M .gitignore'], 'branch.main.rebase=true: the edit is still there, uncommitted');
+
+  // Pinning merge mode is not permission to overwrite: an edit to a file the
+  // fast-forward changes still stops the pull — and a stopped pull is a
+  // reported flag, not a failed merge.
+  const inTheWay = await pullWith({ 'pull.rebase': 'true' }, { rewriteGitignore: true });
+  assertEq(inTheWay.out.pullFailed, true, 'an edit the fast-forward would overwrite still fails the pull');
+  assertEq(inTheWay.leftWhereItWas, true, 'the launcher did not move');
+  assertEq([inTheWay.editKept, inTheWay.tree], [true, 'M .gitignore'], 'the edit is untouched');
+  assertEq(inTheWay.out.closed, 'gh:303', 'the issue still closes');
+}
+
 console.log('# the pull is skipped when the launcher is not on its default branch');
 {
   const { root, bares } = makeLauncher({});
@@ -2104,6 +2559,163 @@ console.log('# --merge tolerates a UTF-8 BOM in the PRs file');
       { gitFn: gitWith([pullOk]), forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
     assertEq(out.merged.map((m) => m.repo), ['app'], 'the BOM-prefixed file parses and merges');
   } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# settings by base: patterns, first match, defaults, typos anywhere (gh:313)');
+{
+  const { root, bares } = makeLauncher({ app: 'none' });
+  try {
+    const wsPath = join(root, 'workspace.json');
+    const ws = JSON.parse(readFileSync(wsPath, 'utf-8'));
+    const set = (fields, target = ws.repos.app) => { Object.assign(target, fields); writeFileSync(wsPath, JSON.stringify(ws, null, 2)); };
+    assertEq(mergeMethodFor(root, 'app', 'main'), 'squash', 'the default method is squash');
+    set({
+      mergeApproval: { 'integration/hold': 'operator', 'integration/*': 'auto' },
+      mergeMethod: { 'integration/*': 'merge' },
+    });
+    assertEq(mergeApprovalFor(root, 'app', 'integration/wave-3'), 'auto', 'a pattern matches');
+    assertEq(mergeApprovalFor(root, 'app', 'integration/team/wave-3'), 'auto', '* crosses slashes');
+    assertEq(mergeApprovalFor(root, 'app', 'integration/hold'), 'operator', 'the first matching pattern wins');
+    assertEq(mergeApprovalFor(root, 'app', 'main'), 'ask', 'a base no pattern matches gets the default');
+    assertEq(mergeApprovalFor(root, 'app', 'old-integration/x'), 'ask', 'a pattern matches the whole name, not a part of it');
+    assertEq(mergeApprovalFor(root, '.', 'integration/wave-3'), 'ask', "a repo's map does not leak to the workspace repo");
+    assertEq(mergeMethodFor(root, 'app', 'integration/wave-3'), 'merge', 'the method follows the base');
+    assertEq(mergeMethodFor(root, 'app', 'main'), 'squash', 'and stays squash elsewhere');
+    set({ mergeMethod: 'rebase' });
+    assertEq(mergeMethodFor(root, 'app', 'main'), 'rebase', 'one value covers every base');
+    set({ mergeMethod: 'rebase' }, ws.workspace);
+    assertEq(mergeMethodFor(root, '.', 'main'), 'rebase', 'workspace.mergeMethod is the workspace repo');
+    set({ mergeApproval: { main: 'ask', 'integration/*': 'atuo' } });
+    await rejects(async () => mergeApprovalFor(root, 'app', 'main'), 'a typo in the map throws even for a base it does not cover', 'repos.app.mergeApproval["integration/*"]');
+    set({ mergeApproval: ['auto'] });
+    await rejects(async () => mergeApprovalFor(root, 'app', 'main'), 'an array is not a map', 'repos.app.mergeApproval');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+// Puts an integration branch one commit ahead of main in a repo's source
+// clone, as a local branch or as the remote-tracking ref a fetch would leave.
+function addIntegration(root, repo, name, { remote = true } = {}) {
+  const dir = join(root, 'repos', repo);
+  const tree = git(dir, ['rev-parse', 'main^{tree}']).trim();
+  const sha = git(dir, ['commit-tree', tree, '-p', 'main', '-m', 'feat: already on the integration branch']).trim();
+  git(dir, ['update-ref', remote ? `refs/remotes/origin/${name}` : `refs/heads/${name}`, sha]);
+}
+
+console.log('# a task into an integration branch: counted over it, PR against it, merged its way, workspace PR last (gh:313)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git' }, { launcherOrigin: 'forge' });
+  const scratch = mkdtempSync(join(tmpdir(), 'task-pr-base-'));
+  try {
+    const wsPath = join(root, 'workspace.json');
+    const ws = JSON.parse(readFileSync(wsPath, 'utf-8'));
+    ws.repos.app.mergeApproval = { 'integration/*': 'auto' };
+    ws.repos.app.mergeMethod = { 'integration/*': 'merge' };
+    writeFileSync(wsPath, JSON.stringify(ws, null, 2));
+    addIntegration(root, 'app', 'integration/wave-3');
+
+    const wt = createTaskWorktree(root, { repo: 'app', branch: 'feature/x', base: 'integration/wave-3' });
+    assertEq(git(wt.path, ['log', '-1', '--format=%s']).trim(), 'feat: already on the integration branch', 'the worktree starts from the integration branch');
+    git(wt.path, ['commit', '-q', '--allow-empty', '-m', 'feat: app']);
+    const wsWt = createTaskWorktree(root, { repo: '.', branch: 'feature/x' });
+    git(wsWt.path, ['commit', '-q', '--allow-empty', '-m', 'docs: context']);
+    reconcile(root, { sessionId: 'sid', name: 'worker' });
+    addTask(root, 'worker', { workItem: 'gh:7', branch: 'feature/x', repo: 'app', base: 'integration/wave-3' });
+    addTask(root, 'worker', { workItem: 'gh:7', branch: 'feature/x', repo: '.' });
+
+    const body = join(scratch, 'body.md');
+    writeFileSync(body, 'Summary.\n');
+    const log = [];
+    const create = argvCreate(['--root', root, '--branch', 'feature/x', '--chat', 'worker', '--work-item', 'gh:7', '--body-file', `app=${body}`, '--body-file', `.=${body}`]);
+    const out = await run(create, { gitFn: gitWith([pushOk]), forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) });
+    assertEq(out.prs.map((p) => [p.repo, p.base, p.commits, p.mergeApproval, p.mergeMethod]),
+      [['app', 'integration/wave-3', 1, 'auto', 'merge'], ['.', 'main', 1, 'ask', 'squash']], 'each entry carries its own base, count and settings');
+    assertEq(log.filter((e) => e.op === 'prCreate').map((e) => [e.repo, e.base]),
+      [['acme/app', 'integration/wave-3'], ['acme/workspace', 'main']], 'each PR is opened against its base');
+
+    // An open PR for the branch against another base is not this task's PR.
+    const other = [];
+    await run(create, { gitFn: gitWith([pushOk]),
+      forgeFactory: fakeForgeFactory(other, { openPrsFor: { 'acme/app': [{ number: 5, url: 'u', headRefName: 'feature/x', baseRefName: 'main' }] } }),
+      trackerFactory: fakeTrackerFactory(other) });
+    assert(other.some((e) => e.op === 'prCreate' && e.repo === 'acme/app'), 'a PR against main is not reused for the integration base');
+
+    const file = join(scratch, 'prs.json');
+    writeFileSync(file, JSON.stringify(out));
+    const mergeLog = [];
+    const merged = await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', file, '--work-item', 'gh:7'],
+      { gitFn: gitWith([pullOk]), forgeFactory: fakeForgeFactory(mergeLog), trackerFactory: fakeTrackerFactory(mergeLog) });
+    assertEq(mergeLog.filter((e) => e.op === 'prMerge').map((e) => [e.repo, e.strategy, e.deleteBranch]),
+      [['acme/app', 'merge', true], ['acme/workspace', 'squash', true]], 'the project merges its way first, the workspace last');
+    assertEq(merged.closed, 'gh:7', 'the issue closes, with checks at none and no --approved');
+
+    // --base wins over the record.
+    const flagged = await run([...create, '--base', 'app=main'],
+      { gitFn: gitWith([pushOk]), forgeFactory: fakeForgeFactory([]), trackerFactory: fakeTrackerFactory([]) });
+    assertEq(flagged.prs.map((p) => [p.repo, p.base, p.commits]), [['app', 'main', 2], ['.', 'main', 1]], '--base overrides the recorded base');
+  } finally { clean(root); bares.forEach(clean); clean(scratch); }
+}
+
+console.log('# a base that cannot work refuses before any push (gh:313)');
+{
+  const { root, bares } = makeLauncher({ app: 'git@github.com:acme/app.git', lone: 'none' });
+  try {
+    for (const repo of ['app', 'lone']) {
+      const wt = createTaskWorktree(root, { repo, branch: 'feature/x' });
+      git(wt.path, ['commit', '-q', '--allow-empty', '-m', 'feat: x']);
+    }
+    // A local branch alone is not enough for a forge repo: the PR needs it on origin.
+    addIntegration(root, 'app', 'integration/local-only', { remote: false });
+    const tryBase = async (base, msg, expect, repos = ['app']) => {
+      const gitFn = gitWith([pushOk]);
+      const log = [];
+      await rejects(() => run(argvCreate(['--root', root, '--branch', 'feature/x', ...repos.flatMap((r) => ['--repo', r]), '--base', base]),
+        { gitFn, forgeFactory: fakeForgeFactory(log), trackerFactory: fakeTrackerFactory(log) }), msg, expect);
+      assert(!gitFn.calls.some((c) => c.args.includes('push')) && log.length === 0, `${msg}: nothing pushed or opened`);
+    };
+    await tryBase('app=integration/gone', 'a base missing on origin', 'does not exist on origin');
+    await tryBase('app=integration/local-only', 'a base that is only local', 'does not exist on origin');
+    await tryBase('lone=integration/gone', 'a base missing from a local repo', 'does not exist in its source clone', ['lone']);
+    await tryBase('app=feature/x', 'the task branch as its own base', "the task's own branch");
+    await tryBase('lone=main', 'a base for a repo outside the task', 'not part of this task');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# a local integration base is fast-forwarded without leaving the default branch (gh:313)');
+{
+  const { root, bares } = makeLauncher({ app: 'none' });
+  try {
+    const app = join(root, 'repos', 'app');
+    addIntegration(root, 'app', 'integration/w', { remote: false });
+    const wt = createTaskWorktree(root, { repo: 'app', branch: 'feature/x', base: 'integration/w' });
+    git(wt.path, ['commit', '-q', '--allow-empty', '-m', 'feat: local work']);
+    const deps = { gitFn: gitWith(), forgeFactory: fakeForgeFactory([]), trackerFactory: fakeTrackerFactory([]) };
+    const out = await run(argvCreate(['--root', root, '--branch', 'feature/x', '--repo', 'app', '--base', 'app=integration/w']), deps);
+    assertEq(out.prs.map((p) => [p.mode, p.base, p.commits]), [['local', 'integration/w', 1]], 'the local entry carries its base');
+    const merge = ['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', prsFile(root, out.prs)];
+    const main = git(app, ['rev-parse', 'main']);
+
+    // Diverged first: the base moved on, so the merge must refuse and leave it.
+    const before = git(app, ['rev-parse', 'integration/w']).trim();
+    const moved = git(app, ['commit-tree', 'main^{tree}', '-p', before, '-m', 'moved on']).trim();
+    git(app, ['update-ref', 'refs/heads/integration/w', moved]);
+    await rejects(() => run(merge, deps), 'a diverged integration base refuses', 'rebase the task branch onto integration/w');
+    assertEq(git(app, ['rev-parse', 'integration/w']).trim(), moved, 'and is left where it was');
+    git(app, ['update-ref', 'refs/heads/integration/w', before]);
+
+    await run(merge, deps);
+    assertEq(git(app, ['log', '-1', '--format=%s', 'integration/w']).trim(), 'feat: local work', 'the integration branch moved to the task branch');
+    assertEq([git(app, ['branch', '--show-current']).trim(), git(app, ['rev-parse', 'main'])], ['main', main], 'the clone stays on an untouched main');
+    const again = await run(merge, deps);
+    assertEq(again.merged.map((m) => m.repo), ['app'], 'a re-run counts it as merged');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# --base parsing (gh:313)');
+{
+  await rejects(() => run(argvCreate(['--root', '/w', '--branch', 'b', '--repo', 'app', '--base', 'main'])), '--base needs repo=branch', '--base expects');
+  await rejects(() => run(argvCreate(['--root', '/w', '--branch', 'b', '--repo', 'app', '--base', 'app=a', '--base', 'app=b'])), 'one base per repo', 'twice');
+  await rejects(() => run(['node', 'task-pr.mjs', '--merge', '--root', '/w', '--prs', 'x.json', '--base', 'app=a']), '--base is --create\'s alone', 'only valid with --create');
+  assertEq([...parseArgs(argvCreate(['--root', '/w', '--branch', 'b', '--repo', '.', '--base', '.=integration/w'])).bases], [['.', 'integration/w']], 'the workspace repo takes a base too');
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -65,6 +65,7 @@ import {
 import { join, resolve, dirname, basename } from 'node:path';
 import { homedir, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 function isMainModule(metaUrl) {
   if (!process.argv[1]) return false;
@@ -719,10 +720,14 @@ async function main() {
 }
 
 if (isMainModule(import.meta.url)) {
-  main().catch((err) => {
-    process.stderr.write(`error: ${err.stack || err.message}\n`);
-    process.exit(1);
-  });
+  if (wantsHelp(process.argv)) {
+    printUsage(import.meta.url);
+  } else {
+    main().catch((err) => {
+      process.stderr.write(`error: ${err.stack || err.message}\n`);
+      process.exit(1);
+    });
+  }
 }
 
 export {

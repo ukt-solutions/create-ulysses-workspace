@@ -149,6 +149,10 @@ An entry is a hook's name, as the hooks chapter lists it: for a command hook, it
 | `npx @ulysses-ai/create-workspace@beta --init [dir]` | Non-interactive fresh install (pass dir directly) |
 | `npx @ulysses-ai/create-workspace@beta --upgrade [dir]` | Apply template updates to an existing workspace |
 | `npx @ulysses-ai/create-workspace@beta --upgrade [dir] --allow-downgrade` | Stage an update from an older template; without the flag, `--upgrade` refuses a downgrade |
+| `npx @ulysses-ai/create-workspace@beta --help` | Print usage and exit |
+| `npx @ulysses-ai/create-workspace@beta --version` | Print the CLI version and exit |
+
+Any other option is rejected with usage and a non-zero exit, so a mistyped flag never starts the interactive scaffolder.
 
 > **Why two forms?** `npm create <pkg>` resolves to `npx create-<pkg>`, but it consumes the `--init` flag for itself (npm's own subcommand alias). Use the bare `npm create` form for interactive scaffolding; use `npx` directly when you want to pass `--init <dir>` non-interactively.
 
@@ -178,9 +182,11 @@ The eleven [chapters](https://github.com/ukt-solutions/create-ulysses-workspace/
 
 What counts as a breaking change, and what the version number does and does not promise, is defined in [VERSIONING.md](https://github.com/ukt-solutions/create-ulysses-workspace/blob/main/VERSIONING.md).
 
+> **About these docs.** The guides and chapters were generated with AI assistance and have not had an independent review, so they may contain mistakes. If a page says one thing and Ulysses does another, the behaviour is the reference — please [open an issue](https://github.com/ukt-solutions/create-ulysses-workspace/issues/new) saying which page and what you saw.
+
 ## Status
 
-In active pre-1.0 development. It is used as the dogfood workspace — the workspace this template is developed in runs on it — and no external workspace has validated it yet; external beta testers are welcome. Conventions and CLI flags are not stable yet: breaking changes are still allowed before 1.0.0 and ride on minor bumps, as [VERSIONING.md](https://github.com/ukt-solutions/create-ulysses-workspace/blob/main/VERSIONING.md) defines. v1.0 will mark a stability commitment.
+In release candidacy for 1.0.0. The workspace this template is developed in runs on it, and a few workspaces outside it have run real work on the release candidates; more beta testers are welcome. Conventions and CLI flags are not stable yet: breaking changes are still allowed before 1.0.0 and ride on minor bumps, as [VERSIONING.md](https://github.com/ukt-solutions/create-ulysses-workspace/blob/main/VERSIONING.md) defines. v1.0 will mark a stability commitment.
 
 ## Feedback
 

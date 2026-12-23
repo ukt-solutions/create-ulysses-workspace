@@ -25,6 +25,7 @@
 import { readdirSync, readFileSync, statSync, writeFileSync, realpathSync } from 'node:fs';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 // import.meta.url is the real file while argv[1] keeps the path as typed, so
 // through a symlinked checkout the two differ. Compare real paths: a run not
@@ -185,7 +186,8 @@ function main() {
 
 if (isMainModule(import.meta.url)) {
   try {
-    main();
+    if (wantsHelp(process.argv)) printUsage(import.meta.url);
+    else main();
   } catch (err) {
     process.stderr.write(`sweep-references: ${err.message}\n`);
     process.exit(2);

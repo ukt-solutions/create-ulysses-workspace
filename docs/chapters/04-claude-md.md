@@ -26,7 +26,7 @@ This is a claude-workspace. All conventions are defined in .claude/rules/.
 ## Quick Reference
 - This root is the launcher — all work happens in task worktrees at `repos/{repo}/.claude/worktrees/{slug}/` (`.claude/worktrees/{slug}/` for the workspace repo)
 - `/start-work` to start a task
-- Ulysses commands come from the plugin at `.claude/skills/ulysses/`. If `/start-work` is unknown, see `claude plugin list`: folder trust, Claude Code ≥ 2.1.331, org policy. Not on ACP hosts (Zed).
+- Ulysses commands come from the plugin at `.claude/skills/ulysses/`. If `/start-work` is unknown, see `claude plugin list`: this folder's own trust (a parent's is not enough), Claude Code ≥ 2.1.331, org policy. Not on ACP hosts (Zed).
 - From root: only `local-only-*` and `workspace-scratchpad/` are writable
 - Team knowledge lives in `workspace-context/`
 - Run `/rename` to label this chat before `/clear` — keeps the chat findable in your CLI history after the context is wiped
@@ -75,7 +75,7 @@ Files in `workspace-context/` or the chat drawer (`workspace-scratchpad/chats/{c
 
 Each section has a purpose:
 
-**Quick Reference** gives Claude (and you) the essential rules at a glance: the constraints that apply on every turn — where work happens, what is writable from the root, where team knowledge lives. It also says where the commands come from. The skills are the `ulysses` plugin's, at `.claude/skills/ulysses/`, and a session that does not know `/start-work` is one where the plugin has not loaded. The line names what to check — folder trust, the Claude Code version, an organization's policy — and `claude plugin list` shows what Claude Code sees ([Chapter 10](10-installation-and-upgrades.md#the-ulysses-plugin)). The last bullet is one habit worth keeping: `/rename` a chat before `/clear`, so it stays findable in your CLI history once its context is gone.
+**Quick Reference** gives Claude (and you) the essential rules at a glance: the constraints that apply on every turn — where work happens, what is writable from the root, where team knowledge lives. It also says where the commands come from. The skills are the `ulysses` plugin's, at `.claude/skills/ulysses/`, and a session that does not know `/start-work` is one where the plugin has not loaded. The line names what to check: trust in the folder itself, because a trusted parent folder is not enough, the Claude Code version, and an organization's policy. `claude plugin list` shows what Claude Code sees ([Chapter 10](10-installation-and-upgrades.md#the-ulysses-plugin)). The last bullet is one habit worth keeping: `/rename` a chat before `/clear`, so it stays findable in your CLI history once its context is gone.
 
 **Workspace Config** once imported `workspace.json` here; the import is gone. Most of that file exists for scripts (repo remotes, budgets, directory locations), and paying for all of it on every turn buys nothing. Instead, the SessionStart hook injects a one-line summary at the start of every chat — tracker, forge, and the repo names — and skills read `workspace.json` itself when they need the details (the section keeps a plain pointer line, because ACP clients don't surface hook output). The summary leaves out `sessionModel` on purpose: nothing routes on it, and an older workspace's file still says `"session"`, which echoed back would read as the lifecycle in use. Beside the pointer, the section imports the machine-local template-freshness banner, `@local-only-template-freshness.md`, which the version-freshness-check hook keeps up to date.
 

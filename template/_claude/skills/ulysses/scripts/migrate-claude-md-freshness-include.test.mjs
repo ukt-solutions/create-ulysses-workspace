@@ -74,6 +74,9 @@ withTemp((dir) => {
   mkdirSync(payloadScripts, { recursive: true });
   const nestedScript = join(payloadScripts, 'migrate-claude-md-freshness-include.mjs');
   copyFileSync(join(here, 'migrate-claude-md-freshness-include.mjs'), nestedScript);
+  // The script answers --help from lib/usage.mjs — the payload carries lib/ too.
+  mkdirSync(join(payloadScripts, '..', 'lib'), { recursive: true });
+  copyFileSync(join(here, '..', 'lib', 'usage.mjs'), join(payloadScripts, '..', 'lib', 'usage.mjs'));
 
   // A decoy CLAUDE.md beside the script (inside the payload) must stay untouched.
   writeFileSync(join(payloadScripts, '..', '..', 'CLAUDE.md'), 'payload decoy\n');

@@ -17,11 +17,11 @@
 // Usage:
 //   node task-pr.mjs --create --root <launcher> --branch <branch>
 //                    [--work-item gh:N|gl:N] [--chat <name> | --repo <r> ...]
-//                    [--worktree <r>=<path> ...]
+//                    [--worktree <r>=<path> ...] [--base <r>=<branch> ...]
 //                    --body-file <forge-repo>=<path> ... [--out <file>]
 //                    [--force-with-lease]
 //   node task-pr.mjs --merge --root <launcher> --prs <json-from-create>
-//                    [--work-item gh:N|gl:N] [--wait] [--wait-timeout <min>]
+//                    [--work-item gh:N|gl:N] [--wait [--wait-timeout <min>]]
 //                    [--skip-checks] [--approved]
 //   node task-pr.mjs --checks --root <launcher> --prs <json-from-create>
 //
@@ -50,6 +50,14 @@
 // records them. The flag is --create's alone — a path handed to one of the
 // other two would go unchecked, so with either it is an error that says so.
 //
+// A repo's base is the branch its work merges into (gh:313): what --base
+// names for it, else the `base` on its chat-record entry, else the repo's
+// default branch. Commits are counted over it, the PR is opened against it,
+// and the entry records it. One that is not the default — an integration
+// branch — must already exist where the merge will land, on origin for a
+// forge repo and in the source clone for a local one; a base that is missing,
+// or is the task branch itself, refuses before anything is pushed.
+//
 // Every repo of the task resolves to a merge mode (mergeModeFor below):
 // "forge" — its origin is forge-hosted (github.com, gitlab.com, or the
 // configured self-managed GitLab host) — or "local" — no
@@ -60,8 +68,8 @@
 //
 // --create resolves the task's repos from the chat record's entries for
 // the branch (--chat) or from repeated --repo flags, skips repos whose
-// branch has no commits over the base — origin/{default} for a forge
-// repo, the local {default} for a local repo, whose origin ref never
+// branch has no commits over the base — origin/{base} for a forge
+// repo, the local {base} for a local repo, whose origin ref never
 // advances — (reported as empty), pushes each remaining forge branch, and
 // opens one PR per forge repo through a per-repo forge — a local repo is
 // neither pushed nor PR'd, only recorded as a local entry for --merge (a
@@ -74,14 +82,25 @@
 // `{ prs, empty, pushed }` — prs holds forge entries (mode "forge") and
 // local entries (mode "local") alike, every entry carrying its commit
 // count, the checkout the run used (`worktree`: the task worktree, or the
-// path --worktree named) and its resolved merge-approval policy
-// (mergeApprovalFor below: "ask" or "operator", from
-// repos.{repo}.mergeApproval / workspace.mergeApproval, default "ask" —
-// gh:202), so the skill reads it instead of re-deriving. With --out the
-// same JSON goes to a file, and a mid-run failure still writes what has
-// landed so far, so the state survives the error. A repo that already has
+// path --worktree named), its `base` and its resolved merge-approval policy
+// (mergeApprovalFor: "ask", "operator" or "auto", from
+// repos.{repo}.mergeApproval / workspace.mergeApproval, which may differ by
+// base, default "ask" — gh:202), so the skill reads it instead of
+// re-deriving; a forge entry carries its merge method the same way
+// (mergeMethodFor: "squash" by default). With --out the same JSON goes to a
+// file, and a mid-run failure still writes what has landed so far, so the
+// state survives the error. A repo that already has
 // an open PR for the branch gets it reused, so a re-run never opens a
 // duplicate.
+//
+// A workspace.forge writeIdentity runs the forge calls above as another
+// identity (write-identity.mjs), and so does a workspace.forge account,
+// which stands for one that covers every operation. For a GitHub repo the
+// push runs as it too: each of its git pushes carries the identity's token in
+// GH_TOKEN and GH_ENTERPRISE_TOKEN, which gh's credential helper honours for
+// an https remote (pushEnvFor); a GitLab repo's push stays the person's. The
+// token is minted before the first push, so a broken token command leaves
+// nothing pushed.
 //
 // --merge finishes every entry in the file, all-or-nothing on CI (gh:201):
 // before the FIRST merge, the checks of every forge PR not already merged
@@ -109,17 +128,20 @@
 // merge ahead of the project PRs it describes — refuses the run unless
 // --approved is passed, which the skill does only once the operator has
 // said merge in a later turn. Done-by-hand merges need no --approved: a
-// PR the forge reports MERGED, and a local entry whose branch the source
-// clone's default branch already contains, both drop out of the refusal.
+// PR the forge reports MERGED, and a local entry whose branch its base
+// already contains, both drop out of the refusal. "auto" entries need no
+// --approved either: the setting is the approval.
 //
-// Forge PRs merge squash + delete branch; local
+// Forge PRs merge by the entry's method (squash unless the repo's
+// mergeMethod says otherwise for that base) and delete the branch; local
 // branches merge as a `git merge --ff-only` in the repo's source clone —
 // repos/{repo}, or the launcher itself for "." — which must sit clean on
 // its default branch, and whose task branch must fast-forward or be
-// rebased by hand. The project repos merge first, the workspace repo only
-// when every project merge succeeded; a PR the forge reports as already
-// MERGED and a local branch already contained in the default branch both
-// count as done — and read no checks — which is what makes re-running
+// rebased by hand. A local base that is not the default is fast-forwarded
+// where it is, without checking it out: the clone stays on its default.
+// The project repos merge first, the workspace repo only when every project
+// merge succeeded; a PR the forge reports as already MERGED and a local
+// branch already contained in its base both count as done — and read no checks — which is what makes re-running
 // after a partial failure, or after the operator merged the PRs in the
 // forge UI (gh:202's operator mode), safe. An empty or malformed PRs
 // file — or one naming a repo other than "." or a plain repo name, since
@@ -151,11 +173,12 @@ import { resolve, dirname, join, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { taskWorktreePath, defaultBranchFor } from './task-worktree.mjs';
-import { WORKSPACE_REPO, repoDirFor, readWorkspace, parseForgeRemote, forgeHosts, perRepoForge, mergeModeFor, mergeApprovalFor } from './merge-mode.mjs';
+import { WORKSPACE_REPO, repoDirFor, readWorkspace, parseForgeRemote, forgeHosts, perRepoForge, mergeModeFor, mergeApprovalFor, mergeMethodFor, baseBranchName } from './merge-mode.mjs';
 import { readRecord } from './chat-record.mjs';
 import { createForge } from './forges/interface.mjs';
 import { createTracker } from './trackers/interface.mjs';
-import { parseWriteIdentity, preflightWriteIdentity } from './write-identity.mjs';
+import { identityFor, preflightWriteIdentity, mintToken, TOKEN_VARS } from './write-identity.mjs';
+import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 function isMainModule(metaUrl) {
   if (!process.argv[1]) return false;
@@ -219,8 +242,12 @@ function writeOut(path, payload) {
   writeFileSync(path, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
 }
 
-function gitCheck(gitFn, cwd, args) {
-  const res = gitFn('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+// env, when given, is the environment git runs with. Only a push under an
+// identity covering every operation — writeIdentity "all", or an account,
+// which stands for one — has an environment; every other call lets git
+// inherit the process's.
+function gitCheck(gitFn, cwd, args, env) {
+  const res = gitFn('git', ['-C', cwd, ...args], env ? { encoding: 'utf8', env } : { encoding: 'utf8' });
   if (res.error) throw new Error(`git: ${res.error.message}`);
   return res;
 }
@@ -304,17 +331,15 @@ function checkoutOverride(gitFn, rootDir, repo, given, branch) {
 }
 
 // The merge base for "is this branch empty" and for the fallback PR title.
-// A forge repo counts against origin/{default} — the truth the PR will
+// A forge repo counts against origin/{base} — the truth the PR will
 // merge against — with the local branch as the fallback for a repo whose
 // remote-tracking ref is missing. A local-mode repo counts against the
-// local {default}, where its merges actually land: its origin ref never
+// local {base}, where its merges actually land: its origin ref never
 // advances, so counting against it would re-count every already-merged
 // commit (and misjudge every follow-up task as non-empty).
 function baseRefFor(gitFn, target, branch) {
-  const { worktree, defaultBranch, mode } = target;
-  const refs = mode === 'local'
-    ? [defaultBranch, `origin/${defaultBranch}`]
-    : [`origin/${defaultBranch}`, defaultBranch];
+  const { worktree, base, mode } = target;
+  const refs = mode === 'local' ? [base, `origin/${base}`] : [`origin/${base}`, base];
   for (const ref of refs) {
     if (gitCheck(gitFn, worktree, ['rev-parse', '--verify', '--quiet', ref]).status === 0) return ref;
   }
@@ -337,13 +362,37 @@ function firstCommitSubject(gitFn, target, branch) {
   return gitOut(gitFn, target.worktree, ['log', '-1', '--format=%s', branch]);
 }
 
-function pushBranch(gitFn, worktree, repo, branch, { forceWithLease = false } = {}) {
+// The environment a GitHub repo's git push runs with under an identity that
+// covers every operation (operations "all", gh:281; an account, gh:278,
+// which stands for one): the identity's freshly minted token in the variables
+// gh's credential helper reads, on top of the environment git would have
+// inherited. An https remote served by that helper takes the identity, so
+// the branch reaches the forge as the account that will open the PR; an SSH
+// remote goes on using its key. The identity is read first, so an `account`
+// on a GitLab repo — GitHub-only, and refused everywhere else — is refused
+// here too. Then the variables being GitHub's, a GitLab repo is given no
+// environment and mints nothing for its push: it stays the person's, as does
+// every repo whose writeIdentity is a list. A token that cannot be minted
+// throws, which is what stops a run before it pushes.
+function pushEnvFor(config, cwd, { spawnFn = spawnSync } = {}) {
+  const identity = identityFor(config, 'forge');
+  if (config?.type === 'gitlab') return undefined;
+  if (identity?.operations !== 'all') return undefined;
+  const env = { ...process.env };
+  const token = mintToken(identity.tokenCommand, { cwd, spawnFn, label: identity.label });
+  for (const v of TOKEN_VARS.gh) env[v] = token;
+  return env;
+}
+
+// env, when given, is the push's environment (pushEnvFor); git inherits the
+// process's without it.
+function pushBranch(gitFn, worktree, repo, branch, { forceWithLease = false, env } = {}) {
   // `--` ends option parsing so the refspec can never read as a flag — git
   // accepts it on push. It is deliberately NOT used on the rev-parse /
   // rev-list / log calls, where git would flip the argument to a path.
   const res = gitCheck(gitFn, worktree, [
     'push', '-u', 'origin', ...(forceWithLease ? ['--force-with-lease'] : []), '--', branch,
-  ]);
+  ], env);
   if (res.status === 0) return;
   const stderr = String(res.stderr || '').trim();
   if (!forceWithLease && /non-fast-forward|fetch first/i.test(stderr)) {
@@ -354,17 +403,39 @@ function pushBranch(gitFn, worktree, repo, branch, { forceWithLease = false } = 
   throw new Error(`repo "${repo}": git push failed: ${stderr}`);
 }
 
+// The task's repos, and the base the chat record holds for each that has one.
+// --repo decides the repos when given; a --chat beside it still supplies the
+// recorded bases.
 function resolveTaskRepos(rootDir, { chat, branch, repos }) {
-  if (repos.length > 0) return [...new Set(repos)];
+  const entries = chat
+    ? (readRecord(rootDir, chat)?.tasks ?? []).filter((t) => t.branch === branch && t.repo)
+    : [];
+  const recordedBases = new Map(entries.filter((t) => t.base).map((t) => [t.repo, t.base]));
+  if (repos.length > 0) return { repos: [...new Set(repos)], recordedBases };
   if (!chat) {
     throw new Error("--create needs the task's repos: pass --chat <name> (its record entries for the branch) or repeat --repo");
   }
-  const rec = readRecord(rootDir, chat);
-  const entries = (rec?.tasks ?? []).filter((t) => t.branch === branch && t.repo);
   if (entries.length === 0) {
     throw new Error(`chat record "${chat}" has no task entries for branch ${branch} — pass --repo explicitly`);
   }
-  return [...new Set(entries.map((t) => t.repo))];
+  return { repos: [...new Set(entries.map((t) => t.repo))], recordedBases };
+}
+
+// A base other than the repo's default is checked before anything is pushed
+// (gh:313). An integration branch is short-lived: once it has merged and been
+// deleted, a push would succeed and the PR creation after it would not,
+// leaving the task half-done.
+function assertBase(gitFn, { repo, worktree, base, defaultBranch, mode }, branch) {
+  if (base === branch) {
+    throw new Error(`repo "${repo}": the base ${base} is the task's own branch — nothing was pushed`);
+  }
+  if (base === defaultBranch) return;
+  const local = mode === 'local';
+  const ref = local ? `refs/heads/${base}` : `refs/remotes/origin/${base}`;
+  if (gitCheck(gitFn, worktree, ['rev-parse', '--verify', '--quiet', ref]).status === 0) return;
+  throw new Error(
+    `repo "${repo}": the base ${base} does not exist ${local ? 'in its source clone' : 'on origin, as last fetched'} — nothing was pushed. Fetch and retry; if the branch is gone, record the task's new base with chat-record.mjs --add-task … --base <branch>, or name it with --base ${repo}=<branch>.`,
+  );
 }
 
 async function createPrs(args, deps) {
@@ -375,10 +446,12 @@ async function createPrs(args, deps) {
   // An override for a repo that is not part of the task is a typo, not a
   // request: left alone it would fall back to that repo's task worktree, or
   // to nothing. Named before any git runs.
-  const repos = resolveTaskRepos(rootDir, args);
-  for (const repo of args.worktrees.keys()) {
-    if (!repos.includes(repo)) {
-      throw new Error(`--worktree names repo "${repo}", which is not part of this task — pass --repo "${repo}" too, or drop the flag`);
+  const { repos, recordedBases } = resolveTaskRepos(rootDir, args);
+  for (const [flag, named] of [['--worktree', args.worktrees], ['--base', args.bases]]) {
+    for (const repo of named.keys()) {
+      if (!repos.includes(repo)) {
+        throw new Error(`${flag} names repo "${repo}", which is not part of this task — pass --repo "${repo}" too, or drop the flag`);
+      }
     }
   }
   const targets = repos.map((repo) => {
@@ -392,19 +465,23 @@ async function createPrs(args, deps) {
     if (!override && !existsSync(worktree)) {
       throw new Error(`no task worktree at ${worktree} for repo "${repo}" — create it with task-worktree.mjs --create, or name where its branch is checked out with --worktree ${repo}=<path>`);
     }
-    return {
-      repo, worktree, isWorkspace: repo === WORKSPACE_REPO,
-      defaultBranch: defaultBranchFor(rootDir, repo, deps.gitFn),
-    };
+    const defaultBranch = defaultBranchFor(rootDir, repo, deps.gitFn);
+    const base = baseBranchName(args.bases.get(repo) ?? recordedBases.get(repo) ?? defaultBranch);
+    return { repo, worktree, isWorkspace: repo === WORKSPACE_REPO, defaultBranch, base };
   });
 
   // Mode first, because the commit count itself depends on it: a local
-  // repo counts against its local default branch, not the origin ref that
-  // never advances (gh:173). The merge-approval policy (gh:202) resolves
-  // the same way — per repo, with the workspace repo reading its own key —
-  // and rides every entry below so the skill never re-derives it.
+  // repo counts against its local base, not the origin ref that never
+  // advances (gh:173). The merge-approval policy (gh:202) and the merge
+  // method (gh:313) resolve the same way — per repo and base, with the
+  // workspace repo reading its own key — and ride the entries below so the
+  // skill never re-derives them.
   for (const t of targets) t.mode = mergeModeFor(rootDir, t.repo, { gitFn: deps.gitFn });
-  for (const t of targets) t.mergeApproval = mergeApprovalFor(rootDir, t.repo);
+  for (const t of targets) assertBase(deps.gitFn, t, args.branch);
+  for (const t of targets) {
+    t.mergeApproval = mergeApprovalFor(rootDir, t.repo, t.base);
+    t.mergeMethod = mergeMethodFor(rootDir, t.repo, t.base);
+  }
   for (const t of targets) t.commits = commitsOverBase(deps.gitFn, t, args.branch);
   const empty = targets.filter((t) => t.commits === 0).map((t) => t.repo);
   const active = targets.filter((t) => t.commits !== 0);
@@ -453,17 +530,25 @@ async function createPrs(args, deps) {
   const prs = active
     .filter((t) => t.mode === 'local')
     .map((t) => ({
-      repo: t.repo, mode: 'local', branch: args.branch, base: t.defaultBranch,
+      repo: t.repo, mode: 'local', branch: args.branch, base: t.base,
       worktree: t.worktree, commits: t.commits, mergeApproval: t.mergeApproval,
     }));
-  // A configured writeIdentity must be able to mint its token before
-  // anything is pushed: a branch pushed for a PR that then cannot be opened
-  // under the right identity is a half-done task (gh:254).
-  for (const t of forgeActive) deps.identityPreflight?.(perRepoForge(ws, t), 'forge', ['prCreate']);
+  // A configured identity must be able to mint its token before anything is
+  // pushed: a branch pushed for a PR that then cannot be opened under the
+  // right identity is a half-done task (gh:254). An identity that covers
+  // every operation lends its token to the push itself, and those tokens are
+  // minted here too, every repo's before the first push, so one that cannot
+  // mint — or an account on a repo it cannot apply to — leaves the whole
+  // task unpushed.
+  for (const t of forgeActive) {
+    const config = perRepoForge(ws, t);
+    deps.identityPreflight?.(config, 'forge', ['prCreate']);
+    t.pushEnv = deps.pushEnv?.(config);
+  }
   const pushed = [];
   try {
     for (const t of forgeActive) {
-      pushBranch(deps.gitFn, t.worktree, t.repo, args.branch, { forceWithLease: args.forceWithLease });
+      pushBranch(deps.gitFn, t.worktree, t.repo, args.branch, { forceWithLease: args.forceWithLease, env: t.pushEnv });
       pushed.push(t.repo);
     }
 
@@ -473,15 +558,16 @@ async function createPrs(args, deps) {
       // already has one open against the same base. Reuse it as-is —
       // re-titling or re-bodying an existing PR is a decision, not a
       // default, and the one already open is the one reviewers watch.
-      const existing = (await forge.prList({ state: 'open', head: args.branch, base: t.defaultBranch }))
-        .find((p) => p.headRefName === args.branch && p.baseRefName === t.defaultBranch);
+      const existing = (await forge.prList({ state: 'open', head: args.branch, base: t.base }))
+        .find((p) => p.headRefName === args.branch && p.baseRefName === t.base);
       const title = issueTitle ?? firstCommitSubject(deps.gitFn, t, args.branch);
       let body = readFileSync(args.bodyFiles.get(t.repo), 'utf8').replace(/\s*$/, '');
       if (closingLines) body = `${body}\n\n${closingLines.get(t.repo)}\n`;
-      const pr = existing ?? await forge.prCreate({ title, body, head: args.branch, base: t.defaultBranch });
+      const pr = existing ?? await forge.prCreate({ title, body, head: args.branch, base: t.base });
       prs.push({
         repo: t.repo, mode: 'forge', owner: t.owner, name: t.name,
-        forge: t.forge, host: t.host, mergeApproval: t.mergeApproval,
+        forge: t.forge, host: t.host, base: t.base,
+        mergeApproval: t.mergeApproval, mergeMethod: t.mergeMethod,
         number: pr.number, id: pr.id, url: pr.url, isWorkspace: t.isWorkspace, commits: t.commits,
         worktree: t.worktree,
       });
@@ -510,10 +596,29 @@ async function createPrs(args, deps) {
 // to combine is the user's, not this script's. A branch already contained
 // in the default branch counts as merged, which is what makes a re-run
 // after a partial failure safe.
+//
+// An integration base (gh:313) is not what the clone sits on, and never
+// should be: source clones stay on their default branch. It is
+// fast-forwarded in place by fetching the task branch into it from the clone
+// itself, which git refuses when the update is not a fast-forward or the
+// base is checked out in some worktree.
 function mergeLocalEntry(gitFn, rootDir, entry) {
   const repoDir = repoDirFor(rootDir, entry.repo);
   const base = entry.base || defaultBranchFor(rootDir, entry.repo, gitFn);
   const onBranch = gitOut(gitFn, repoDir, ['branch', '--show-current']);
+  if (onBranch !== base && base !== defaultBranchFor(rootDir, entry.repo, gitFn)) {
+    for (const b of [entry.branch, base]) {
+      if (gitCheck(gitFn, repoDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${b}`]).status !== 0) {
+        throw new Error(`branch ${b} not found in its source clone — nothing to merge`);
+      }
+    }
+    if (localEntryMerged(gitFn, rootDir, entry)) return { alreadyMerged: true };
+    const res = gitCheck(gitFn, repoDir, ['fetch', '.', `refs/heads/${entry.branch}:refs/heads/${base}`]);
+    if (res.status !== 0) {
+      throw new Error(`${base} could not be fast-forwarded to ${entry.branch} — rebase the task branch onto ${base}, make sure no worktree has ${base} checked out, and re-run --merge (${String(res.stderr || '').trim()})`);
+    }
+    return { alreadyMerged: false };
+  }
   if (onBranch !== base) {
     throw new Error(`its source clone is on ${onBranch || 'a detached HEAD'}, not ${base} — check out ${base} and re-run --merge`);
   }
@@ -765,7 +870,7 @@ async function mergePrs(args, deps) {
     if (modeOfEntry(p) === 'local') {
       await mergeLocalEntry(deps.gitFn, rootDir, p);
     } else if (!alreadyMerged.has(p.id)) {
-      await entryForge(ws, deps, p).prMerge({ id: p.id, strategy: 'squash', deleteBranch: true });
+      await entryForge(ws, deps, p).prMerge({ id: p.id, strategy: p.mergeMethod ?? 'squash', deleteBranch: true });
     }
     merged.push(p);
   };
@@ -815,7 +920,15 @@ async function mergePrs(args, deps) {
     } else if (gitCheck(deps.gitFn, rootDir, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']).status !== 0) {
       result.pullSkipped = 'launcher has no upstream';
     } else {
-      const pull = gitCheck(deps.gitFn, rootDir, ['pull', '--ff-only']);
+      // --no-rebase, because --ff-only alone does not keep `git pull` from
+      // rebasing: with pull.rebase set, pull runs a rebase, and a rebase
+      // refuses to start while the tree has uncommitted changes — even in
+      // files the incoming commits never touch — so the launcher stayed
+      // behind with pullFailed (gh:303). The flag outranks pull.rebase and
+      // branch.<name>.rebase alike; -c pull.rebase=false would lose to the
+      // per-branch setting. A merge still stops short of overwriting an edit
+      // the fast-forward would change.
+      const pull = gitCheck(deps.gitFn, rootDir, ['pull', '--no-rebase', '--ff-only']);
       if (pull.status !== 0) result.pullFailed = true;
     }
   }
@@ -866,7 +979,7 @@ const VALUE_FLAGS = new Set(['--root', '--branch', '--work-item', '--chat', '--p
 function parseArgs(argv) {
   const args = {
     root: '.', mode: null, branch: null, workItem: null, chat: null,
-    repos: [], bodyFiles: new Map(), worktrees: new Map(), prs: null, out: null, forceWithLease: false,
+    repos: [], bodyFiles: new Map(), worktrees: new Map(), bases: new Map(), prs: null, out: null, forceWithLease: false,
     wait: false, waitTimeout: null, skipChecks: false, approved: false,
   };
   const rest = argv.slice(2);
@@ -901,6 +1014,16 @@ function parseArgs(argv) {
         throw new Error(`--worktree names repo "${repo}" twice (${args.worktrees.get(repo)}, then ${path}) — give each repo one checkout`);
       }
       args.worktrees.set(repo, path);
+      i += 1;
+      continue;
+    }
+    if (a === '--base') {
+      const v = value(i, a);
+      const eq = v.indexOf('=');
+      if (eq <= 0 || eq === v.length - 1) throw new Error(`--base expects <repo>=<branch> ("." is the workspace repo), got: ${v}`);
+      const repo = v.slice(0, eq);
+      if (args.bases.has(repo)) throw new Error(`--base names repo "${repo}" twice — give each repo one base`);
+      args.bases.set(repo, v.slice(eq + 1));
       i += 1;
       continue;
     }
@@ -944,6 +1067,7 @@ function parseArgs(argv) {
     }
     if (args.repos.length > 0) throw new Error('--repo is only valid with --create');
     if (args.bodyFiles.size > 0) throw new Error('--body-file is only valid with --create');
+    if (args.bases.size > 0) throw new Error('--base is only valid with --create');
     if (args.forceWithLease) throw new Error('--force-with-lease is only valid with --create');
     if (args.out) throw new Error('--out is only valid with --create');
     if (args.mode === 'checks') {
@@ -965,23 +1089,29 @@ function parseArgs(argv) {
 
 /**
  * Run one task-pr command. `argv` is a process.argv-shaped array; `deps`
- * is injectable so tests can fake git, the forge, the tracker, and the
- * --wait polling sleep:
- *   { gitFn, forgeFactory, trackerFactory, sleepFn }
+ * is injectable so tests can fake git, the forge, the tracker, the --wait
+ * polling sleep, the two identity hooks, and gh, glab and a token command
+ * themselves. spawnFn is what those three CLIs and commands run with;
+ * identityPreflight mints a token and discards it, to stop a run whose token
+ * command is broken before it pushes or merges; pushEnv is the environment
+ * one repo's git push runs with (pushEnvFor), or undefined:
+ *   { gitFn, spawnFn, forgeFactory, trackerFactory, identityPreflight, pushEnv, sleepFn }
  * Resolves with the command's JSON result; throws on any failure.
  */
 async function run(argv, deps = {}) {
   const args = parseArgs(argv);
-  // A writeIdentity token command (gh:254) runs from the launcher, so its
+  // An identity's token command (gh:254) runs from the launcher, so its
   // paths resolve the way workspace.json writes them.
   const cwd = resolve(args.root ?? '.');
+  const spawnFn = deps.spawnFn ?? spawnSync;
   const resolved = {
     gitFn: spawnSync,
-    forgeFactory: (config) => createForge(config, { cwd }),
-    trackerFactory: (config) => createTracker(config, { cwd }),
-    // Mint one token now for a writeIdentity covering any of ops, so a broken
+    forgeFactory: (config) => createForge(config, { cwd, spawnFn }),
+    trackerFactory: (config) => createTracker(config, { cwd, spawnFn }),
+    // Mint one token now for an identity covering any of ops, so a broken
     // token command stops the run before its first push or merge (gh:254).
-    identityPreflight: (config, kind, ops) => preflightWriteIdentity(parseWriteIdentity(config?.writeIdentity, kind), ops, { cwd }),
+    identityPreflight: (config, kind, ops) => preflightWriteIdentity(identityFor(config, kind), ops, { cwd, spawnFn }),
+    pushEnv: (config) => pushEnvFor(config, cwd, { spawnFn }),
     sleepFn: (ms) => new Promise((r) => setTimeout(r, ms)),
     ...deps,
   };
@@ -996,11 +1126,15 @@ async function main() {
 }
 
 if (isMainModule(import.meta.url)) {
-  main().catch((err) => {
-    process.stderr.write(`task-pr: ${err.message}\n`);
-    process.exit(2);
-  });
+  if (wantsHelp(process.argv)) {
+    printUsage(import.meta.url);
+  } else {
+    main().catch((err) => {
+      process.stderr.write(`task-pr: ${err.message}\n`);
+      process.exit(2);
+    });
+  }
 }
 
 export { run, parseArgs };
-export { parseForgeRemote, mergeModeFor, mergeApprovalFor, perRepoForge, forgeConfigForRepo } from './merge-mode.mjs';
+export { parseForgeRemote, mergeModeFor, mergeApprovalFor, mergeMethodFor, perRepoForge, forgeConfigForRepo } from './merge-mode.mjs';

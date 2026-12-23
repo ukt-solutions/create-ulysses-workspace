@@ -7,7 +7,9 @@
 //   node classify-update.mjs --root <dir> --payload <dir> --write-baseline
 //   node classify-update.mjs --root <dir> --payload <dir> --merge-claude-md
 //   node classify-update.mjs --root <dir> --apply-moves [--payload <dir>] [--baseline <file>]
+//                         [--shadow 'a,b']
 //   node classify-update.mjs --root <dir> --apply-hook-migration [--payload <dir>] [--baseline <file>]
+//                         [--plugin-hooks 'Event/hook,…'] [--keep-hooks 'a,…'] [--all-hooks-off]
 //   node classify-update.mjs --root <dir> --prune-empty <file>...
 //
 // --root     workspace root; defaults to the current working directory (never
@@ -63,8 +65,27 @@
 //                locally (or never installed at /workspace-init). The skill
 //                asks once whether to restore the list.
 //   activated  — the payload ships rules/{name}.md.skip while the workspace
-//                deliberately keeps {name}.md active; nothing to install, the
-//                active rule stays (gh:180)
+//                deliberately keeps {name}.md active. Nothing is installed:
+//                the .skip never lands beside the active rule. The rule is
+//                still the template's file, though, so it is classified
+//                exactly as it would be in place — by the workspace's bytes
+//                at the active path, the baseline entry for the rule, and
+//                the payload's bytes at the .skip — and reported as
+//                { skip, active, kind, reason? }: `skip` the payload's path,
+//                `active` the installed one, `kind` one of identical,
+//                updated, localOnly or differs with the meanings they carry
+//                above — and differs, too, when the baseline has no entry to
+//                go by — and `reason` the modification registered for the
+//                active path, or failing that for the .skip path. The entry
+//                is in no other list (gh:180, gh:306).
+//                Which baseline entry is the rule's is
+//                template-baseline.mjs's activatedRuleBase to say. The .skip
+//                entry counts only in a baseline marked activatedRules:
+//                "tracked": one written before the mark recorded it without
+//                a look at the active file, so under one of those every rule
+//                that differs from the payload is differs and is asked
+//                about. The in-place entry of a rule the template demoted
+//                from mandatory to optional counts in any baseline.
 //   removed    — installed file with no payload counterpart: the template
 //                stopped shipping it. Excludes what the workspace owns:
 //                the config files above (the template dropping one hands it
@@ -198,7 +219,9 @@
 // template-modifications.mjs, which also honors the legacy workspace.json
 // keys for one release) becomes { file, reason } in those lists — reason
 // undefined entries stay plain paths, and a removed entry's existing
-// referencedBy/userOwned markers keep their fields alongside `reason`.
+// referencedBy/userOwned markers keep their fields alongside `reason`. A
+// moved or an activated entry, whose shape is its own, carries its reason
+// as a `reason` field, as its bullet says.
 // `modificationsError`, present only when the registry file doesn't parse,
 // names the parse error: reasons and localFiles exclusions from the file are
 // then unavailable (legacy keys still apply) and classification FAILS
@@ -212,8 +235,8 @@
 // resolution is <root>/.claude/.template-baseline.json, then the payload's
 // .template-baseline.reconstructed.json (both unparseable-as-absent); without
 // either, template changes cannot be told from local edits, so they land in
-// `differs` — the first update asks per file; once it writes the baseline,
-// later updates won't.
+// `differs` — an activated rule among them, as kind differs — and the first
+// update asks per file; once it writes the baseline, later updates won't.
 //
 // Content comparisons hash with CRLF normalized to LF on both sides (binary
 // files hash byte-exact), so a git autocrlf checkout that stores CRLF where
@@ -313,9 +336,13 @@
 //                     per-file decisions. Entries record the PAYLOAD hash —
 //                     except unapplied updates (workspace still holds the old
 //                     baseline content), which keep the old entry so they
-//                     present as `updated` again next time; see
-//                     template-baseline.mjs. Throws rather than writing an
-//                     empty baseline.
+//                     present as `updated` again next time. An activated
+//                     rule is one of them where the previous baseline can
+//                     vouch for an entry of the rule: its active file is
+//                     what is held against it. From an older baseline nothing
+//                     is kept for a rule. The baseline written is marked
+//                     activatedRules: "tracked". See template-baseline.mjs.
+//                     Throws rather than writing an empty baseline.
 //   --merge-claude-md print JSON { claudeMd, droppedIncludes, droppedLines,
 //                     missingIncludes }: CLAUDE.md with the payload's
 //                     CLAUDE.md.tmpl merged in — template lines updated, the
@@ -370,6 +397,7 @@ import { compareVersions } from '../lib/registry-check.mjs';
 import {
   BASELINE_PATH,
   RECONSTRUCTED_BASELINE_NAME,
+  activatedRuleBase,
   hashBytes,
   isCrlfText,
   readBaselineFile,
@@ -397,6 +425,7 @@ import {
   rewriteLegacyPaths,
   rewriteHookPath,
 } from './plugin-move.mjs';
+import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 function isMainModule(metaUrl) {
   if (!process.argv[1]) return false;
@@ -739,11 +768,13 @@ export function classifyUpdate({ root, payload, baseline: baselineArg = null }) 
       continue;
     }
     // A .skip rule whose active counterpart is installed was deliberately
-    // activated by this workspace: report it as activated, not new.
+    // activated by this workspace. The rule stays active and the .skip is
+    // never installed, but it is still the template's file: it is judged
+    // exactly as it would be in place, and reported as activated, not new.
     if (rel.startsWith('.claude/rules/') && rel.endsWith('.md.skip')) {
-      const active = rel.replace(/\.skip$/, '');
+      const active = rel.slice(0, -'.skip'.length);
       if (existsSync(join(absRoot, active)) && !existsSync(join(absRoot, rel))) {
-        result.activated.push({ skip: rel, active });
+        result.activated.push(activatedEntry(absRoot, absPayload, rel, active, baseline, mods.modifications));
         continue;
       }
     }
@@ -864,11 +895,14 @@ export function classifyUpdate({ root, payload, baseline: baselineArg = null }) 
   // reason describes nothing. The skill offers to drop them. A path missing
   // on either side never reports — a registered deletion is a live decision
   // (it explains a deletedLocally entry), not a stale one — and neither does
-  // a key naming a directory: only regular files on both sides compare.
+  // a key naming a directory: only regular files on both sides compare. An
+  // activated optional rule is registered under its active name while the
+  // payload ships it as .skip, so the active file compares with the .skip.
   result.staleModifications = Object.entries(mods.modifications)
     .filter(([key]) => {
       const installed = join(absRoot, `.claude/${key}`);
-      const inPayload = join(absPayload, `.claude/${key}`);
+      const activatedSkip = result.activated.find((entry) => entry.active === `.claude/${key}`)?.skip;
+      const inPayload = join(absPayload, activatedSkip ?? `.claude/${key}`);
       if (!isRegularFile(installed) || !isRegularFile(inPayload)) return false;
       return hashBytes(readFileSync(installed)) === hashBytes(readFileSync(inPayload));
     })
@@ -902,6 +936,37 @@ function movedEntry(absRoot, absPayload, file, from, baseline, modifications) {
     else entry.kind = 'differs';
   }
   const reason = registeredReason(modifications, from) ?? registeredReason(modifications, file);
+  if (reason !== undefined) entry.reason = reason;
+  return entry;
+}
+
+/**
+ * An optional rule the workspace activated: the payload's {name}.md.skip,
+ * which it keeps as {name}.md. Activation changes the rule's name, not whose
+ * file it is, so it is judged by the three hashes an installed file is — the
+ * workspace's bytes, the baseline entry, the payload's bytes — with the
+ * workspace's side read at the active path and the payload's at the .skip.
+ * The kinds are the four an installed file gets, with the meanings they have
+ * in place: without a baseline entry for the rule nothing tells a local edit
+ * from a template change, and the rule is `differs`, as an installed file
+ * with no entry is. Which entry is the rule's is activatedRuleBase's to say:
+ * the .skip entry counts only under the mark of a baseline that tracks
+ * activated rules, the in-place entry of a demoted rule in any baseline. An
+ * older baseline's .skip entry was recorded without a look at the active
+ * file, so under one of those every rule that differs from the payload is
+ * `differs` and is asked about. A reason registered for the active path
+ * follows the rule; failing that, one registered for the .skip path.
+ */
+function activatedEntry(absRoot, absPayload, skip, active, baseline, modifications) {
+  const entry = { skip, active };
+  const wsHash = hashBytes(readFileSync(join(absRoot, active)));
+  const payloadHash = hashBytes(readFileSync(join(absPayload, skip)));
+  const baseHash = activatedRuleBase(baseline, skip, active)?.hash;
+  if (wsHash === payloadHash) entry.kind = 'identical';
+  else if (baseHash !== undefined && wsHash === baseHash) entry.kind = 'updated';
+  else if (baseHash !== undefined && payloadHash === baseHash) entry.kind = 'localOnly';
+  else entry.kind = 'differs';
+  const reason = registeredReason(modifications, active) ?? registeredReason(modifications, skip);
   if (reason !== undefined) entry.reason = reason;
   return entry;
 }
@@ -1282,14 +1347,17 @@ function leftoverCopy(absRoot, rel, baseline) {
 // template still carries the line merges it like any other template line.
 //
 // A line is retired only once it stops being true, never merely because the
-// template stopped shipping it. Three things have reached that point. The
+// template stopped shipping it. Four things have reached that point. The
 // config include, because the SessionStart hook now supplies its summary
-// (gh:196). The Quick Reference bullet that placed all work in session
-// worktrees, because new work is a task. And the session lifecycle's own
-// lines — its two skill-list entries, the bullet describing a session's
-// folder, and the compaction line that named its tracker — because that
-// lifecycle is removed: kept, they would advertise a skill that no longer
-// exists and a layout nothing writes to.
+// (gh:196). Two Quick Reference bullets: the one that placed all work in
+// session worktrees, because new work is a task, and the first wording of the
+// one on where Ulysses commands come from, because it sent a reader to plain
+// "folder trust" where only the workspace folder's own trust loads the plugin
+// (gh:267). And the session lifecycle's own lines — its two skill-list
+// entries, the bullet describing a session's folder, and the compaction line
+// that named its tracker — because that lifecycle is removed: kept, they
+// would advertise a skill that no longer exists and a layout nothing writes
+// to.
 const RETIRED_INCLUDES = ['workspace.json'];
 // Retired only where its target is absent: the code map (gh:235). The
 // template stopped shipping `@CODEBASE.md`; codebase-map.mjs --write adds it
@@ -1297,11 +1365,17 @@ const RETIRED_INCLUDES = ['workspace.json'];
 // its own. One that does not would carry an include of nothing, so the line
 // is dropped and named like any retired include.
 const RETIRED_WHEN_ABSENT = ['CODEBASE.md'];
-// Retired word for word: the Quick Reference bullet that placed all work in
-// session worktrees. Kept, it would contradict its replacement from the end
-// of the section in every workspace that upgrades.
+// Retired word for word: two Quick Reference bullets the template reworded.
+// Plain prose that the template rewords would otherwise be kept in its old
+// wording from the end of the section, in every workspace that upgrades. The
+// first placed all work in session worktrees, and contradicts its replacement.
+// The second, on where Ulysses commands come from, told a reader whose
+// `/start-work` is unknown to check "folder trust": under a parent folder's
+// trust the workspace does count as trusted and the plugin still does not
+// load, so only the line that replaced it is true (gh:267).
 const RETIRED_LINES = [
   '- This root is the launcher — all work happens in workspace worktrees at `work-sessions/{name}/workspace/`',
+  '- Ulysses commands come from the plugin at `.claude/skills/ulysses/`. If `/start-work` is unknown, see `claude plugin list`: folder trust, Claude Code ≥ 2.1.331, org policy. Not on ACP hosts (Zed).',
 ];
 // Retired by shape, for lines a workspace may have reworded without making
 // them its own. Each pattern is anchored on what makes the line the
@@ -2201,7 +2275,8 @@ function main() {
 
 if (isMainModule(import.meta.url)) {
   try {
-    main();
+    if (wantsHelp(process.argv)) printUsage(import.meta.url);
+    else main();
   } catch (err) {
     process.stderr.write(`classify-update: ${err.message}\n`);
     process.exit(1);

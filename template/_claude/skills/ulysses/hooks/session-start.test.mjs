@@ -16,6 +16,11 @@
 // The legacy-session nudge counts the sessions directory and nothing else:
 // an entry whose name does not start with a dot is a legacy session, so an
 // archive alone is none, and workspace.sessionModel is never consulted.
+//
+// The account line (gh:278) is three helpers from lib/team-roster.mjs, tested
+// here with a spawn standing in for gh: which accounts a workspace is set to
+// run as, the line that says gh's active account is another one, and the call
+// the hook makes — which asks gh nothing until an account is set.
 import { execFileSync, spawnSync } from 'child_process';
 import {
   cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, existsSync,
@@ -24,6 +29,7 @@ import { tmpdir } from 'os';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { configSummary, setupHint } from './_utils.mjs';
+import { workspaceAccounts, accountMismatchLine, accountLine } from '../lib/team-roster.mjs';
 
 let failed = 0;
 let passed = 0;
@@ -179,6 +185,118 @@ assertEq(
   'Setup incomplete (missing repos: my-app). Run /workspace-init to initialize this workspace.',
   'an uninitialized workspace is told to initialize, not join',
 );
+
+console.log('# session-start account line (gh:278)');
+
+// 12b. The accounts a workspace is set to run as: `account` on
+//      workspace.forge and on workspace.tracker, in that order, one per
+//      block. A value that is not a GitHub login is left out — the adapters
+//      refuse it with an error of their own — so nothing unshaped reaches a
+//      session's context from here.
+assertEq(
+  workspaceAccounts({ workspace: { forge: { type: 'github', account: 'octo-work' }, tracker: { type: 'github-issues', account: 'octo-bot' } } }),
+  [{ kind: 'forge', account: 'octo-work' }, { kind: 'tracker', account: 'octo-bot' }],
+  'both accounts, forge first',
+);
+assertEq(
+  workspaceAccounts({ workspace: { forge: { account: 'octo-work' }, tracker: null } }),
+  [{ kind: 'forge', account: 'octo-work' }],
+  'a block alone',
+);
+assertEq(
+  workspaceAccounts({ workspace: { forge: { type: 'github' }, tracker: { type: 'github-issues', writeIdentity: { tokenCommand: ['mint-token'], operations: 'all' } } } }),
+  [],
+  'no account anywhere is an empty list',
+);
+assertEq(workspaceAccounts({ workspace: { forge: false, tracker: 'github-issues' } }), [],
+  'a forge switched off, and a tracker that is not a block, carry none');
+assertEq(workspaceAccounts({ workspace: { forge: { account: 'octo work' }, tracker: { account: '' } } }), [],
+  'a value that is not a login is left out');
+assertEq(workspaceAccounts({ workspace: {} }), [], 'an empty workspace');
+assertEq(workspaceAccounts({}), [], 'no workspace block');
+assertEq(workspaceAccounts(null), [], 'no config at all');
+
+// 12c. The line. It names gh's active account and the one the workspace runs
+//      as, and says what each covers: Ulysses's own calls and pushes take the
+//      workspace account's token, while a bare gh command in the chat is
+//      still the active account's. Logins compare ignoring case, as GitHub
+//      does.
+const WORK = [{ kind: 'forge', account: 'octo-work' }];
+const MISMATCH = "gh's active account is octo-personal; this workspace runs as octo-work. "
+  + "Ulysses uses octo-work's token for its own calls and pushes, but a bare gh command here acts as octo-personal.";
+assertEq(accountMismatchLine(WORK, 'octo-personal'), MISMATCH, 'an active account that is another one gives the line, naming both');
+assertEq(
+  accountMismatchLine([{ kind: 'forge', account: 'octo-work' }, { kind: 'tracker', account: 'octo-work' }], 'octo-personal'),
+  MISMATCH,
+  'the same account on both blocks reads as one',
+);
+assert(accountMismatchLine(WORK, 'octo-work') === null, 'a match gives no line');
+assert(accountMismatchLine(WORK, 'Octo-Work') === null, 'nor does the same account in another case');
+assert(
+  accountMismatchLine([{ kind: 'forge', account: 'octo-work' }, { kind: 'tracker', account: 'octo-bot' }], 'octo-bot') === null,
+  'nor does an active account that is one of the two',
+);
+assertEq(
+  accountMismatchLine([{ kind: 'forge', account: 'octo-work' }, { kind: 'tracker', account: 'octo-bot' }], 'octo-personal'),
+  "gh's active account is octo-personal; this workspace runs as octo-work for its forge and as octo-bot for its tracker. "
+    + 'Ulysses uses their tokens for its own calls and pushes, but a bare gh command here acts as octo-personal.',
+  'two accounts name which is which',
+);
+assert(accountMismatchLine(WORK, null) === null, 'no active login read gives no line');
+assert(accountMismatchLine(WORK, 'not a login') === null, 'nor does an answer that is not a login');
+assert(accountMismatchLine([], 'octo-personal') === null, 'nor does a workspace with no account');
+assert(accountMismatchLine([{ kind: 'forge', account: 'octo work' }, WORK[0]], 'octo-personal') === MISMATCH,
+  'an account of no known shape is passed over, and the others still give their line');
+
+// 12d. The call the hook makes. A spawn stands in for gh; every call is
+//      recorded and answered alike.
+function fakeGh(answer) {
+  const calls = [];
+  const spawnFn = (cmd, args, opts) => {
+    calls.push({ cmd, args, opts });
+    return answer();
+  };
+  spawnFn.calls = calls;
+  return spawnFn;
+}
+const ACCOUNTED = {
+  workspace: {
+    forge: { type: 'github', account: 'octo-work' },
+    tracker: { type: 'github-issues', repo: 'acme/tracker', account: 'octo-work' },
+  },
+};
+{
+  const gh = fakeGh(() => ({ status: 0, stdout: 'octo-personal\n', stderr: '' }));
+  assertEq(accountLine(ACCOUNTED, { spawnFn: gh }), MISMATCH, 'a mismatch gives the line');
+  assertEq(gh.calls.map((c) => [c.cmd, ...c.args]), [['gh', 'config', 'get', '-h', 'github.com', 'user']], 'gh is asked once, for its config');
+}
+{
+  const gh = fakeGh(() => ({ status: 0, stdout: 'Octo-Work\n', stderr: '' }));
+  assertEq(accountLine(ACCOUNTED, { spawnFn: gh }), null, 'a match gives no line');
+  assertEq(gh.calls.length, 1, 'though gh was asked');
+}
+for (const [why, answer] of [
+  ['a non-zero exit', () => ({ status: 1, stdout: '', stderr: 'config.yml: permission denied' })],
+  ['an empty answer', () => ({ status: 0, stdout: '\n', stderr: '' })],
+  ['a gh that cannot start', () => ({ error: new Error('spawnSync gh ENOENT'), status: null, stdout: '' })],
+  ['a gh that does not finish in time', () => ({ error: Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }), status: null, stdout: '' })],
+  ['an answer that is not a login', () => ({ status: 0, stdout: 'unknown flag: --user\n', stderr: '' })],
+  ['a spawn that throws', () => { throw new Error('ENOENT'); }],
+]) {
+  assertEq(accountLine(ACCOUNTED, { spawnFn: fakeGh(answer) }), null, `${why} gives no line`);
+}
+{
+  const gh = fakeGh(() => ({ status: 0, stdout: 'octo-personal\n', stderr: '' }));
+  assertEq(
+    accountLine({ workspace: { forge: { type: 'github' }, tracker: { type: 'github-issues', repo: 'acme/tracker' } } }, { spawnFn: gh }),
+    null,
+    'no account gives no line',
+  );
+  assertEq(accountLine({}, { spawnFn: gh }), null, 'nor does an empty workspace');
+  assertEq(accountLine(null, { spawnFn: gh }), null, 'nor does a missing config');
+  assertEq(accountLine({ workspace: { forge: { account: 'not a login' } } }, { spawnFn: gh }), null, 'nor does an account no adapter would accept');
+  assertEq(gh.calls, [], 'and no gh ran at all');
+}
 
 console.log('# session-start hook: repo remotes');
 
@@ -471,6 +589,67 @@ if (gitForHook.error || gitForHook.status !== 0) {
     const neither = withDisabled(['pre-compact', 'post-compact']);
     assert(!neither[0]?.includes('Not yet captured') && !neither[0]?.includes('compaction-*.md') && neither[0]?.includes('/handoff'),
       `with both off it only asks for capture: ${neither[0]}`);
+  });
+
+  // 23. A workspace with an account (gh:278): the hook asks gh which account
+  //     is active and starts whatever gh answers. Here gh's config directory
+  //     is an empty folder and no token is in the environment, so gh knows of
+  //     no account on any machine: there is no line to add, and the rest of
+  //     the context is as it was.
+  withRepoRemotesFixture({}, (fx) => {
+    writeWorkspaceJson(fx, {
+      name: 'fixture',
+      forge: { type: 'github', account: 'octo-work' },
+      tracker: { type: 'github-issues', repo: 'acme/tracker', account: 'octo-work' },
+    });
+    const ghConfig = join(fx.base, 'gh-config');
+    mkdirSync(ghConfig);
+    const signedOut = { ...fx.env, GH_CONFIG_DIR: ghConfig };
+    delete signedOut.GH_TOKEN;
+    delete signedOut.GH_ENTERPRISE_TOKEN;
+    const r = runSessionStart(fx, signedOut);
+    assertEq(r.status, 0, `the hook exits 0 with an account set (stderr: ${r.stderr.trim().slice(0, 200)})`);
+    assert(typeof r.context === 'string' && r.context.startsWith('Workspace: fixture'), 'and injects its context as before');
+    assertEq(
+      (r.context ?? '').split('\n').filter((line) => line.startsWith("gh's active account is")),
+      [],
+      'gh names no account, so no line is added',
+    );
+    assert(r.context.includes('forge: github'), 'the rest of the context is unchanged');
+  });
+
+  // 24. The mismatch itself, through the real hook and a real gh: gh's config
+  //     directory holds an account that is not the workspace's, and the
+  //     session is told so on one line. The case needs a gh that reads that
+  //     account from that directory; where there is none — no gh installed,
+  //     or one that keeps its config another way — it is skipped, not failed.
+  withRepoRemotesFixture({}, (fx) => {
+    writeWorkspaceJson(fx, { name: 'fixture', forge: { type: 'github', account: 'octo-work' } });
+    const ghConfig = join(fx.base, 'gh-config');
+    mkdirSync(ghConfig);
+    writeFileSync(join(ghConfig, 'config.yml'), [
+      'git_protocol: https',
+      'hosts:',
+      '    github.com:',
+      '        git_protocol: https',
+      '        user: octo-personal',
+      '',
+    ].join('\n'));
+    const signedIn = { ...fx.env, GH_CONFIG_DIR: ghConfig };
+    delete signedIn.GH_TOKEN;
+    delete signedIn.GH_ENTERPRISE_TOKEN;
+    const probe = spawnSync('gh', ['config', 'get', '-h', 'github.com', 'user'], { encoding: 'utf-8', env: signedIn, timeout: 5000 });
+    const accountLines = (context) => (context ?? '').split('\n').filter((line) => line.startsWith("gh's active account is"));
+    if (probe.error || probe.status !== 0 || probe.stdout.trim() !== 'octo-personal') {
+      console.log('  (skip: no gh here names octo-personal as github.com\'s active account from the fixture config)');
+    } else {
+      const r = runSessionStart(fx, signedIn);
+      assertEq(r.status, 0, `the hook exits 0 on a mismatch (stderr: ${r.stderr.trim().slice(0, 200)})`);
+      assertEq(accountLines(r.context), [MISMATCH], 'the session is told that gh is active as another account than the workspace runs as');
+    }
+    // Whatever gh answered, the session started with its context.
+    const r = runSessionStart(fx, signedIn);
+    assert(typeof r.context === 'string' && r.context.startsWith('Workspace: fixture'), 'and injects its context as before');
   });
 }
 

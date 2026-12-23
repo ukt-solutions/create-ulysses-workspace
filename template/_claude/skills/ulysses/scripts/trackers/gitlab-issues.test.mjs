@@ -353,6 +353,42 @@ console.log('# repo resolution and self-managed host');
   else fail(`unconfigured host wrong: ${threw?.message ?? 'no throw'}`);
 }
 
+// An id naming another repo acts there; one naming the tracker's own repo is
+// the bare id (gh:313).
+{
+  const calls = [];
+  const issue = (assignees) => JSON.stringify({ iid: 7, title: 't', description: '', state: 'opened', assignees: assignees.map((username) => ({ username })), labels: [], milestone: null, web_url: 'u', created_at: 'd', updated_at: 'd' });
+  let assigned = false;
+  const spawnFn = (cmd, args) => {
+    calls.push(args.join(' '));
+    if (args.includes('user') || args.join(' ').includes('api user')) return { status: 0, stdout: JSON.stringify({ username: 'alice' }), stderr: '' };
+    if (args[1] === 'view') return { status: 0, stdout: issue(assigned ? ['alice'] : []), stderr: '' };
+    if (args[1] === 'update') assigned = true;
+    return { status: 0, stdout: '', stderr: '' };
+  };
+  const t = createTracker({ type: 'gitlab-issues', repo: 'group/sub/tracker' }, { spawnFn });
+  const check = (cond, msg) => { if (cond) ok(); else fail(`${msg}: ${JSON.stringify(calls)}`); };
+  const inRepo = (verb, repo) => calls.some((c) => c.startsWith(`issue ${verb} 7 `) && c.includes(`--repo ${repo} `.trimEnd()));
+  const claimed = await t.claim('gl:group/app#7');
+  check(claimed.id === 'gl:group/app#7', `claim returns the qualified id, got ${claimed.id}`);
+  check(inRepo('view', 'group/app') && inRepo('update', 'group/app'), 'view and claim act on the named repo');
+  await t.comment('gl:group/app#7', 'hi');
+  await t.closeIssue('gl:group/app#7', { comment: 'done' });
+  check(inRepo('note', 'group/app') && inRepo('close', 'group/app'), 'comment and close act on the named repo');
+  check(!calls.some((c) => c.includes('--repo group/sub/tracker')), "nothing reached the tracker's own repo");
+  const same = await t.getIssue('gl:GROUP/SUB/TRACKER#7');
+  check(same.id === 'gl:7' && inRepo('view', 'group/sub/tracker'), "the tracker's own repo normalizes to the bare id");
+  check(t.issueRef('gl:group/app#7', { fromRepo: 'group/app' }) === '#7'
+    && t.issueRef('gl:group/app#7', { fromRepo: 'group/sub/tracker' }) === 'group/app#7'
+    && t.issueRef('gl:group/app#7') === 'group/app#7', 'issueRef is relative to the issue, not the tracker');
+  check(t.issueUrl('gl:group/app#7') === 'https://gitlab.com/group/app/-/issues/7', 'issueUrl names the issue\'s project');
+  try { await t.setIssueEpic('gl:group/app#7', null); fail('an epic on another repo\'s issue should throw'); }
+  catch (e) { check(/is not in/.test(e.message), `epic refusal wrong: ${e.message}`); }
+  for (const bad of ['gl:#7', 'gl:app#7', 'gl:a/b#', 'gl:a/b/7']) {
+    try { t.issueRef(bad); fail(`${bad} should be rejected`); } catch { ok(); }
+  }
+}
+
 // ---- Epics (gh:195) ----
 // Label mode and native mode. PROJECT is group/sub/proj, so native epics
 // live at group "group/sub" (id 134 in the mocks).
@@ -653,6 +689,22 @@ const PUT = (num, fields) =>
   catch (e) { threw = e; }
   if (threw && /must end with a delimiter/.test(threw.message)) ok();
   else fail(`bad prefix should throw at construction: ${threw?.message ?? 'no throw'}`);
+}
+
+// An origin naming an SSH host alias resolves through ssh -G (gh:280).
+{
+  const calls = [];
+  const spawnFn = (cmd, args) => {
+    calls.push([cmd, ...args]);
+    if (cmd === 'git' && args.join(' ') === 'remote get-url origin') return { status: 0, stdout: 'git@gl-work:team/sub/app.git\n', stderr: '' };
+    if (cmd === 'ssh' && args.join(' ') === '-G gl-work') return { status: 0, stdout: 'user git\nhostname gitlab.example.com\n', stderr: '' };
+    return { status: 0, stdout: '[]', stderr: '' };
+  };
+  const t = createTracker({ type: 'gitlab-issues', host: 'gitlab.example.com' }, { spawnFn });
+  await t.listUnassigned().catch(() => {});
+  const named = calls.some((c) => c.join(' ').includes('team%2Fsub%2Fapp'));
+  if (named) ok();
+  else fail(`alias origin did not resolve to team%2Fsub%2Fapp: ${JSON.stringify(calls)}`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

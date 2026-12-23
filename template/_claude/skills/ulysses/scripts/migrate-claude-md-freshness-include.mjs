@@ -2,8 +2,10 @@
 // Idempotent migrator: ensures CLAUDE.md includes @local-only-template-freshness.md.
 // Appends one line at end if missing. Preserves the rest of the file byte-for-byte.
 //
-// Run standalone: node migrate-claude-md-freshness-include.mjs [--root <dir>]
-// Or import { runMigration } and call programmatically.
+// Usage:
+//   node migrate-claude-md-freshness-include.mjs [--root <dir>]
+//
+// Or import { runMigration } and call it programmatically.
 //
 // The root is --root when given, else the current working directory. It is
 // never derived from this script's location: the upgrade payload runs this
@@ -13,6 +15,7 @@
 import { existsSync, readFileSync, writeFileSync, realpathSync } from 'fs';
 import { join, resolve } from 'path';
 import { fileURLToPath } from 'url';
+import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 const INCLUDE_LINE = '@local-only-template-freshness.md';
 
@@ -45,9 +48,13 @@ function parseArgs(argv) {
 
 if (isMainModule(import.meta.url)) {
   try {
-    const args = parseArgs(process.argv);
-    const result = runMigration({ workspaceRoot: resolve(args.root) });
-    console.log(JSON.stringify(result));
+    if (wantsHelp(process.argv)) {
+      printUsage(import.meta.url);
+    } else {
+      const args = parseArgs(process.argv);
+      const result = runMigration({ workspaceRoot: resolve(args.root) });
+      console.log(JSON.stringify(result));
+    }
   } catch (err) {
     console.error(`migrate-claude-md-freshness-include: ${err.message}`);
     process.exit(1);

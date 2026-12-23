@@ -507,5 +507,26 @@ console.log('# nothing is written outside the given root (gh:142 regression)');
   }
 }
 
+console.log('# a task entry keeps the base it merges into (gh:313)');
+{
+  const r = root();
+  try {
+    reconcile(r, { sessionId: 'sid-1', name: 'worker' });
+    const task = { workItem: 'gh:42', branch: 'feature/x', repo: 'app' };
+    assertEq(addTask(r, 'worker', task).action, 'added', 'recorded without a base');
+    assertEq('base' in readRecord(r, 'worker').tasks[0], false, 'no base, no key');
+    assertEq(findOwner(r, 'gh:42').branches, [{ branch: 'feature/x', repos: ['app'] }], 'findOwner says nothing about bases when there are none');
+    assertEq(addTask(r, 'worker', { ...task, base: 'origin/integration/w' }).action, 'updated', 'the same task given a base is updated');
+    assertEq(readRecord(r, 'worker').tasks, [{ ...task, base: 'integration/w' }], 'one entry, holding the branch rather than the remote ref');
+    assertEq(addTask(r, 'worker', task).action, 'unchanged', 'recording it again without a base');
+    assertEq(readRecord(r, 'worker').tasks[0].base, 'integration/w', 'keeps the base it has');
+    addTask(r, 'worker', { ...task, repo: '.' });
+    assertEq(findOwner(r, 'gh:42').branches, [{ branch: 'feature/x', repos: ['app', '.'], bases: { app: 'integration/w' } }], 'findOwner names the base per repo');
+    assertEq(removeTask(r, 'worker', task).action, 'removed', 'removal needs no base');
+  } finally { clean(r); }
+  assertEq(parseArgs(['node', 's', '--add-task', '--chat', 'c', '--branch', 'b', '--base', 'integration/w']).base, 'integration/w', '--base parses');
+  throws(() => parseArgs(['node', 's', '--remove-task', '--chat', 'c', '--branch', 'b', '--base', 'x']), '--base belongs to --add-task');
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

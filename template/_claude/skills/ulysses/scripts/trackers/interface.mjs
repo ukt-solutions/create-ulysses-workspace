@@ -4,10 +4,16 @@
 // Method contract added alongside task-pr.mjs (gh:163):
 //
 //   issueRef(issueId, { fromRepo })
-//     → the closing reference for a PR body: "#N" when fromRepo is (or
-//       defaults to) this adapter's own repo, "owner/repo#N" otherwise —
+//     → the closing reference for a PR body: "#N" when fromRepo (by default
+//       the tracker's repo) is the issue's own, "owner/repo#N" otherwise —
 //       only the first form closes an issue in the PR's own repo, so a PR
-//       in any other repo must name the tracker's repo explicitly.
+//       in any other repo must name the issue's repo explicitly.
+//
+// Issue ids (gh:313): "gh:N" / "gl:N" is an issue in the configured repo, and
+// "gh:owner/name#N" / "gl:group/project#N" one in another repo on the same
+// host. Every method taking an id accepts both and acts on the repo it names;
+// getIssue returns the canonical form, which is what a chat record holds.
+// setIssueEpic alone refuses another repo's issue.
 //
 // Epic method contract (gh:195) — every adapter implements all five:
 //
@@ -46,7 +52,7 @@ import '../../lib/require-node.mjs';
 import { createGithubAdapter } from './github-issues.mjs';
 import { createGitlabAdapter } from './gitlab-issues.mjs';
 import { spawnSync as nodeSpawnSync } from 'node:child_process';
-import { parseWriteIdentity, applyWriteIdentity } from '../write-identity.mjs';
+import { identityFor, applyWriteIdentity } from '../write-identity.mjs';
 
 export class AlreadyAssignedError extends Error {
   constructor(issueId, assignees) {
@@ -86,9 +92,12 @@ export function createTracker(config, options = {}) {
     default:
       throw new Error(`Unknown tracker type: ${config.type}`);
   }
-  // workspace.tracker.writeIdentity (gh:254): issue writes such as comments
-  // and closes run under the configured token, failing closed.
-  const identity = parseWriteIdentity(config.writeIdentity, 'tracker');
+  // workspace.tracker.writeIdentity (gh:254) or workspace.tracker.account
+  // (gh:278): the configured token covers the issue writes its list names —
+  // comments and closes by default — and under "all" every operation that
+  // reaches the CLI, claim included (gh:281). Either way it fails closed.
+  // The tracker takes no identity from the forge block; each sets its own.
+  const identity = identityFor(config, 'tracker');
   const spawnFn = options.spawnFn ?? nodeSpawnSync;
   return applyWriteIdentity(build(spawnFn), build, identity, { spawnFn, cwd: options.cwd });
 }
