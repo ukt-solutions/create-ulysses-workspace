@@ -43,9 +43,13 @@
 // mark recorded the rule's .skip without a look at the active file: its entry
 // is the hash of the last payload, so the staged base hashes to it and passes
 // the check while being no ancestor — the active file may hold content from
-// several updates back. Such a rule reports noBase and is never merged.
-// Which entry can be believed is activatedRuleBase's to say
-// (template-baseline.mjs). One other can: the in-place entry of a rule the
+// several updates back. Nor does the mark vouch for a rule with a .skip still
+// installed beside it (gh:309) unless the active file is exactly what the
+// entry records: the marked baselines 1.0.0-rc.10 and rc.11 wrote kept such
+// an entry against the .skip, not the active file. Either way the rule
+// reports noBase and is never merged. Which entry can be believed is
+// activatedRuleBase's to say (template-baseline.mjs), given the pair when
+// the rule has one. One other can: the in-place entry of a rule the
 // template has demoted from mandatory to optional, left at the active path by
 // the version that shipped the rule as a .md. Its base is read at the active
 // path too, and checked against that entry.
@@ -254,11 +258,15 @@ export function mergeTemplateFiles({ root, payload = null, baseline = null, out 
   }
   for (const entry of classification.activated) {
     if (entry.kind !== 'differs') continue;
-    // Under a baseline that cannot vouch for any entry of the rule — one
-    // written before it tracked activated rules — the rule has no ancestor:
-    // a staged .skip that hashes to that baseline's entry is still no
-    // ancestor, and is never merged against.
-    const ruleBase = activatedRuleBase(resolvedBaseline, entry.skip, entry.active);
+    // Under a baseline that cannot vouch for an entry of the rule — one
+    // written before it tracked activated rules, or whose .skip entry a
+    // pair's active file does not match — the rule has no ancestor: a
+    // staged .skip that hashes to that baseline's entry is still no
+    // ancestor, and is never merged against. The pair is passed as
+    // classification found it — the active file's hash, only with a .skip
+    // installed beside it.
+    const ruleBase = activatedRuleBase(resolvedBaseline, entry.skip, entry.active,
+      entry.skipAlsoInstalled === true ? { activeHash: hashBytes(readFileSync(join(absRoot, entry.active))) } : null);
     addSides(entry.active, {
       local: entry.active,
       base: ruleBase === null ? entry.skip : ruleBase.path,
