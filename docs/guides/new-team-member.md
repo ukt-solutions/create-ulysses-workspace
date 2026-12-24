@@ -72,9 +72,9 @@ claude
 
 Take a minute to look around. You do not need to memorize everything — it will make sense as you use it.
 
-**`CLAUDE.md`** is the entry point. It lists the available skills (the `/commands` you can run) and imports the team's knowledge.
+**`CLAUDE.md`** is the entry point. It lists the available skills (the `/commands` you can run) and imports the index of the team's knowledge.
 
-**`workspace-context/shared/locked/`** holds your team's canonical knowledge. These files are loaded into every Claude conversation through `workspace-context/canonical.md`. Read them first — they tell you what the project is, which decisions are settled, and what is in focus.
+**`workspace-context/shared/locked/`** holds your team's canonical knowledge. These files are loaded into every Claude conversation through the generated rule `.claude/rules/canonical.md`. Read them first — they tell you what the project is, which decisions are settled, and what is in focus.
 
 **`workspace-context/shared/`** (the rest) holds working documents — braindumps, research, designs. Browse when you are curious; you do not need to read them all on day one.
 

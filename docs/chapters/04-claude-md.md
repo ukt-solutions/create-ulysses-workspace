@@ -10,7 +10,7 @@ This chapter explains how CLAUDE.md is structured, how it pulls in other configu
 
 When Claude Code starts a conversation in a workspace directory, it reads CLAUDE.md from the current working directory. The content of this file lands in the system prompt area — the highest-priority position in Claude's context window. This means CLAUDE.md content is read first, remembered longest during compaction, and has the strongest influence on Claude's behavior.
 
-The active rules in `.claude/rules/` are loaded alongside CLAUDE.md. So are the files CLAUDE.md imports with `@`: the canonical truths, and the index of team-visible context. `CLAUDE.local.md`, when present, adds your personal index. Together, these form the "always-loaded" context that Claude has on every turn — before any conversation happens, before any skill is invoked.
+The active rules in `.claude/rules/` are loaded alongside CLAUDE.md. Among them is `canonical.md`, generated from the canonical truths. So is the file CLAUDE.md imports with `@`: the index of team-visible context. `CLAUDE.local.md`, when present, adds your personal index. Together, these form the "always-loaded" context that Claude has on every turn — before any conversation happens, before any skill is invoked.
 
 A rule is part of that cost only if it has no `paths:` frontmatter. A rule that declares `paths:` loads when a file matching one of its globs is read, and costs nothing until then. Skills work the same way at a finer grain: a skill's one-line description is always in context, so Claude knows the skill exists, but its body is read only when it is invoked. When you invoke `/start-work`, Claude reads the skill file at that moment, from the `ulysses` plugin that holds all fifteen. When the skill completes, its instructions are no longer actively loaded. This keeps the always-loaded footprint small.
 
@@ -36,7 +36,6 @@ Config lives in `workspace.json` — read it when a skill needs a value.
 @local-only-template-freshness.md
 
 ## Team Knowledge
-@workspace-context/canonical.md
 @workspace-context/index.md
 
 ## Skills
@@ -79,7 +78,7 @@ Each section has a purpose:
 
 **Workspace Config** once imported `workspace.json` here; the import is gone. Most of that file exists for scripts (repo remotes, budgets, directory locations), and paying for all of it on every turn buys nothing. Instead, the SessionStart hook injects a one-line summary at the start of every chat — tracker, forge, and the repo names — and skills read `workspace.json` itself when they need the details (the section keeps a plain pointer line, because ACP clients don't surface hook output). The summary leaves out `sessionModel` on purpose: nothing routes on it, and an older workspace's file still says `"session"`, which echoed back would read as the lifecycle in use. Beside the pointer, the section imports the machine-local template-freshness banner, `@local-only-template-freshness.md`, which the version-freshness-check hook keeps up to date.
 
-**Team Knowledge** imports two files. `@workspace-context/canonical.md` carries the canonical truths verbatim: every file in `workspace-context/shared/locked/`, read on every turn. `@workspace-context/index.md` lists every file under `workspace-context/shared/`, one line each — the canonical files first, then the team-visible working documents — so Claude knows what exists. The working documents are never loaded as content; they are read on demand. Both are generated from the files on disk — [Chapter 3](03-workspace-context.md) explains how. A workspace with a large repo may have a third line here, `@CODEBASE.md`, the code map described below.
+**Team Knowledge** imports one file. `@workspace-context/index.md` lists every file under `workspace-context/shared/`, one line each — the canonical files first, then the team-visible working documents — so Claude knows what exists. The working documents are never loaded as content; they are read on demand. The canonical truths themselves need no import: every file in `workspace-context/shared/locked/` is generated, verbatim, into the rule `.claude/rules/canonical.md`, read on every turn. Both files are generated from what is on disk — [Chapter 3](03-workspace-context.md) explains how. A workspace with a large repo may have a second line here, `@CODEBASE.md`, the code map described below.
 
 **Skills** lists the available workflow commands — all fifteen the template ships, each with a one-line summary. They are the `ulysses` plugin's skills, listed by their bare names; each also answers to its namespaced name, as in `/ulysses:start-work` ([Chapter 6](06-skills.md)). This serves as both documentation for you and a reference for Claude to know what skills exist.
 
@@ -87,7 +86,7 @@ Each section has a purpose:
 
 ## The @-Reference Pattern
 
-The `@` prefix tells Claude Code to include the contents of a file or a directory. The template imports single files: `@workspace-context/canonical.md` and `@workspace-context/index.md` each pull one generated file into every turn.
+The `@` prefix tells Claude Code to include the contents of a file or a directory. The template imports single files: `@workspace-context/index.md` pulls one generated file into every turn. An import is skipped, without a message in a headless session, when its target lies outside the folder the session started in and nobody has approved external imports there. That is why the canonical truths load as a rule.
 
 This is how CLAUDE.md connects team knowledge into the context without duplicating content. Workspace config used to be pulled in the same way, via `@workspace.json` — but almost all of that file exists for scripts, so the import was replaced by a SessionStart hook line that summarizes it (tracker, forge, repos) and by skills reading the file on demand.
 
@@ -135,7 +134,7 @@ When Claude processes a turn, configuration loads in a specific order. Understan
 1. **CLAUDE.md** — the entry point. Quick reference, @-references, skill listing.
 2. **SessionStart hook context** — the workspace summary line (tracker, forge, repos), the chat record and workspace root, the shared-context catalog, and a line naming any work sessions still to drain, injected when the chat begins.
 3. **Rules** — the active `.md` files in `.claude/rules/`. Behavioral constraints. A rule with `paths:` joins the set when a matching file is read.
-4. **Canonical context** — through the `@workspace-context/canonical.md` import. Every file in `workspace-context/shared/locked/`.
+4. **Canonical context** — among the rules, as the generated `.claude/rules/canonical.md`. Every file in `workspace-context/shared/locked/`.
 5. **Skills** — loaded on invocation, not on every turn.
 
 `workspace.json` itself sits outside this order: scripts read it directly, and skills read it on demand.
@@ -154,7 +153,7 @@ CLAUDE.md is a template file that you own. The scaffold provides a default, but 
 
 **Remove what does not apply.** If your team does not use a particular skill, removing it from the listing reduces noise. The skill itself stays in the plugin at `.claude/skills/ulysses/` and can still be invoked.
 
-The one thing to preserve is the pair of `@workspace-context/` imports. They are how Claude stays aware of team knowledge — removing them disconnects Claude from the workspace's shared memory. The connection to `workspace.json` needs no import to preserve: the SessionStart hook summarizes it in every chat, and skills read the file when they need it.
+The one thing to preserve is the `@workspace-context/index.md` import. It is how Claude knows which team documents exist — removing it leaves only the canonical truths, which load as a rule. The connection to `workspace.json` needs no import to preserve: the SessionStart hook summarizes it in every chat, and skills read the file when they need it.
 
 Your edits survive upgrades. CLAUDE.md is a template file, so `/workspace-update` merges a new template into your customized copy — and asks about anything it cannot merge cleanly — instead of overwriting it. The one thing the merge takes away is what the template itself has retired because it is no longer true: an include it no longer ships, a bullet it no longer ships, or one of the session lifecycle's own lines — its two skill entries, the bullet describing a session's folder, and the compaction line that named its tracker — wherever your copy still carries them. Each is dropped from the merged result and named in the diff you approve. A bullet the template has merely stopped shipping, and that is still true, is kept as yours.
 
@@ -163,7 +162,7 @@ Your edits survive upgrades. CLAUDE.md is a template file, so `/workspace-update
 ## Key Takeaways
 
 - CLAUDE.md is the entry point — Claude reads it on every turn in the highest-priority context position.
-- The `@` imports pull in the canonical truths and the index of team-visible context without duplication; workspace.json is summarized by the SessionStart hook instead of imported, and skills read it on demand.
+- The `@` import pulls in the index of team-visible context, and the canonical truths load as a generated rule; workspace.json is summarized by the SessionStart hook instead of imported, and skills read it on demand.
 - Always-loaded context is a cost you can measure: `context-footprint.mjs --root .` prices it against `workspace.alwaysLoadedBudgetBytes`. A fresh workspace is about 24KB, roughly 5,900 tokens.
 - Loading order: CLAUDE.md → hook-injected workspace summary → rules → canonical context → skills on invocation.
-- Customize CLAUDE.md for your project, but preserve the `@workspace-context/` imports that connect Claude to the workspace's shared memory.
+- Customize CLAUDE.md for your project, but preserve the `@workspace-context/index.md` import that connects Claude to the workspace's shared memory.

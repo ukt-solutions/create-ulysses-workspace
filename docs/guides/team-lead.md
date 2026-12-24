@@ -116,7 +116,7 @@ updated: 2026-04-06
 
 Keep these files concise. The target for all of `workspace-context/shared/locked/` is under 10KB. These files are loaded on every turn for every team member and passed to every subagent. Concise means useful; verbose means expensive.
 
-Claude does not read the folder directly. It reads a generated catalog, `workspace-context/canonical.md`, which CLAUDE.md imports. So after you edit the locked files by hand, regenerate the catalog and commit the result:
+Claude does not read the folder directly. It reads a generated rule, `.claude/rules/canonical.md`. So after you edit the locked files by hand, regenerate the catalog and commit the result:
 
 ```bash
 node .claude/skills/ulysses/scripts/build-workspace-context.mjs --write --root .

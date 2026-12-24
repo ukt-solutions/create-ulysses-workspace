@@ -57,7 +57,6 @@ my-workspace/
 │   │   └── milestones.md       # A team-visible working document
 │   ├── team-member/            # One folder per person
 │   │   └── alice/              # That person's working context
-│   ├── canonical.md            # Generated: the contents of shared/locked/
 │   └── index.md                # Generated: one line per file under shared/, canonical first
 ├── workspace-scratchpad/       # Machine-local files — session log, chat records (gitignored)
 │   └── chats/                  # Per chat: its record and its drawer of in-progress designs and plans
@@ -74,7 +73,7 @@ Each directory has one job:
 
 **.claude/worktrees/** is where a task's worktree for the workspace repo itself lives, at `.claude/worktrees/{slug}/`. A task creates one worktree per repo it touches, and the workspace repo can be one of them. Like every task worktree, it is removed when the task completes. [Chapter 2](02-work-sessions.md) covers tasks in detail.
 
-**workspace-context/** is the memory system. Files here are tracked in git and shared across the team, apart from `local-only-*` drafts. It has three levels — `shared/locked/` for canonical team truths, `shared/` for team-visible working documents, and `team-member/{user}/` for each person's context — plus two generated catalogs, `canonical.md` and `index.md`, that CLAUDE.md imports. [Chapter 3](03-workspace-context.md) covers this in depth.
+**workspace-context/** is the memory system. Files here are tracked in git and shared across the team, apart from `local-only-*` drafts. It has three levels — `shared/locked/` for canonical team truths, `shared/` for team-visible working documents, and `team-member/{user}/` for each person's context — plus a generated catalog, `index.md`, that CLAUDE.md imports. The canonical files are also generated into one rule, `.claude/rules/canonical.md`, which is how they load. [Chapter 3](03-workspace-context.md) covers this in depth.
 
 **workspace-scratchpad/** is machine-local and gitignored: the session log, hook debug output, and each chat's record and drawer. It is lazy-created. Losing it costs a re-derivation, not the work, with one exception: `session-log.jsonl` is a history no other file keeps.
 

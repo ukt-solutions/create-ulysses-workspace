@@ -36,6 +36,8 @@ The file names under `.claude/rules/`. Active: `coherent-revisions.md`, `forge-o
 
 Optional, shipped as `.md.skip`: `agent-rules`, `cloud-infrastructure`, `config-review`, `documentation`, `local-dev-environment`, `product-integrity`, `scope-guard`, `superpowers-workflow`, `token-economics`. A workspace activates one by renaming it to `.md`, and an update leaves an activated rule active.
 
+`canonical.md` in the same folder is generated from `workspace-context/shared/locked/`, so that name is taken: a workspace cannot use it for a rule of its own.
+
 The file name is the contract. The wording of a rule is not.
 
 ### Hooks
@@ -93,7 +95,7 @@ The fields under `workspace`, and what they mean. An absent field behaves as its
 | `team` | The team roster, keyed by folder name under `workspace-context/team-member/`. An entry may carry `name`, `forge`, `gitEmails` and `aliases`. |
 | `versionCheck` | `ambient` sets whether a session start checks npm for a newer template. It is `true` by default today. A comment in the hook that reads it says the default will flip to `false` at v1.0, so 1.0.0 is planned to change it. That is recorded here so the current default is not read as a promise. |
 | `alwaysLoadedBudgetBytes` | Budget for everything read at launch: `CLAUDE.md`, its imports and the active rules. The template ships `65536`. A workspace without the field has no budget. |
-| `canonicalBudgetBytes` | Budget for `workspace-context/canonical.md` alone. Off unless it holds a number. |
+| `canonicalBudgetBytes` | Budget for the generated `.claude/rules/canonical.md` alone. Off unless it holds a number. |
 | `subagentInlineMaxBytes` | Locked files up to this size are inlined into a subagent's context. Larger ones become pointers. |
 | `subagentContextMaxBytes` | The ceiling on what a subagent receives in all. Past it, the largest inlined files become pointers, largest first. |
 | `greeting` | Shipped by the template and read by nothing, so it has no effect. It may be removed before 1.0.0. |
@@ -122,7 +124,7 @@ Three forms, and one flag, are the contract:
 ### Directory layout
 
 - `.claude/skills/ulysses/`, the `ulysses` plugin: its `skills/`, `agents/`, `hooks/` with `hooks.json`, `scripts/`, `lib/` and `recipes/`. A workspace's own skills sit directly under `.claude/skills/`, and its own agents, hooks and scripts in folders of their own under `.claude/`. An update never moves those.
-- `workspace-context/` and its three levels: `shared/locked/` for canonical team truths, which every session loads through `canonical.md`; `shared/` for team-visible working documents; `team-member/{user}/` for one person's context.
+- `workspace-context/` and its three levels: `shared/locked/` for canonical team truths, which every session loads through the generated rule `.claude/rules/canonical.md`; `shared/` for team-visible working documents; `team-member/{user}/` for one person's context.
 - `repos/{repo}/`, the source clones, each kept on its default branch.
 - Worktrees. A task keeps a project repo's worktree at `repos/{repo}/.claude/worktrees/{slug}/` and the workspace repo's own at `.claude/worktrees/{slug}/`. `{slug}` is the branch name with `/` replaced by `-`. A workspace upgraded from an earlier version may still hold worktrees at `work-sessions/{name}/workspace/`, left over from the session lifecycle. The template leaves them alone until `/migrate-sessions` drains them.
 

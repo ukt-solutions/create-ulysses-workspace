@@ -411,7 +411,7 @@ Fix ALL issues found. This step must not be rushed.
 
 ### Step 15.5: Build the context catalogs and CLAUDE.local.md
 
-The root `CLAUDE.md` imports `workspace-context/canonical.md` and `workspace-context/index.md`, and `CLAUDE.local.md` imports this user's index. Nothing earlier in the flow writes them. Without them, the locked knowledge from Step 10 never reaches the main session, and the next session start reports "Setup incomplete". Create this user's folder if it is missing (`workspace-context/team-member/{user}/`), then run:
+The canonical truths load as the generated rule `.claude/rules/canonical.md`, the root `CLAUDE.md` imports `workspace-context/index.md`, and `CLAUDE.local.md` imports this user's index. Nothing earlier in the flow writes them. Without them, the locked knowledge from Step 10 never reaches the main session, and the next session start reports "Setup incomplete". Create this user's folder if it is missing (`workspace-context/team-member/{user}/`), then run:
 
 ```bash
 node .claude/skills/ulysses/scripts/generate-claude-local.mjs --root .
@@ -421,7 +421,9 @@ node .claude/skills/ulysses/scripts/build-workspace-context.mjs --check --root .
 
 The first writes `CLAUDE.local.md` from `workspace.user` and regenerates the indexes, including the per-user one. The second writes the shared catalogs, and `--check` must then report them current. `CLAUDE.local.md` and the per-user index are gitignored. `canonical.md` and `index.md` are tracked.
 
-**Commit:** `git commit -m "chore: build the workspace-context catalogs" -- workspace-context/canonical.md workspace-context/index.md`
+If the second reports `"status": "blocked"`, a rule imported in an earlier step already sits at `.claude/rules/canonical.md`, which the builder never overwrites. Rename that rule and run it again.
+
+**Commit:** `git add .claude/rules/canonical.md workspace-context/index.md`, then `git commit -m "chore: build the workspace-context catalogs" -- .claude/rules/canonical.md workspace-context/index.md`
 
 ### Step 16: Set up workspace remote
 
@@ -533,6 +535,6 @@ This session is done. Start a fresh Claude Code session and run /start-work to b
 - The branch allows the user to review, adjust, or redo individual steps before merging
 - Documentation sources are first-class — always ask, always confirm access, always report failures
 - Chat history scanning uses a manifest to survive auto-compaction
-- **Launch point:** Launch `claude` from the workspace root. A worktree is a context boundary — `CLAUDE.md` discovery stops at its root and gitignored content is absent — so a chat started inside a project worktree (a task's `repos/{repo}/.claude/worktrees/{slug}/`) loads only that repo's own `CLAUDE.md`, without the workspace conventions or hooks. That is occasionally what you want for isolated, repo-only work; for normal work, stay at the root and reach worktrees by path.
+- **Launch point:** Launch `claude` from the workspace root. A chat started inside a project worktree (a task's `repos/{repo}/.claude/worktrees/{slug}/`) loads the workspace's `CLAUDE.md` and rules beside that repo's own, but not the context indexes and not the Ulysses plugin, so it has no workspace hooks, commands or agents. That is occasionally what you want for isolated, repo-only work; for normal work, stay at the root and reach worktrees by path.
 - **Skills are on-demand, not pre-loaded:** Skills are invoked explicitly by name (`/skill-name`) when needed; they are not loaded at session start. The `.skip` mechanism in `.claude/rules/` provides the analogous progressive-disclosure pattern for rules — a `.md.skip` file is present but inactive; rename it to `.md` to activate, rename it back to deactivate. Step 6 of this skill walks through the activation choices.
 - **`scope:` for path-scoped skills:** The `scope:` frontmatter field (shown as a commented-out example at the top of this file) restricts a skill so it activates only when the working directory is inside the declared path. Removing the `#` prefix from the example line turns this skill into a path-scoped skill — useful when you want a repo-specific skill available only from inside that repo's worktree.

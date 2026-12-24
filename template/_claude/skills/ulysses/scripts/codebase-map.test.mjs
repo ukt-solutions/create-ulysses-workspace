@@ -48,7 +48,9 @@ function repo(root, name, files) {
   spawnSync('git', ['-C', dir, 'add', '-A']);
 }
 
-const CLAUDE_MD = '## Workspace Config\nConfig lives in `workspace.json`.\n\n## Team Knowledge\n@workspace-context/canonical.md\n';
+// CLAUDE.md with the one include the template ships under `## Team Knowledge`
+// (gh:315): canonical loads as a rule, so it is not imported.
+const CLAUDE_MD = '## Workspace Config\nConfig lives in `workspace.json`.\n\n## Team Knowledge\n@workspace-context/index.md\n';
 
 function workspace({ eol = '\n', extra = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'codebase-map-'));

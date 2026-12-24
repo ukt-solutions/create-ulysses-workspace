@@ -2,9 +2,10 @@
 // Unit tests for build-workspace-context.mjs
 // Run: node template/_claude/skills/ulysses/scripts/build-workspace-context.test.mjs
 
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, symlinkSync, lstatSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { measure } from './context-footprint.mjs';
@@ -26,6 +27,13 @@ import {
   selectCanonicalContent,
   renderCanonicalBody,
 } from './build-workspace-context.mjs';
+import {
+  CANONICAL_RULE_PATH,
+  LEGACY_CANONICAL_PATH,
+  isGeneratedCanonical,
+  canonicalPlacement,
+  blockedCanonicalFix,
+} from '../lib/canonical-rule.mjs';
 
 const NULL_SELECTION = {
   status: 'ok',
@@ -421,7 +429,8 @@ console.log('# renderSharedIndex output');
     { rel: 'shared/b.md', isLocked: false, description: 'B.' },
   ];
   const out = renderSharedIndex(entries);
-  assert(out.includes('## Canonical (in CLAUDE.md context verbatim)'), 'has canonical heading');
+  assert(out.includes('## Canonical (loaded verbatim by .claude/rules/canonical.md)'), 'has canonical heading, naming the rule that loads it');
+  assert(!out.includes('in CLAUDE.md context verbatim'), 'the heading no longer says CLAUDE.md carries the locked files');
   assert(out.includes('## Shared'), 'has shared heading');
   assert(out.includes('- [shared/locked/a.md](shared/locked/a.md) — A.'), 'locked entry rendered');
   assert(out.includes('- [shared/b.md](shared/b.md) — B.'), 'shared entry rendered');
@@ -643,6 +652,14 @@ body
   assertEq(out[0].label, 'index.md', 'index first');
   assertEq(out[1].label, 'canonical.md', 'canonical second');
   assertEq(out[2].label, 'team-member/alice/index.md', 'per-user third');
+  // The two indexes stay beside their sources; canonical is a rule.
+  assertEq(out.map((a) => relative(root, a.path).split(sep).join('/')),
+    ['workspace-context/index.md', CANONICAL_RULE_PATH, 'workspace-context/team-member/alice/index.md'],
+    'canonical is written under .claude/rules/, the indexes under workspace-context/');
+  assertEq([CANONICAL_RULE_PATH, LEGACY_CANONICAL_PATH], ['.claude/rules/canonical.md', 'workspace-context/canonical.md'],
+    'both paths are root-relative and posix');
+  assert(out[1].content.split('\n')[6].startsWith('> Auto-generated concatenation of `workspace-context/shared/locked/*.md`'),
+    'the header names the sources from the workspace root, the line a generated file is known by');
   cleanup(root);
 }
 
@@ -812,7 +829,7 @@ This file has no markers.
   const v = extractCanonicalVariants({ name: 'no-markers', rawContent: raw });
   assertEq(v.full, '# Hello\n\nThis file has no markers.', 'full strips frontmatter, no markers to remove');
   assertEq(v.trimmed, v.full, 'trimmed === full when no markers present');
-  assertEq(v.stub, '> _Dropped for canonical budget — see `shared/locked/no-markers.md`._', 'stub is one-line breadcrumb');
+  assertEq(v.stub, '> _Dropped for canonical budget — see `workspace-context/shared/locked/no-markers.md`._', 'stub is one-line breadcrumb, naming the source from the workspace root');
 }
 
 {
@@ -837,10 +854,14 @@ Tail content.
   assert(!v.full.includes('canonical:trim'), 'full strips opener marker');
   assert(!v.full.includes('canonical:end-trim'), 'full strips closer marker');
   assert(v.trimmed.includes('Trimmed for canonical budget'), 'trimmed has breadcrumb');
+  assertEq(
+    v.trimmed.split('\n').filter((line) => line.startsWith('> _Trimmed for canonical budget')),
+    ['> _Trimmed for canonical budget — see `workspace-context/shared/locked/one-block.md` for full content._'],
+    'the trimmed breadcrumb names the source from the workspace root: canonical is a rule, not a file beside shared/');
   assert(!v.trimmed.includes('Droppable details here.'), 'trimmed drops wrapped content');
   assert(v.trimmed.includes('Tail content.'), 'trimmed keeps post-block content');
   assert(v.trimmed.includes('Always shown.'), 'trimmed keeps pre-block content');
-  assertEq(v.stub, '> _Dropped for canonical budget — see `shared/locked/one-block.md`._', 'stub form');
+  assertEq(v.stub, '> _Dropped for canonical budget — see `workspace-context/shared/locked/one-block.md`._', 'stub form');
 }
 
 {
@@ -982,7 +1003,7 @@ console.log('# readWorkspaceBudget');
 
 console.log('# selectCanonicalContent');
 
-function makeItem(name, priority, full, trimmed = full, stub = `> _Dropped for canonical budget — see \`shared/locked/${name}.md\`._`) {
+function makeItem(name, priority, full, trimmed = full, stub = `> _Dropped for canonical budget — see \`workspace-context/shared/locked/${name}.md\`._`) {
   return { name, priority, full, trimmed, stub };
 }
 
@@ -1515,6 +1536,338 @@ priority: critical
   cleanup(root);
 }
 
+console.log('# canonical is a rule under .claude/rules/ (gh:315)');
+
+// An `@` import in the root CLAUDE.md is expanded only for a session started at
+// the root: a session opened in a project repo or one of its worktrees got no
+// canonical, without a word. A file in .claude/rules/ loads in those sessions
+// too, so the builder writes canonical there and moves a copy still at the old
+// path — writing the rule first and deleting the old file after, never over a
+// file of the workspace's own.
+
+// The line every version before the move opened the file with, and the one
+// written now.
+const EARLY_HEADER = '> Auto-generated concatenation of `shared/locked/*.md`. Hand edits will be overwritten — update source files instead.';
+const NOW_HEADER = '> Auto-generated concatenation of `workspace-context/shared/locked/*.md`. Hand edits will be overwritten — update source files instead.';
+const rulePath = (root) => join(root, ...CANONICAL_RULE_PATH.split('/'));
+const legacyPath = (root) => join(root, ...LEGACY_CANONICAL_PATH.split('/'));
+const build = (mode, root) => spawnSync(process.execPath, [scriptPath, mode, '--root', root], { encoding: 'utf-8' });
+const ARTIFACTS = ['index.md', 'canonical.md', 'team-member/alice/index.md'];
+// A file that is not there reads as null, so a missing one fails the assertion
+// that expected it instead of ending the run.
+const textAt = (path) => (existsSync(path) ? readFileSync(path, 'utf8') : null);
+const bytesAt = (path) => (existsSync(path) ? readFileSync(path) : null);
+// A write that makes the folder, so a case states no more than it means.
+const put = (path, text) => {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+};
+
+// One locked truth and one team member, nothing built, and no .claude/ at
+// all: the shape of a workspace scaffolded but not yet through /workspace-init.
+const setupUnbuilt = () => {
+  const root = setupFixture();
+  writeFileSync(join(root, 'workspace-context', 'shared', 'locked', 'truth.md'), '---\ndescription: Truth.\n---\n\nTruths are true.\n');
+  mkdirSync(join(root, 'workspace-context', 'team-member', 'alice'), { recursive: true });
+  writeFileSync(join(root, 'workspace-context', 'team-member', 'alice', 'note.md'), '---\ndescription: Note.\n---\n\nNote.\n');
+  return root;
+};
+
+// Every file under `root` by a hash of its bytes, so two states of the tree
+// compare without printing them.
+const snapshot = (root) => {
+  const out = {};
+  const walk = (dir, prefix) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const rel = prefix + entry.name;
+      if (entry.isDirectory()) walk(join(dir, entry.name), `${rel}/`);
+      else out[rel] = createHash('sha256').update(readFileSync(join(dir, entry.name))).digest('hex');
+    }
+  };
+  walk(root, '');
+  return out;
+};
+
+// What earlier versions of the builder wrote, each as a whole file.
+const EARLY_CANONICALS = {
+  'the first version, with a generated: stamp': [
+    '---', 'type: canonical', 'generated: 2026-04-27T00:00:00.000Z', '---', '',
+    '# workspace-context — canonical truths', '', EARLY_HEADER, '',
+    '## truth', '', 'Truths are true.', '',
+  ].join('\n'),
+  'a later one, without the stamp': [
+    '---', 'type: canonical', '---', '',
+    '# workspace-context — canonical truths', '', EARLY_HEADER, '> Budget: off; current: 17 bytes.', '',
+    '## truth', '', 'Truths are true.', '',
+  ].join('\n'),
+  'one under a budget': [
+    '---', 'type: canonical', 'budget: 1500', 'status: trimmed', '---', '',
+    '# workspace-context — canonical truths', '', EARLY_HEADER,
+    '> Budget: 1500 bytes (body); current: 1200 bytes; status: trimmed (1 reference files trimmed).', '',
+    '## truth', '', 'Truths are true.', '',
+  ].join('\n'),
+};
+
+{
+  // Written where it loads, the old copy removed, and neither again.
+  const root = setupUnbuilt();
+  assert(!existsSync(join(root, '.claude')), 'the fixture has no .claude/ to begin with');
+
+  const first = build('--write', root);
+  assertEq(first.status, 0, '--write exits 0 with no .claude/rules/ to write into');
+  assertEq(JSON.parse(first.stdout), { status: 'written', artifacts: ARTIFACTS },
+    'all three artifacts are reported and nothing as removed: no canonical sat at the old path');
+  assert(existsSync(rulePath(root)), '.claude/rules/ is created, and the rule written in it');
+  assertEq(textAt(rulePath(root)), regenerateAll(root)[1].content, 'the rule holds the plan\u0027s canonical artifact');
+  assert(!existsSync(legacyPath(root)), 'nothing is written at the old path');
+
+  const check = build('--check', root);
+  assertEq(check.status, 0, '--check exits 0 after --write');
+  const current = JSON.parse(check.stdout);
+  assertEq([current.status, 'leftover' in current, 'blocked' in current], ['current', false, false],
+    'nothing is reported leftover or blocked');
+
+  // An edit to the generated rule keeps its header, so the rule is stale, not
+  // the workspace's own: --write overwrites it, as it always has.
+  put(rulePath(root), `${textAt(rulePath(root))}A hand edit.\n`);
+  const edited = JSON.parse(build('--check', root).stdout);
+  assertEq([edited.status, edited.stale, edited.missing, 'blocked' in edited], ['stale', ['canonical.md'], [], false],
+    'a hand edit to the generated rule reads as stale, and is not in the way');
+  assertEq(build('--write', root).status, 0, '--write regenerates it');
+  assert(!String(textAt(rulePath(root))).includes('A hand edit.'), 'and the edit is gone');
+
+  // The old copy comes back, as an earlier version left it.
+  writeFileSync(legacyPath(root), EARLY_CANONICALS['the first version, with a generated: stamp']);
+  const leftover = build('--check', root);
+  assertEq(leftover.status, 1, '--check exits 1 while a generated canonical is still at the old path');
+  assertEq(JSON.parse(leftover.stdout), { status: 'stale', missing: [], stale: [], leftover: [LEGACY_CANONICAL_PATH], canonical: current.canonical },
+    'it is named under leftover, with nothing missing or stale');
+
+  const before = snapshot(root);
+  const second = build('--write', root);
+  assertEq(second.status, 0, '--write exits 0 on the leftover');
+  assertEq(JSON.parse(second.stdout), { status: 'written', artifacts: ARTIFACTS, removed: [LEGACY_CANONICAL_PATH] },
+    'the payload names the file it removed');
+  assert(!existsSync(legacyPath(root)), 'the old copy is deleted');
+  delete before[LEGACY_CANONICAL_PATH];
+  assertEq(snapshot(root), before, 'and nothing else changes: the rule and the indexes are written as they were, byte for byte');
+  assertEq(build('--write', root).stdout, `${JSON.stringify({ status: 'written', artifacts: ARTIFACTS })}\n`,
+    'a second --write removes nothing, and names nothing as removed');
+  cleanup(root);
+}
+
+{
+  // A rule of the workspace's own at the rule's path.
+  const root = setupUnbuilt();
+  build('--write', root);
+  const old = EARLY_CANONICALS['a later one, without the stamp'];
+  writeFileSync(legacyPath(root), old);
+  put(rulePath(root), '# Canonical\n\nOur own rules, by hand.\n');
+  // So that "the indexes are still written" is something that can be seen.
+  rmSync(join(root, 'workspace-context', 'index.md'));
+  writeFileSync(join(root, 'workspace-context', 'team-member', 'alice', 'index.md'), 'edited\n');
+  const ours = bytesAt(rulePath(root));
+
+  const r = build('--write', root);
+  assertEq(r.status, 1, '--write exits 1 when the workspace\u0027s own rule sits at the rule path');
+  assertEq(JSON.parse(r.stdout), {
+    status: 'blocked',
+    artifacts: ['index.md', 'team-member/alice/index.md'],
+    blocked: [{ path: CANONICAL_RULE_PATH, reason: 'is the workspace\u0027s own file, not the generated canonical' }],
+  }, 'the payload says what was written and what is in the way');
+  assert(r.stderr.includes(CANONICAL_RULE_PATH) && r.stderr.includes('rename it'),
+    'stderr names the file and says to rename it');
+  assertEq(bytesAt(rulePath(root)), ours, 'the rule is left byte-identical');
+  assertEq(readFileSync(legacyPath(root), 'utf8'), old,
+    'the old copy is left alone: it is what a CLAUDE.md still importing it loads');
+  const plan = regenerateAll(root);
+  assertEq(readFileSync(join(root, 'workspace-context', 'index.md'), 'utf8'), plan[0].content, 'the shared index is still written');
+  assertEq(readFileSync(join(root, 'workspace-context', 'team-member', 'alice', 'index.md'), 'utf8'), plan[2].content, 'and the per-user index');
+
+  // --check names the same file and does not also call the rule missing or stale.
+  const c = build('--check', root);
+  assertEq(c.status, 1, '--check exits 1 on a blocked rule');
+  const payload = JSON.parse(c.stdout);
+  assertEq([payload.status, payload.missing, payload.stale], ['stale', [], []], 'a blocked rule is not also reported missing or stale');
+  assertEq([payload.leftover, payload.blocked], [[LEGACY_CANONICAL_PATH], [
+    { path: CANONICAL_RULE_PATH, reason: 'is the workspace\u0027s own file, not the generated canonical' },
+  ]], 'the old copy and the file in the way are each named once');
+  cleanup(root);
+}
+
+{
+  // A hand-written file at the old path.
+  const root = setupUnbuilt();
+  build('--write', root);
+  const ours = 'My own notes on what is canonical here.\n';
+  writeFileSync(legacyPath(root), ours);
+  rmSync(join(root, 'workspace-context', 'index.md'));
+  const rule = bytesAt(rulePath(root));
+
+  const r = build('--write', root);
+  assertEq(r.status, 1, '--write exits 1 when a hand-written file sits at the old path');
+  assertEq(JSON.parse(r.stdout), {
+    status: 'blocked',
+    artifacts: ['index.md', 'team-member/alice/index.md'],
+    blocked: [{ path: LEGACY_CANONICAL_PATH, reason: 'is a hand-written file, not the generated canonical' }],
+  }, 'the payload says what was written and what is in the way');
+  assert(r.stderr.includes(LEGACY_CANONICAL_PATH) && r.stderr.includes('move it, or delete it'),
+    'stderr names the file and says to move or delete it');
+  assertEq(readFileSync(legacyPath(root), 'utf8'), ours, 'the hand-written file is left byte-identical');
+  assertEq(bytesAt(rulePath(root)), rule, 'the rule on disk is neither rewritten nor removed');
+  assertEq(readFileSync(join(root, 'workspace-context', 'index.md'), 'utf8'), regenerateAll(root)[0].content, 'the shared index is still written');
+
+  // With no rule on disk, none is written: the canonical artifact waits for
+  // the operator as a whole.
+  rmSync(rulePath(root), { force: true });
+  const none = build('--write', root);
+  assertEq(none.status, 1, 'still blocked with no rule on disk');
+  assert(!existsSync(rulePath(root)), 'no rule is written beside a hand-written old copy');
+  assertEq(readFileSync(legacyPath(root), 'utf8'), ours, 'and the old copy is as it was');
+  const c = JSON.parse(build('--check', root).stdout);
+  assertEq([c.status, c.missing, c.stale, c.leftover, c.blocked], ['stale', ['canonical.md'], [], undefined, [
+    { path: LEGACY_CANONICAL_PATH, reason: 'is a hand-written file, not the generated canonical' },
+  ]], '--check reports the missing rule and the file in the way, and no leftover: the old copy is not generated');
+
+  // One of the workspace's own at both paths: both are named, the rule first.
+  put(rulePath(root), '# Ours\n');
+  const both = build('--write', root);
+  assertEq((JSON.parse(both.stdout).blocked ?? []).map((entry) => entry.path), [CANONICAL_RULE_PATH, LEGACY_CANONICAL_PATH],
+    'a file in the way at both paths is reported at both');
+  cleanup(root);
+}
+
+{
+  // What every earlier version wrote is still recognised, under either line
+  // ending and at either path: a copy left at the old path by any of them moves.
+  const root = mkdtempSync(join(tmpdir(), 'wc-headers-'));
+  mkdirSync(join(root, '.claude', 'rules'), { recursive: true });
+  mkdirSync(join(root, 'workspace-context'), { recursive: true });
+  const writtenNow = regenerateAll(setupUnbuilt())[1].content.trimEnd();
+  const versions = { ...EARLY_CANONICALS, 'as written now': writtenNow };
+  for (const [label, text] of Object.entries(versions)) {
+    for (const eol of ['\n', '\r\n']) {
+      for (const rel of [LEGACY_CANONICAL_PATH, CANONICAL_RULE_PATH]) {
+        writeFileSync(join(root, ...rel.split('/')), text.replace(/\n/g, eol));
+        assert(isGeneratedCanonical(join(root, ...rel.split('/'))),
+          `${label}, ${JSON.stringify(eol)} line endings, at ${rel}: recognised as generated`);
+      }
+    }
+  }
+  cleanup(root);
+
+  const moved = setupUnbuilt();
+  writeFileSync(legacyPath(moved), EARLY_CANONICALS['the first version, with a generated: stamp'].replace(/\n/g, '\r\n'));
+  const r = build('--write', moved);
+  assertEq([r.status, JSON.parse(r.stdout).removed, existsSync(legacyPath(moved))], [0, [LEGACY_CANONICAL_PATH], false],
+    'a CRLF copy from the first version is deleted once the rule is written');
+  cleanup(moved);
+}
+
+{
+  // What is the workspace's own: the frontmatter alone, a header quoted far
+  // down, another generator's line — and where the top of the file ends.
+  const root = setupUnbuilt();
+  mkdirSync(join(root, '.claude', 'rules'), { recursive: true });
+  const rule = (text) => {
+    writeFileSync(rulePath(root), text);
+    return isGeneratedCanonical(rulePath(root));
+  };
+  assert(!rule('---\ntype: canonical\n---\n\n# Ours\n\nOur own rules.\n'), 'type: canonical frontmatter alone is not the generated file');
+  const quoted = (atLine) => [
+    ...Array.from({ length: atLine - 1 }, (_, i) => `Rule ${i + 1} of ours.`),
+    EARLY_HEADER,
+  ].join('\n') + '\n';
+  assert(!rule(quoted(40)), 'a rule of the workspace\u0027s that quotes the header far down is not taken for the generated file');
+  assert(!rule(quoted(21)), 'on line 21 it is still the workspace\u0027s: only the first 20 lines are looked at');
+  assert(rule(quoted(20)), 'on line 20 it reads as generated — the limit of what the top of a file can tell');
+  assert(!rule('> Auto-generated concatenation of `shared/*.md`. Nothing here is ours to overwrite.\n'),
+    'the line for other sources is not this generator\u0027s');
+  assert(!rule('# Ours\n\n> Auto-generated by hand. Edits are welcome.\n'), 'a look-alike line is not it either');
+  assert(rule(''), 'an empty file is the builder\u0027s to write');
+  assert(rule('  \n\t\n'), 'and so is a blank one');
+
+  rmSync(rulePath(root));
+  assert(!isGeneratedCanonical(rulePath(root)), 'an absent path is not a generated file');
+  mkdirSync(rulePath(root));
+  assert(!isGeneratedCanonical(rulePath(root)), 'nor a directory');
+  cleanup(root);
+}
+
+{
+  // A symbolic link at the rule path is the workspace's own, wherever it
+  // points: it is neither followed nor written through.
+  const root = setupUnbuilt();
+  build('--write', root);
+  const generated = textAt(rulePath(root)) ?? '';
+  const elsewhere = join(root, 'elsewhere.md');
+  writeFileSync(elsewhere, generated);
+  mkdirSync(dirname(rulePath(root)), { recursive: true });
+  rmSync(rulePath(root), { force: true });
+  let linked = true;
+  try {
+    symlinkSync(elsewhere, rulePath(root), 'file');
+  } catch (err) {
+    // Creating a file symlink needs a privilege Windows sessions lack.
+    if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EINVAL', 'ENOSYS', 'UNKNOWN'].includes(err.code)) throw err;
+    linked = false;
+    console.log('  (skip: a file symlink needs privileges on Windows)');
+  }
+  if (linked) {
+    assert(!isGeneratedCanonical(rulePath(root)), 'a link to a generated canonical is not one');
+    assertEq(canonicalPlacement(root).blocked.map((entry) => entry.path), [CANONICAL_RULE_PATH], 'it is in the way');
+    const r = build('--write', root);
+    assertEq(r.status, 1, '--write exits 1 and leaves the link alone');
+    assert(lstatSync(rulePath(root)).isSymbolicLink(), 'the link is neither replaced nor deleted');
+    assertEq(readFileSync(elsewhere, 'utf8'), generated, 'and its target is as it was');
+
+    // A dangling one would be written through by a check that followed it.
+    rmSync(rulePath(root), { force: true });
+    symlinkSync(join(root, 'nowhere.md'), rulePath(root), 'file');
+    assertEq(canonicalPlacement(root).blocked.map((entry) => entry.path), [CANONICAL_RULE_PATH], 'a dangling link is in the way too');
+    assertEq(build('--write', root).status, 1, '--write refuses it');
+    assert(!existsSync(join(root, 'nowhere.md')), 'and creates nothing at the other end of it');
+  }
+  cleanup(root);
+}
+
+{
+  // canonicalPlacement, as the audit reads it.
+  const root = setupUnbuilt();
+  assertEq(canonicalPlacement(root), { blocked: [], leftover: false }, 'nothing at either path');
+  mkdirSync(join(root, '.claude', 'rules'), { recursive: true });
+  writeFileSync(rulePath(root), EARLY_CANONICALS['a later one, without the stamp']);
+  assertEq(canonicalPlacement(root), { blocked: [], leftover: false }, 'a generated rule alone is nothing to report');
+  writeFileSync(legacyPath(root), EARLY_CANONICALS['a later one, without the stamp']);
+  assertEq(canonicalPlacement(root), { blocked: [], leftover: true }, 'a generated copy at the old path is a leftover');
+  writeFileSync(rulePath(root), '# Ours\n');
+  writeFileSync(legacyPath(root), 'ours as well\n');
+  assertEq(canonicalPlacement(root), {
+    blocked: [
+      { path: CANONICAL_RULE_PATH, reason: 'is the workspace\u0027s own file, not the generated canonical' },
+      { path: LEGACY_CANONICAL_PATH, reason: 'is a hand-written file, not the generated canonical' },
+    ],
+    leftover: false,
+  }, 'a file of the workspace\u0027s own at either path is in the way, the rule path named first');
+  assertEq([blockedCanonicalFix(CANONICAL_RULE_PATH), blockedCanonicalFix(LEGACY_CANONICAL_PATH)],
+    ['rename it', 'move it, or delete it if it is no longer wanted'], 'and each has its fix');
+  cleanup(root);
+}
+
+{
+  // No workspace-context/: nothing to build, so nothing is placed either, and
+  // a file of the workspace's own at the rule path is no business of the builder.
+  const root = mkdtempSync(join(tmpdir(), 'wc-bare-'));
+  mkdirSync(join(root, '.claude', 'rules'), { recursive: true });
+  writeFileSync(rulePath(root), '# Ours\n');
+  const w = build('--write', root);
+  assertEq([w.status, w.stdout], [0, '{"status":"written","artifacts":[]}\n'], '--write writes nothing and says so');
+  assertEq(readFileSync(rulePath(root), 'utf8'), '# Ours\n', 'and touches no rule');
+  const c = build('--check', root);
+  assertEq([c.status, JSON.parse(c.stdout)], [0, { status: 'current', missing: [], stale: [], artifacts: 0 }], '--check is current');
+  cleanup(root);
+}
+
 console.log('# the local-dev-environment rule describes how its file loads');
 {
   // The optional local-dev-environment rule keeps a local-only file under
@@ -1549,6 +1902,30 @@ console.log('# the local-dev-environment rule describes how its file loads');
   assert(regenerateAll(root).every((a) => !a.content.includes('DEV_ENV_BODY')),
     'the import loads the file for this machine without publishing it to a catalog');
   cleanup(root);
+}
+
+// A workspace that edited the builder may keep its own through an update while
+// the scripts that import it are replaced (gh:315). So those may ask the
+// builder only for names it exported before canonical was a rule: any other
+// name stops the script at import, in that workspace alone.
+{
+  const LONG_EXPORTED = new Set([
+    'DEFAULT_CANONICAL_BUDGET', 'extractCanonicalVariants', 'readWorkspaceBudget', 'renderCanonicalBody',
+    'selectCanonicalContent', 'buildSharedIndex', 'renderSharedIndex', 'buildCanonical', 'renderCanonical',
+    'buildTeamMemberIndex', 'renderTeamMemberIndex', 'listTeamMembers', 'regenerateAll', 'fingerprint',
+    'readDescription', 'stripFrontmatter', 'gitIgnoredPaths', 'isLocalOnlyName', 'readIgnorePrefixes', 'isIgnored',
+  ]);
+  const here = dirname(fileURLToPath(import.meta.url));
+  let importers = 0;
+  for (const name of readdirSync(here).filter((f) => f.endsWith('.mjs') && !f.endsWith('.test.mjs'))) {
+    const text = readFileSync(join(here, name), 'utf8');
+    for (const [, names] of text.matchAll(/import\s*\{([^}]*)\}\s*from\s*'\.\/build-workspace-context\.mjs'/g)) {
+      importers++;
+      const unknown = names.split(',').map((n) => n.trim()).filter((n) => n && !LONG_EXPORTED.has(n));
+      assertEq(unknown, [], `${name} imports nothing an older builder lacks`);
+    }
+  }
+  assert(importers >= 2, 'the scripts that import the builder were found');
 }
 
 console.log('');
