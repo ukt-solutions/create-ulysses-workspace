@@ -23,16 +23,22 @@
 // had activated it, and recorded the payload's hash, so the entry is that of
 // the last payload while the active file may hold content from several
 // updates back. Such an entry is believed only under the mark
-// (activatedRuleBase, below), and only for a workspace that holds the rule
-// under its active name alone: the marked baselines 1.0.0-rc.10 and rc.11
-// wrote kept the entry of a rule with a .skip still beside it against the
-// .skip, not the active file, so there it counts only while the active file
-// is exactly what it records. A reconstructed baseline is never believed
-// about one either, mark or no mark: it is the installed version's template,
-// but a workspace that had no baseline never had its activated rules updated
-// by the updates before it, so the rule may hold an older version than that.
-// The first update that rewrites an unbelieved baseline writes a marked one,
-// so the doubt lasts one update.
+// (activatedRuleBase, below). Under it a rule is believed while the
+// workspace holds it under its active name alone, its writer having held the
+// active file against the entry. One state nothing on disk can show is the
+// known limit of the mark: the marked baselines 1.0.0-rc.10 and rc.11 wrote
+// kept the entry of a rule with a .skip still beside it against that .skip,
+// so a pair of theirs whose .skip was deleted by hand before the next update
+// now sits alone under an entry that may describe the .skip that was, and is
+// believed. A pair whose .skip is still there is not taken at its entry's
+// word: there it counts only while the active file is exactly what it
+// records. A reconstructed baseline is never believed about one either,
+// mark or no mark: it is the installed version's template, but a workspace
+// that had no baseline never had its activated rules updated by the updates
+// before it, so the rule may hold an older version than that. The first
+// update that rewrites an unbelieved baseline writes a marked one, so the
+// doubt lasts one update — for a pair, as long as the stray stays beside the
+// rule.
 //
 // Written by `--init` scaffolding (lib/init.mjs), by /workspace-init once the
 // remaining components are installed, and at the end of every /workspace-update
