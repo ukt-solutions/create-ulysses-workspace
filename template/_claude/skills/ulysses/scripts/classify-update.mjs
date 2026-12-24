@@ -76,16 +76,34 @@
 //                updated, localOnly or differs with the meanings they carry
 //                above — and differs, too, when the baseline has no entry to
 //                go by — and `reason` the modification registered for the
-//                active path, or failing that for the .skip path. The entry
-//                is in no other list (gh:180, gh:306).
+//                active path, or failing that for the .skip path — a fallback
+//                that holds only while no .skip sits beside the rule. The
+//                entry is in no other list (gh:180, gh:306).
+//                A .skip a workspace holds beside the active rule — a copy
+//                where a rename was meant, or one an earlier update put
+//                back — is in no list at all: the rule is still activated and
+//                judged by the active file, and the entry carries up to three
+//                more fields. `skipAlsoInstalled: true` and `skipEdited` —
+//                true when the .skip's bytes are neither the payload's .skip
+//                nor the baseline's entry for the .skip path, so deleting it
+//                would lose them (gh:309); the active file is no witness that
+//                they are kept, since it may hold the same edit today and the
+//                template's version after this update. `skipReason` only for
+//                a pair whose .skip path is registered: there the reason
+//                under that name describes the .skip, and `reason` stays the
+//                active path's alone. Without a .skip beside the rule, none
+//                of the three is present.
 //                Which baseline entry is the rule's is
 //                template-baseline.mjs's activatedRuleBase to say. The .skip
 //                entry counts only in a baseline marked activatedRules:
-//                "tracked": one written before the mark recorded it without
-//                a look at the active file, so under one of those every rule
-//                that differs from the payload is differs and is asked
-//                about. The in-place entry of a rule the template demoted
-//                from mandatory to optional counts in any baseline.
+//                "tracked" — one written before the mark recorded it without
+//                a look at the active file — and for a pair only while the
+//                active file is exactly what it records: the marked baselines
+//                1.0.0-rc.10 and rc.11 wrote kept it against the .skip beside
+//                the rule. Under either doubt every rule that differs from
+//                the payload is differs and is asked about. The in-place
+//                entry of a rule the template demoted from mandatory to
+//                optional counts in any baseline.
 //   removed    — installed file with no payload counterpart: the template
 //                stopped shipping it. Excludes what the workspace owns:
 //                the config files above (the template dropping one hands it
@@ -339,7 +357,8 @@
 //                     present as `updated` again next time. An activated
 //                     rule is one of them where the previous baseline can
 //                     vouch for an entry of the rule: its active file is
-//                     what is held against it. From an older baseline nothing
+//                     what is held against it, a .skip installed beside it
+//                     or not. From an older baseline nothing
 //                     is kept for a rule. The baseline written is marked
 //                     activatedRules: "tracked". See template-baseline.mjs.
 //                     Throws rather than writing an empty baseline.
@@ -768,12 +787,14 @@ export function classifyUpdate({ root, payload, baseline: baselineArg = null }) 
       continue;
     }
     // A .skip rule whose active counterpart is installed was deliberately
-    // activated by this workspace. The rule stays active and the .skip is
-    // never installed, but it is still the template's file: it is judged
-    // exactly as it would be in place, and reported as activated, not new.
+    // activated by this workspace — by a rename, or by a copy that left the
+    // .skip in place. The rule stays active and the .skip is never
+    // installed, but it is still the template's file: it is judged exactly
+    // as it would be in place, by the active file, and reported as
+    // activated, not new. A .skip beside it is in no list at all.
     if (rel.startsWith('.claude/rules/') && rel.endsWith('.md.skip')) {
       const active = rel.slice(0, -'.skip'.length);
-      if (existsSync(join(absRoot, active)) && !existsSync(join(absRoot, rel))) {
+      if (existsSync(join(absRoot, active))) {
         result.activated.push(activatedEntry(absRoot, absPayload, rel, active, baseline, mods.modifications));
         continue;
       }
@@ -951,23 +972,53 @@ function movedEntry(absRoot, absPayload, file, from, baseline, modifications) {
  * from a template change, and the rule is `differs`, as an installed file
  * with no entry is. Which entry is the rule's is activatedRuleBase's to say:
  * the .skip entry counts only under the mark of a baseline that tracks
- * activated rules, the in-place entry of a demoted rule in any baseline. An
- * older baseline's .skip entry was recorded without a look at the active
- * file, so under one of those every rule that differs from the payload is
- * `differs` and is asked about. A reason registered for the active path
+ * activated rules, and for a pair only while the active file is exactly what
+ * it records; the in-place entry of a demoted rule in any baseline. An older
+ * baseline's .skip entry was recorded without a look at the active file, and
+ * a marked one's says nothing of a pair's active file it does not match, so
+ * under either every rule that differs from the payload is `differs` and is
+ * asked about.
+ *
+ * A .skip installed beside the active rule (gh:309) is the workspace's to
+ * delete, and all the entry says of it is what that would cost:
+ * `skipAlsoInstalled`, and `skipEdited` — true when the .skip's bytes are
+ * neither the payload's .skip nor the baseline's entry for the .skip path.
+ * The active file is no witness that they are kept: it may hold the same
+ * edit today and the template's version after an update, which leaves the
+ * .skip the only copy of the edit. The kind is the active file's, whatever
+ * the .skip holds. The registry speaks for each file by its own key:
+ * `reason` is the active path's and `skipReason` the .skip path's, and with
+ * a .skip beside the rule one registered under the .skip name is no
+ * fallback for the rule — it describes the .skip, not the active file.
+ * Without a .skip beside it, a reason registered for the active path
  * follows the rule; failing that, one registered for the .skip path.
  */
 function activatedEntry(absRoot, absPayload, skip, active, baseline, modifications) {
   const entry = { skip, active };
   const wsHash = hashBytes(readFileSync(join(absRoot, active)));
   const payloadHash = hashBytes(readFileSync(join(absPayload, skip)));
-  const baseHash = activatedRuleBase(baseline, skip, active)?.hash;
+  const stray = join(absRoot, skip);
+  const pair = existsSync(stray) ? { activeHash: wsHash } : null;
+  let skipEdited = false;
+  if (pair !== null) {
+    const kept = [payloadHash];
+    if (typeof baseline?.files[skip] === 'string') kept.push(baseline.files[skip]);
+    skipEdited = !kept.includes(hashBytes(readFileSync(stray)));
+  }
+  const baseHash = activatedRuleBase(baseline, skip, active, pair)?.hash;
   if (wsHash === payloadHash) entry.kind = 'identical';
   else if (baseHash !== undefined && wsHash === baseHash) entry.kind = 'updated';
   else if (baseHash !== undefined && payloadHash === baseHash) entry.kind = 'localOnly';
   else entry.kind = 'differs';
-  const reason = registeredReason(modifications, active) ?? registeredReason(modifications, skip);
+  if (pair !== null) {
+    entry.skipAlsoInstalled = true;
+    entry.skipEdited = skipEdited;
+  }
+  const reason = registeredReason(modifications, active)
+    ?? (pair === null ? registeredReason(modifications, skip) : undefined);
   if (reason !== undefined) entry.reason = reason;
+  const skipReason = pair === null ? undefined : registeredReason(modifications, skip);
+  if (skipReason !== undefined) entry.skipReason = skipReason;
   return entry;
 }
 

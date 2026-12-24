@@ -2269,6 +2269,55 @@ function teamWorkspace(team = TEAM) {
   }
 }
 
+// 22b. section 3 — a rule the workspace holds under both names, its .md
+//     active and a .skip beside it (gh:309): activated by a copy instead of
+//     a rename, or left so by an earlier update. The .md is the rule that
+//     loads and the .skip does nothing, so nothing is broken — one info line
+//     per pair, on the .skip, and the exit code stays 0. Either file alone is
+//     what it always was, an active rule or an optional one, and reports
+//     nothing.
+{
+  const pairs = (result) => bySection(result, 'structure').filter((f) => f.message.includes('sits beside the active'));
+  const STRAY = (name) => `sits beside the active rules/${name}.md — the .md is the rule that loads and this .skip does nothing; delete it if it is not wanted`;
+  const withRules = (names) => makeWorkspace({}, (r) => {
+    for (const name of names) writeFileSync(join(r, '.claude', 'rules', name), 'A rule.\n');
+  });
+
+  // One pair, beside a .skip nobody activated.
+  const one = withRules(['paired.md', 'paired.md.skip', 'dormant.md.skip']);
+  const result = await audit(one);
+  assertEq(pairs(result).map((f) => [f.section, f.severity, f.file, f.message]), [
+    ['structure', 'info', '.claude/rules/paired.md.skip', STRAY('paired')],
+  ], 'rulePairReported: a rule under both names is one info line on the .skip, and a .skip with no active rule reports nothing');
+  assertEq(result.summary.exitCode, 0, 'a pair is info — the exit code stays 0');
+  assertEq(result.summary.issues, 0, 'and it is never counted as an issue');
+  assertTrue(renderReport(result).includes(STRAY('paired')), 'the human report carries the line');
+  cleanup(one);
+
+  // Several pairs are several lines, by rule name.
+  const several = withRules(['zeta.md', 'zeta.md.skip', 'alpha.md', 'alpha.md.skip']);
+  assertEq(pairs(await audit(several)).map((f) => f.file), ['.claude/rules/alpha.md.skip', '.claude/rules/zeta.md.skip'],
+    'every pair is its own line, in name order');
+  cleanup(several);
+
+  // Either alone: an active rule (the fixture's keep.md is one), a .skip
+  // nobody activated, and names that are no pair at all.
+  for (const names of [[], ['dormant.md.skip'], ['standalone.md'], ['notes.md', 'notes.md.skip.txt'], ['other.md.skip.txt']]) {
+    const root = withRules(names);
+    assertEq(pairs(await audit(root)), [], `rules ${JSON.stringify(names)} report no pair`);
+    cleanup(root);
+  }
+
+  // A .md.skip outside the rules folder has no active twin: under skills/
+  // it is a file of the skill's, not a rule waiting beside one.
+  const elsewhere = makeWorkspace({}, (r) => {
+    writeFileSync(join(r, '.claude', 'skills', 'demo', 'notes.md'), 'notes\n');
+    writeFileSync(join(r, '.claude', 'skills', 'demo', 'notes.md.skip'), 'notes\n');
+  });
+  assertEq(pairs(await audit(elsewhere)), [], 'a .md beside a .md.skip under skills/ is no pair');
+  cleanup(elsewhere);
+}
+
 // 8a. no roster → no findings, one ✓ line that says the checks are off
 {
   const root = makeWorkspace();

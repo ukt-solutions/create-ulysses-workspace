@@ -27,10 +27,13 @@
 //                         warning (gh:194), one info line for the sessions a
 //                         workspace still holds under the legacy session
 //                         lifecycle, decided by the sessions directory alone,
-//                         and one info line for each workspace.disabledHooks
+//                         one info line for each workspace.disabledHooks
 //                         name that matches no shipped hook — an entry that
-//                         switches nothing off. The gh account a workspace
-//                         runs as (workspace.forge.account,
+//                         switches nothing off — and one for each rule held
+//                         under both names, an active .md with a .skip beside
+//                         it that loads nothing and no update rewrites
+//                         (gh:309). The gh account a workspace runs as
+//                         (workspace.forge.account,
 //                         workspace.tracker.account, gh:278): one that
 //                         refuses is an issue, like a malformed writeIdentity;
 //                         gh's active account being none of them, or the
@@ -613,6 +616,25 @@ export async function runAudit({
             `workspace.disabledHooks names '${name}', which matches no shipped hook — the entry switches nothing off; remove it or correct the name`);
         }
       }
+    }
+  }
+  // A rule the workspace holds under both names: activated by a copy
+  // instead of a rename, or with a .skip an earlier update put back
+  // (gh:309). Only the .md loads — the .skip beside it does nothing, and no
+  // update rewrites it — so nothing is broken: each pair is one info line,
+  // on the .skip, which is the workspace's to delete. Regular files under
+  // rules/ only; a .md.skip anywhere else has no active twin.
+  {
+    const rulesDir = join(absRoot, '.claude', 'rules');
+    const isFile = (name) => {
+      try { return statSync(join(rulesDir, name)).isFile(); } catch { return false; }
+    };
+    let names = [];
+    try { names = readdirSync(rulesDir).sort(); } catch { /* no rules directory: found above */ }
+    for (const name of names) {
+      if (!name.endsWith('.md') || !isFile(name) || !isFile(`${name}.skip`)) continue;
+      add('structure', 'info', `.claude/rules/${name}.skip`,
+        `sits beside the active rules/${name} — the .md is the rule that loads and this .skip does nothing; delete it if it is not wanted`);
     }
   }
 
