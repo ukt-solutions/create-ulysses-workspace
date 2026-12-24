@@ -118,10 +118,15 @@
 // minutes (default 30) counted from the end of the settle, and when the
 // last pending entry goes terminal every entry is read once more so a
 // green read from early in the wait cannot stand if the PR went red after
-// it. "none" (no CI configured) and "success" proceed to the merges, in
-// file order, un-re-gated. --skip-checks bypasses the gate and is recorded
-// as checksSkipped in the output — the escape hatch for CI broken in ways
-// the PR cannot fix. Local entries skip checks: there is no forge to ask.
+// it. A read the forge cannot answer — a 5xx, a network failure — is no
+// state of the PR: under --wait it is read again at that same interval
+// until the timeout, and without --wait the run stops with the forge's
+// error (gh:310). It is never taken for pending, so a young PR's later
+// "none" still goes through the settle. "none" (no CI configured) and
+// "success" proceed to the merges, in file order, un-re-gated.
+// --skip-checks bypasses the gate and is recorded as checksSkipped in the
+// output — the escape hatch for CI broken in ways the PR cannot fix. Local
+// entries skip checks: there is no forge to ask.
 //
 // Who may run those merges is mergeApproval (gh:202): any not-yet-merged
 // entry stamped "operator" — one is enough; the workspace PR may never
@@ -141,23 +146,29 @@
 // where it is, without checking it out: the clone stays on its default.
 // The project repos merge first, the workspace repo only when every project
 // merge succeeded; a PR the forge reports as already MERGED and a local
-// branch already contained in its base both count as done — and read no checks — which is what makes re-running
-// after a partial failure, or after the operator merged the PRs in the
-// forge UI (gh:202's operator mode), safe. An empty or malformed PRs
-// file — or one naming a repo other than "." or a plain repo name, since
-// a local entry's repo becomes a path — is refused outright: no entries
-// means nothing to merge and nothing to close. Once everything is merged
-// the launcher is pulled --ff-only — only when it sits on the workspace
-// default branch (else pullSkipped), never when "." was itself merged
-// locally (the launcher already has that work), when the workspace repo
-// is local (no forge merge happened that a pull could fetch), or when the
-// launcher branch has no upstream to pull from — pullSkipped names which —
-// and a failed pull is reported as pullFailed in the JSON rather than an
-// error, because the merges stand and the issue still closes — and then
-// the linked issue closes with a Merged: comment, but only when
-// --work-item is given AND a tracker is configured; with no tracker the
-// JSON reports closed: null and closeSkipped. On a merge failure it stops
-// and names what is still open.
+// branch already contained in its base both count as done — and read no
+// checks — which is what makes re-running after a partial failure, or
+// after the operator merged the PRs in the forge UI (gh:202's operator
+// mode), safe. A merge the forge answers with a 5xx is not a failed merge
+// (gh:310): the adapter reads the PR before it sends anything, sends the
+// merge at most once, and reads the PR again for about half a minute —
+// GitHub can merge a PR and still answer 504, while gh pr view goes on
+// saying OPEN. A PR that has merged counts, and the run goes on to the
+// pull and the close; one that cannot be read at all ends the run. An
+// empty or malformed PRs file — or one naming a repo other than "." or a
+// plain repo name, since a local entry's repo becomes a path — is refused
+// outright: no entries means nothing to merge and nothing to close. Once
+// everything is merged the launcher is pulled --ff-only — only when it
+// sits on the workspace default branch (else pullSkipped), never when "."
+// was itself merged locally (the launcher already has that work), when the
+// workspace repo is local (no forge merge happened that a pull could
+// fetch), or when the launcher branch has no upstream to pull from —
+// pullSkipped names which — and a failed pull is reported as pullFailed in
+// the JSON rather than an error, because the merges stand and the issue
+// still closes — and then the linked issue closes with a Merged: comment,
+// but only when --work-item is given AND a tracker is configured; with no
+// tracker the JSON reports closed: null and closeSkipped. On a merge
+// failure it stops and names what is still open, and what is not confirmed.
 //
 // --checks reads every entry's CI state without merging anything — the
 // same prChecks read --merge gates on, surfaced for the summary
