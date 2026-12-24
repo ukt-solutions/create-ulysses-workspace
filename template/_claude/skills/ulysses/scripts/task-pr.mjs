@@ -118,10 +118,17 @@
 // minutes (default 30) counted from the end of the settle, and when the
 // last pending entry goes terminal every entry is read once more so a
 // green read from early in the wait cannot stand if the PR went red after
-// it. "none" (no CI configured) and "success" proceed to the merges, in
-// file order, un-re-gated. --skip-checks bypasses the gate and is recorded
-// as checksSkipped in the output — the escape hatch for CI broken in ways
-// the PR cannot fix. Local entries skip checks: there is no forge to ask.
+// it. A read the forge cannot answer — a 5xx, a network failure — is no
+// state of the PR: under --wait it is read again at that same interval
+// until the timeout, and without --wait the run stops with the forge's
+// error (gh:310). It is never taken for pending, so a young PR's later
+// "none" still goes through the settle — and a PR whose prView the forge
+// could not answer, and whose age is therefore unknown, counts as touched
+// just then, so that its "none" settles too. "none" (no CI configured) and
+// "success" proceed to the merges, in file order, un-re-gated.
+// --skip-checks bypasses the gate and is recorded as checksSkipped in the
+// output — the escape hatch for CI broken in ways the PR cannot fix. Local
+// entries skip checks: there is no forge to ask.
 //
 // Who may run those merges is mergeApproval (gh:202): any not-yet-merged
 // entry stamped "operator" — one is enough; the workspace PR may never
@@ -141,23 +148,31 @@
 // where it is, without checking it out: the clone stays on its default.
 // The project repos merge first, the workspace repo only when every project
 // merge succeeded; a PR the forge reports as already MERGED and a local
-// branch already contained in its base both count as done — and read no checks — which is what makes re-running
-// after a partial failure, or after the operator merged the PRs in the
-// forge UI (gh:202's operator mode), safe. An empty or malformed PRs
-// file — or one naming a repo other than "." or a plain repo name, since
-// a local entry's repo becomes a path — is refused outright: no entries
-// means nothing to merge and nothing to close. Once everything is merged
-// the launcher is pulled --ff-only — only when it sits on the workspace
-// default branch (else pullSkipped), never when "." was itself merged
-// locally (the launcher already has that work), when the workspace repo
-// is local (no forge merge happened that a pull could fetch), or when the
-// launcher branch has no upstream to pull from — pullSkipped names which —
-// and a failed pull is reported as pullFailed in the JSON rather than an
-// error, because the merges stand and the issue still closes — and then
-// the linked issue closes with a Merged: comment, but only when
-// --work-item is given AND a tracker is configured; with no tracker the
-// JSON reports closed: null and closeSkipped. On a merge failure it stops
-// and names what is still open.
+// branch already contained in its base both count as done — and read no
+// checks — which is what makes re-running after a partial failure, or
+// after the operator merged the PRs in the forge UI (gh:202's operator
+// mode), safe. A merge call that fails is not a failed merge (gh:310): the
+// adapter reads the PR before it sends anything, runs the merge command at
+// most once — a CLI may resend the request by itself — and reads the PR
+// again before anything is reported, for about half a minute behind a 5xx,
+// because GitHub can merge a PR and still answer 504, while gh pr view
+// goes on saying OPEN. A PR that has merged counts, and the run goes on to
+// the pull and the close; one whose merge cannot be confirmed ends the
+// run. An
+// empty or malformed PRs file — or one naming a repo other than "." or a
+// plain repo name, since a local entry's repo becomes a path — is refused
+// outright: no entries means nothing to merge and nothing to close. Once
+// everything is merged the launcher is pulled --ff-only — only when it
+// sits on the workspace default branch (else pullSkipped), never when "."
+// was itself merged locally (the launcher already has that work), when the
+// workspace repo is local (no forge merge happened that a pull could
+// fetch), or when the launcher branch has no upstream to pull from —
+// pullSkipped names which — and a failed pull is reported as pullFailed in
+// the JSON rather than an error, because the merges stand and the issue
+// still closes — and then the linked issue closes with a Merged: comment,
+// but only when --work-item is given AND a tracker is configured; with no
+// tracker the JSON reports closed: null and closeSkipped. On a merge
+// failure it stops and names what is still open, and what is not confirmed.
 //
 // --checks reads every entry's CI state without merging anything — the
 // same prChecks read --merge gates on, surfaced for the summary
@@ -722,28 +737,59 @@ const SETTLE_TRIES = 2;
 //
 // The read runs over every entry at once, in phases. A first pass of
 // prChecks. Then the settle: entries that read 'none' while young — created
-// or updated within YOUNG_PR_MS — are
-// re-read after a shared pause, twice at most — a fresh 'none' can be a
-// race rather than a verdict, and one pause serves every entry that needs
-// it; an entry of unknown age (prView failed, or the forge reports neither
-// createdAt nor updatedAt) is taken at its word. Then, under --wait, the poll: each
-// round sleeps once and re-reads every entry still pending, under a
-// deadline computed after the settle so its pauses do not eat the wait
-// budget — and when the last pending entry goes terminal, every entry is
-// read once more, because a PR read green early may have gone red while
-// the wait lasted and the merge decision needs every entry's current
-// word. Without --wait a pending entry stops the run (re-runnable once
-// checks finish). Anything not green throws with every entry's state
-// listed. Local entries never reach this — there is no forge to ask — and
-// already-merged PRs are skipped unchecked: their CI question is settled.
+// or updated within YOUNG_PR_MS — are re-read after a shared pause, twice
+// at most — a fresh 'none' can be a race rather than a verdict, and one
+// pause serves every entry that needs it. An entry whose age its prView
+// cannot tell — the forge answered without timestamps, or refused the view —
+// is taken at its word; one whose view the forge could not answer counts as
+// touched just then (mergePrs), so that its "none" settles too (gh:310).
+// Then, under --wait, the poll: each round sleeps once and re-reads every
+// entry still pending, under a deadline computed after the settle so its
+// pauses do not eat the wait budget — and when the last pending entry goes
+// terminal, every entry is read once more, because a PR read green early
+// may have gone red while the wait lasted and the merge decision needs
+// every entry's current word. Without --wait a pending entry stops the run
+// (re-runnable once checks finish). Anything not green
+// throws with every entry's state listed. Local entries never reach this —
+// there is no forge to ask — and already-merged PRs are skipped unchecked:
+// their CI question is settled.
+//
+// A read the forge cannot answer is no state of the PR (gh:310): a 5xx
+// from the checks call, or a network failure, leaves the PR's CI unknown,
+// which is neither pending nor none nor failed. So it is never recorded as
+// any of them — as pending it would keep a young PR out of the settle set,
+// and the "none" read after it would skip the settle. Every read of every
+// phase goes through `read`, which under --wait tries again at the poll
+// interval until the wait runs out, and without it lets the forge's error
+// end the run at once, as any other error does. The deadline is set when
+// the gate starts, so an early read cannot be retried forever, and again
+// after the settle, so that its pauses still do not eat the wait budget.
 async function preFlightChecks(ws, deps, prs, args, alreadyMerged, touchedAtById) {
   if (args.skipChecks) return;
   const entries = prs.filter((p) => modeOfEntry(p) === 'forge' && !alreadyMerged.has(p.id));
   if (entries.length === 0) return;
   const forges = new Map(entries.map((p) => [p.id, entryForge(ws, deps, p)]));
   const states = new Map();
+  const waitMin = args.waitTimeout ? Number(args.waitTimeout) : CHECK_WAIT_DEFAULT_MIN;
+  let deadline = args.wait ? Date.now() + waitMin * 60000 : null;
+
+  // One prChecks read, keeping the state it answers with. A read the forge
+  // cannot answer keeps nothing: under --wait it is tried again after a
+  // poll interval, and without --wait its error ends the run.
+  const read = async (p) => {
+    for (;;) {
+      try {
+        const state = await forges.get(p.id).prChecks({ id: p.id });
+        states.set(p.id, state);
+        return state;
+      } catch (err) {
+        if (!args.wait || err?.code !== 'FORGE_UNAVAILABLE' || Date.now() >= deadline) throw err;
+        await deps.sleepFn(CHECK_POLL_MS);
+      }
+    }
+  };
   for (const p of entries) {
-    states.set(p.id, await forges.get(p.id).prChecks({ id: p.id }));
+    await read(p);
   }
   // The settle set is fixed at this first read: a PR young enough to
   // qualify keeps both retries even as the pauses themselves age it past
@@ -756,25 +802,24 @@ async function preFlightChecks(ws, deps, prs, args, alreadyMerged, touchedAtById
   for (let round = 0; round < SETTLE_TRIES && settling.length > 0; round += 1) {
     await deps.sleepFn(SETTLE_MS);
     for (const p of settling) {
-      states.set(p.id, await forges.get(p.id).prChecks({ id: p.id }));
+      await read(p);
     }
     settling = settling.filter((p) => states.get(p.id).state === 'none');
   }
-  const waitMin = args.waitTimeout ? Number(args.waitTimeout) : CHECK_WAIT_DEFAULT_MIN;
   if (args.wait) {
-    const deadline = Date.now() + waitMin * 60000;
+    deadline = Date.now() + waitMin * 60000;
     while (entries.some((p) => states.get(p.id).state === 'pending') && Date.now() < deadline) {
       await deps.sleepFn(CHECK_POLL_MS);
       for (const p of entries) {
         if (states.get(p.id).state !== 'pending') continue;
-        states.set(p.id, await forges.get(p.id).prChecks({ id: p.id }));
+        await read(p);
       }
     }
     if (!entries.some((p) => states.get(p.id).state === 'pending')) {
       // The wait paid off — confirm it with one read of everything: an
       // early green cannot stand if the PR went red after it.
       for (const p of entries) {
-        states.set(p.id, await forges.get(p.id).prChecks({ id: p.id }));
+        await read(p);
       }
     }
   }
@@ -810,16 +855,28 @@ async function mergePrs(args, deps) {
   // last touch — the later of createdAt and updatedAt, which a push bumps —
   // rides the same view: it is what the settle uses to tell a genuinely
   // check-less PR from one whose checks have not landed yet.
+  //
+  // A view the forge cannot answer leaves the age unknown at the worst
+  // moment. GitHub down for a minute right after --create is exactly when
+  // the checks have not registered yet, so the checks read answers "none",
+  // and a PR of unknown age is taken at its word — merged with its CI never
+  // seen. So such a PR is recorded as touched now, which puts its "none"
+  // through the settle (gh:310). A view that fails any other way — the PR
+  // is gone, access is refused — leaves the age unknown as before.
   const alreadyMerged = new Set();
   const touchedAtById = new Map();
   for (const p of prs) {
     if (modeOfEntry(p) !== 'forge') continue;
+    let view;
     try {
-      const view = await entryForge(ws, deps, p).prView({ id: p.id });
-      if (view?.state === 'MERGED') alreadyMerged.add(p.id);
-      const stamps = [view?.createdAt, view?.updatedAt].map((s) => Date.parse(s ?? '')).filter(Number.isFinite);
-      if (stamps.length > 0) touchedAtById.set(p.id, Math.max(...stamps));
-    } catch { /* state unknown — the merge attempt below decides */ }
+      view = await entryForge(ws, deps, p).prView({ id: p.id });
+    } catch (err) {
+      if (err?.code === 'FORGE_UNAVAILABLE') touchedAtById.set(p.id, Date.now());
+      continue; // state unknown — the merge attempt below decides
+    }
+    if (view?.state === 'MERGED') alreadyMerged.add(p.id);
+    const stamps = [view?.createdAt, view?.updatedAt].map((s) => Date.parse(s ?? '')).filter(Number.isFinite);
+    if (stamps.length > 0) touchedAtById.set(p.id, Math.max(...stamps));
   }
 
   // gh:202: an "operator" entry hands the merge decision to a person. One
@@ -863,8 +920,17 @@ async function mergePrs(args, deps) {
   // branches alike, in file order — and the workspace repo last, only when
   // every project merge succeeded: the workspace branch's promoted context
   // describes the project merges and must never land ahead of them.
+  //
+  // A merge that failed is one of two kinds. A refusal, a PR that is gone,
+  // a local branch that will not fast-forward: the entry is known not to
+  // have merged, and is still open. And MERGE_UNCONFIRMED (gh:310): the
+  // forge gave the merge call no answer and the PR could not be read
+  // afterwards, so nobody knows whether it merged. That entry is listed as
+  // not confirmed and never as still open; the error's own text says that
+  // re-running is safe. The workspace repo waits for either kind.
   const merged = [];
   const failures = [];
+  const unconfirmed = new Set();
   const workspaceEntry = prs.find((p) => p.repo === WORKSPACE_REPO) ?? null;
   const mergeOne = async (p) => {
     if (modeOfEntry(p) === 'local') {
@@ -874,20 +940,30 @@ async function mergePrs(args, deps) {
     }
     merged.push(p);
   };
-  for (const p of prs.filter((x) => x !== workspaceEntry)) {
+  const attemptMerge = async (p) => {
     try {
       await mergeOne(p);
     } catch (err) {
       failures.push(`${p.repo}: ${err.message}`);
+      if (err?.code === 'MERGE_UNCONFIRMED') unconfirmed.add(p);
     }
+  };
+  for (const p of prs.filter((x) => x !== workspaceEntry)) {
+    await attemptMerge(p);
   }
-  if (failures.length === 0 && workspaceEntry) {
-    try { await mergeOne(workspaceEntry); } catch (err) { failures.push(`${workspaceEntry.repo}: ${err.message}`); }
-  }
+  if (failures.length === 0 && workspaceEntry) await attemptMerge(workspaceEntry);
   if (failures.length > 0) {
-    const open = prs.filter((p) => !merged.includes(p)).map((p) => `${p.repo}: ${p.url ?? p.branch}`);
+    const named = (p) => `${p.repo}: ${p.url ?? p.branch}`;
+    const open = prs.filter((p) => !merged.includes(p) && !unconfirmed.has(p)).map(named);
+    // A clause is printed only when it has an entry: "Still open:" with
+    // nothing after it would say less than nothing.
+    const clauses = [];
+    if (open.length > 0) clauses.push(`Still open: ${open.join(', ')}`);
+    if (unconfirmed.size > 0) {
+      clauses.push(`Not confirmed: ${prs.filter((p) => unconfirmed.has(p)).map(named).join(', ')}`);
+    }
     throw new Error(
-      `merge stopped (${failures.join('; ')}). Still open: ${open.join(', ')}. The workspace repo is never merged ahead of the project repos — fix the failure and re-run --merge.`,
+      `merge stopped (${failures.join('; ')}). ${clauses.join('. ')}. The workspace repo is never merged ahead of the project repos — fix the failure and re-run --merge.`,
     );
   }
 
@@ -1094,7 +1170,9 @@ function parseArgs(argv) {
  * themselves. spawnFn is what those three CLIs and commands run with;
  * identityPreflight mints a token and discards it, to stop a run whose token
  * command is broken before it pushes or merges; pushEnv is the environment
- * one repo's git push runs with (pushEnvFor), or undefined:
+ * one repo's git push runs with (pushEnvFor), or undefined. sleepFn is every
+ * wait the run makes, a real forge's re-reads through an outage included
+ * (gh:310), so a test that injects one never waits for real:
  *   { gitFn, spawnFn, forgeFactory, trackerFactory, identityPreflight, pushEnv, sleepFn }
  * Resolves with the command's JSON result; throws on any failure.
  */
@@ -1106,7 +1184,9 @@ async function run(argv, deps = {}) {
   const spawnFn = deps.spawnFn ?? spawnSync;
   const resolved = {
     gitFn: spawnSync,
-    forgeFactory: (config) => createForge(config, { cwd, spawnFn }),
+    // `resolved` is complete by the time a forge is built, so its sleepFn
+    // is the run's — a test's, when one is injected.
+    forgeFactory: (config) => createForge(config, { cwd, spawnFn, sleepFn: (ms) => resolved.sleepFn(ms) }),
     trackerFactory: (config) => createTracker(config, { cwd, spawnFn }),
     // Mint one token now for an identity covering any of ops, so a broken
     // token command stops the run before its first push or merge (gh:254).
