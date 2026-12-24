@@ -76,19 +76,23 @@
 //                updated, localOnly or differs with the meanings they carry
 //                above — and differs, too, when the baseline has no entry to
 //                go by — and `reason` the modification registered for the
-//                active path, or failing that for the .skip path. The entry
-//                is in no other list (gh:180, gh:306).
+//                active path, or failing that for the .skip path — a fallback
+//                that holds only while no .skip sits beside the rule. The
+//                entry is in no other list (gh:180, gh:306).
 //                A .skip a workspace holds beside the active rule — a copy
 //                where a rename was meant, or one an earlier update put
 //                back — is in no list at all: the rule is still activated and
-//                judged by the active file, and the entry carries two more
-//                fields, `skipAlsoInstalled: true` and `skipEdited` — true
-//                when the .skip's bytes are neither the payload's .skip nor
-//                the baseline's entry for the .skip path, so deleting it
-//                would lose them (gh:309). The active file is no witness
-//                that they are kept: it may hold the same edit today and the
-//                template's version after this update. Without a .skip
-//                beside the rule, neither field is present.
+//                judged by the active file, and the entry carries up to three
+//                more fields. `skipAlsoInstalled: true` and `skipEdited` —
+//                true when the .skip's bytes are neither the payload's .skip
+//                nor the baseline's entry for the .skip path, so deleting it
+//                would lose them (gh:309); the active file is no witness that
+//                they are kept, since it may hold the same edit today and the
+//                template's version after this update. `skipReason` only for
+//                a pair whose .skip path is registered: there the reason
+//                under that name describes the .skip, and `reason` stays the
+//                active path's alone. Without a .skip beside the rule, none
+//                of the three is present.
 //                Which baseline entry is the rule's is
 //                template-baseline.mjs's activatedRuleBase to say. The .skip
 //                entry counts only in a baseline marked activatedRules:
@@ -981,10 +985,13 @@ function movedEntry(absRoot, absPayload, file, from, baseline, modifications) {
  * neither the payload's .skip nor the baseline's entry for the .skip path.
  * The active file is no witness that they are kept: it may hold the same
  * edit today and the template's version after an update, which leaves the
- * .skip the only copy of the edit. They are the only fields it adds; the
- * kind is the active file's, whatever the .skip holds. A reason registered for the
- * active path follows the rule; failing that, one registered for the .skip
- * path.
+ * .skip the only copy of the edit. The kind is the active file's, whatever
+ * the .skip holds. The registry speaks for each file by its own key:
+ * `reason` is the active path's and `skipReason` the .skip path's, and with
+ * a .skip beside the rule one registered under the .skip name is no
+ * fallback for the rule — it describes the .skip, not the active file.
+ * Without a .skip beside it, a reason registered for the active path
+ * follows the rule; failing that, one registered for the .skip path.
  */
 function activatedEntry(absRoot, absPayload, skip, active, baseline, modifications) {
   const entry = { skip, active };
@@ -1007,8 +1014,11 @@ function activatedEntry(absRoot, absPayload, skip, active, baseline, modificatio
     entry.skipAlsoInstalled = true;
     entry.skipEdited = skipEdited;
   }
-  const reason = registeredReason(modifications, active) ?? registeredReason(modifications, skip);
+  const reason = registeredReason(modifications, active)
+    ?? (pair === null ? registeredReason(modifications, skip) : undefined);
   if (reason !== undefined) entry.reason = reason;
+  const skipReason = pair === null ? undefined : registeredReason(modifications, skip);
+  if (skipReason !== undefined) entry.skipReason = skipReason;
   return entry;
 }
 

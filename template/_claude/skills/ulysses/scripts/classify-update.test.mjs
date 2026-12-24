@@ -960,6 +960,86 @@ console.log('# classify-update');
     clean(onlySkip);
   }
 
+  // The registry speaks for each file by its own key. With no .skip beside
+  // the rule, a reason registered under the .skip name stands in for the
+  // active rule's (6b). With one there is no fallback: `reason` is the active
+  // path's, a reason registered for the .skip path is `skipReason`, and
+  // neither borrows the other's — a reason written about the .skip would
+  // otherwise be shown on the active rule, or shown there as live in the
+  // same run that offered to drop it as stale. `staleModifications` compares
+  // each key with its own file: the active path with the payload's .skip,
+  // the .skip path with the stray.
+  {
+    const registry = (root, modifications) => writeFileSync(
+      join(root, '.claude', 'template-modifications.json'),
+      JSON.stringify({ modifications }) + '\n',
+    );
+    const EDITED = { skip: SKIP, active: ACTIVE, kind: 'differs', skipAlsoInstalled: true, skipEdited: true };
+    const RULE_REASON = 'our take on the rule';
+    const SKIP_REASON = 'a note about the stray';
+
+    // Under each name: each reason rides its own file, and both are live.
+    {
+      const root = setupPair({ active: OURS, stray: OURS_IN_SKIP });
+      registry(root, { 'rules/optional.md': RULE_REASON, 'rules/optional.md.skip': SKIP_REASON });
+      const result = classifyUpdate({ root });
+      assertEq(result.activated, [{ ...EDITED, reason: RULE_REASON, skipReason: SKIP_REASON }],
+        'activatedPairReason: a pair with a reason under each name carries each on its own file');
+      assertEq(result.staleModifications, [],
+        'activatedPairReason: and neither is stale while its file differs from the template');
+      clean(root);
+    }
+
+    // Only under the .skip name: the stray's alone, and the active rule
+    // shows none of it.
+    {
+      const root = setupPair({ active: OURS, stray: OURS_IN_SKIP });
+      registry(root, { 'rules/optional.md.skip': SKIP_REASON });
+      assertEq(classifyUpdate({ root }).activated, [{ ...EDITED, skipReason: SKIP_REASON }],
+        'activatedPairReason: a reason registered only for the .skip path is skipReason, and the active rule carries no reason');
+      clean(root);
+    }
+
+    // Only under the active name: the rule\'s, with no skipReason beside it.
+    {
+      const root = setupPair({ active: OURS, stray: OURS_IN_SKIP });
+      registry(root, { 'rules/optional.md': RULE_REASON });
+      assertEq(classifyUpdate({ root }).activated, [{ ...EDITED, reason: RULE_REASON }],
+        'activatedPairReason: a reason registered only for the active path is the rule\'s, and no skipReason appears');
+      clean(root);
+    }
+
+    // Staleness is each key\'s own. A stray already at the payload\'s .skip
+    // has lost the edit its reason describes, while the active rule keeps
+    // its own: the one entry is offered for removal, and the other is not
+    // shown as the active rule\'s reason in the same run.
+    {
+      const root = setupPair({ active: OURS, stray: V2 });
+      registry(root, { 'rules/optional.md': RULE_REASON, 'rules/optional.md.skip': SKIP_REASON });
+      const result = classifyUpdate({ root });
+      assertEq(result.activated,
+        [{ skip: SKIP, active: ACTIVE, kind: 'differs', skipAlsoInstalled: true, skipEdited: false, reason: RULE_REASON, skipReason: SKIP_REASON }],
+        'activatedPairReason: a stray at the template\'s content is not edited, and each reason stays with its file');
+      assertEq(result.staleModifications, [{ file: SKIP, reason: SKIP_REASON }],
+        'activatedPairReason: only the .skip key is stale — the active rule still differs from the template');
+      clean(root);
+    }
+
+    // With no .skip beside the rule the fallback is what it was: a reason
+    // registered under the .skip name speaks for the active rule, and is
+    // never stale — the file it names is not installed.
+    {
+      const root = setupPair({ active: OURS, stray: V1 });
+      rmSync(join(root, SKIP), { force: true });
+      registry(root, { 'rules/optional.md.skip': SKIP_REASON });
+      const result = classifyUpdate({ root });
+      assertEq(result.activated, [{ skip: SKIP, active: ACTIVE, kind: 'differs', reason: SKIP_REASON }],
+        'activatedPairReason: a lone active rule still falls back to the reason registered under the .skip name');
+      assertEq(result.staleModifications, [], 'activatedPairReason: and that key is not stale with no .skip installed to compare');
+      clean(root);
+    }
+  }
+
   // The payload no longer ships the rule: both files are removals, as any two
   // installed files the template dropped are, and nothing is activated.
   for (const [label, baseline] of [['a marked', { [SKIP]: sha(V1) }], ['no', null]]) {
