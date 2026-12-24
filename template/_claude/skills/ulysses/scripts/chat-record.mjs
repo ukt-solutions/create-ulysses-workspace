@@ -33,10 +33,11 @@
 // task given another base) | "unchanged" for --add-task, "removed" |
 // "unchanged" for --remove-task, which also reports `removed`, the count of
 // entries it took off, and `removedTasks`, those entries as recorded. A work
-// item alone takes every branch of the item; a branch takes every entry on
-// it, whatever their work items. A removal that takes nothing still exits 0
-// — teardown is re-run after a partial failure — and says so in one line on
-// stderr. --whoami prints this chat's record name by matching
+// item alone takes every branch of the item; a branch alone takes every
+// entry on it, whatever their work items; given together, each narrows the
+// match. A removal that takes nothing still exits 0 — teardown is re-run
+// after a partial failure — and says so in one line on stderr, naming the
+// selectors given. --whoami prints this chat's record name by matching
 // $CLAUDE_CODE_SESSION_ID against the records' sessionId, nothing and exit
 // 1 when there is no match: the `Chat record:` hook line can be missing
 // after context compaction, and this is the recovery path. --owner prints
@@ -366,6 +367,15 @@ function parseArgs(argv) {
     throw new Error('--add-task requires --chat and --branch (--work-item is optional — omitted without a tracker)');
   }
   if (args.base && args.mode !== 'add-task') throw new Error('--base is only valid with --add-task');
+  if (args.mode === 'remove-task') {
+    // A selector flag given with no value leaves its field undefined, which
+    // is not the null of "not given". Read as absent it would widen the
+    // removal — any work item, any branch, any repo — so it is refused by
+    // name. An empty string is a value.
+    for (const [flag, field] of [['--work-item', 'workItem'], ['--branch', 'branch'], ['--repo', 'repo']]) {
+      if (args[field] === undefined) throw new Error(`--remove-task: ${flag} needs a value`);
+    }
+  }
   if (args.mode === 'remove-task' && (!args.chat || (!args.workItem && !args.branch))) {
     throw new Error('--remove-task requires --chat and --work-item or --branch');
   }
@@ -402,11 +412,13 @@ function main() {
     if (out.removed === 0) {
       // Exit 0 all the same: teardown is re-run after a partial failure, and
       // an entry that is already gone must not turn the re-run into a
-      // failure. The line is what tells a first run that its selectors were
-      // wrong. It names the selectors given, in a fixed order.
+      // failure. So the line is what tells a first run that nothing matched
+      // — wrong selectors, or a task that was never recorded. It names the
+      // selectors given, in a fixed order, each value in double quotes so
+      // that a blank one shows.
       const given = [
         ['--work-item', args.workItem ?? null], ['--branch', args.branch ?? null], ['--repo', args.repo ?? null],
-      ].filter(([, v]) => v !== null).map(([flag, v]) => `${flag} ${v}`).join(' ');
+      ].filter(([, v]) => v !== null).map(([flag, v]) => `${flag} ${JSON.stringify(v)}`).join(' ');
       process.stderr.write(`chat-record: nothing removed: no task of chat "${args.chat}" matches ${given}\n`);
     }
   } else out = reconcile(args.root, { sessionId: args.sessionId, name: args.name });
