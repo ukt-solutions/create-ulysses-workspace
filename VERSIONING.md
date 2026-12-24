@@ -40,7 +40,7 @@ The file name is the contract. The wording of a rule is not.
 
 ### Hooks
 
-The hooks the `ulysses` plugin runs, by Claude Code event. The plugin's `hooks/hooks.json` registers some as scripts, `hooks/{name}.mjs`. The rest run in its hooks module, `hooks/register.tsx`, which `hooks.json` lists under `modules`. Every `PreToolUse` hook runs in the module, and `workspace-update-check` runs both ways, as a script at session start and in the module before each tool call:
+The hooks the `ulysses` plugin runs, by Claude Code event. The plugin's `hooks/hooks.json` registers some as scripts, `hooks/{name}.mjs`. The rest run in its hooks module, `hooks/register.tsx`, which `hooks.json` lists under `modules`. Every `PreToolUse` hook runs in the module, as does `gitlab-link-previews`, and `workspace-update-check` runs both ways, as a script at session start and in the module before each tool call:
 
 | Event | Hooks |
 |---|---|
@@ -50,6 +50,7 @@ The hooks the `ulysses` plugin runs, by Claude Code event. The plugin's `hooks/h
 | `PostCompact` | `post-compact` |
 | `PreToolUse` | `workspace-update-check`, `repo-write-detection`, `bash-output-advisory` |
 | `SessionEnd` | `session-end` |
+| A reply being drawn | `gitlab-link-previews`, in a workspace that uses GitLab |
 
 The contract is that each of these hooks runs on its event, and that each goes by this name: `workspace.disabledHooks` switches a hook off by it, whether it runs as a script or in the module. Whether a hook is a script or runs in the module is not part of the contract: moving one is not a breaking change. The shipped `settings.json` registers no hooks of its own.
 

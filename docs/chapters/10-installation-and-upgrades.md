@@ -12,7 +12,7 @@ To create a new workspace:
 npx @ulysses-ai/create-workspace@beta --init my-workspace
 ```
 
-The CLI installs the Ulysses plugin at `.claude/skills/ulysses/` as one unit — its manifest, all fifteen skills, the four agents, the nine hooks and their registration, the script files and the shared library helpers — together with CLAUDE.md (generated from template), workspace.json, the `workspace-context/` directory, and the ignore files. The plugin goes in whole because that is what makes it a plugin, and because `/workspace-init` is one of its skills: nothing can run before it is there. What the workspace decides for itself — the rules, and `.claude/settings.json` — is left to `/workspace-init`, which asks before each file. The `repos/` and `workspace-scratchpad/` directories are lazy-created when they first need to hold something.
+The CLI installs the Ulysses plugin at `.claude/skills/ulysses/` as one unit — its manifest, all fifteen skills, the four agents, the ten hooks and their registration, the script files and the shared library helpers — together with CLAUDE.md (generated from template), workspace.json, the `workspace-context/` directory, and the ignore files. The plugin goes in whole because that is what makes it a plugin, and because `/workspace-init` is one of its skills: nothing can run before it is there. What the workspace decides for itself — the rules, and `.claude/settings.json` — is left to `/workspace-init`, which asks before each file. The `repos/` and `workspace-scratchpad/` directories are lazy-created when they first need to hold something.
 
 `--init` writes files and does nothing else. It does not create a git repository, which is what lets it turn an existing project directory into a workspace. In a fresh directory, run `git init` yourself before `/workspace-init`: that skill does all of its work on a branch, so it needs a repository to branch in.
 
@@ -49,7 +49,7 @@ my-workspace/
             │   └── plugin.json
             ├── skills/          (all fifteen skills)
             ├── agents/
-            ├── hooks/           (the nine hooks, and hooks.json)
+            ├── hooks/           (the ten hooks, and hooks.json)
             ├── scripts/
             ├── lib/
             └── recipes/
@@ -70,7 +70,7 @@ From that one folder Claude Code picks up four things:
 | In the plugin | What it gives the workspace |
 |---|---|
 | `skills/` | The fifteen skills. Each resolves by bare name (`/start-work`) and by namespaced name (`/ulysses:start-work`) ([Chapter 6](06-skills.md)). |
-| `hooks/` with `hooks.json` | The nine hooks, and the registration that runs them ([Chapter 7](07-hooks-and-scripts.md)). |
+| `hooks/` with `hooks.json` | The ten hooks, and the registration that runs them ([Chapter 7](07-hooks-and-scripts.md)). |
 | `agents/` | The four agents, addressed by their namespaced names: `ulysses:aside-researcher`, `ulysses:implementer`, `ulysses:researcher` and `ulysses:reviewer` ([Chapter 8](08-agents.md)). |
 | `scripts/`, `lib/`, `recipes/` | The helper scripts, with the forge and tracker adapters under `scripts/`; the helpers shared by hooks and scripts; and the recipes. |
 

@@ -31,6 +31,16 @@
 // nor a turn's end; gh is asked with a short timeout, so a slow or missing gh
 // says "no PR".
 //
+// gitlab-link-previews, on each of Claude's replies as it is drawn. Claude
+// Desktop previews GitHub links itself; this does it for merge requests and
+// tickets on the GitLab hosts workspace.json names, and never asks another
+// (_gitlab-links.mjs finds the hosts and the links, and writes the text). A
+// link gets a mark for its state and its title, and a row under the reply
+// opens a card for each on hover: the reply's own text cannot hold one. Only
+// the drawing changes, never the stored reply. glab is asked in the
+// background, so a reply is drawn at once and again when the answer lands, and
+// a missing, signed-out or slow glab leaves it as written.
+//
 // The module has no Node built-ins: files are read through $.fs, paths are
 // forward-slash strings (_paths.mjs), and symlinks are resolved with
 // $.fs.stat({ resolve: true }). Every hook here is advisory: a failure lets
@@ -42,6 +52,8 @@ import type { TaskRow } from '../types'
 import { bashWrites } from './_bash-writes.mjs'
 import { isLauncherPath, launcherRepo, rootIsTaskWorktree } from './_guard.mjs'
 import { detectNoisyPattern } from './_noisy-bash.mjs'
+import { LINKS_PER_QUERY, age, findLinks, gitlabHosts, lacksApprovals, previewQuery, previewText, readPreviews } from './_gitlab-links.mjs'
+import type { GitlabLink, GitlabPreview } from './_gitlab-links.mjs'
 import { fold, inside, joinPath } from './_paths.mjs'
 import { chatStartedAt, updateNotice } from './_update-notice.mjs'
 
@@ -49,9 +61,10 @@ const WARNING =
   "You're on main. All work should happen in a task worktree — repos/{repo}/.claude/worktrees/{slug}/, or .claude/worktrees/{slug}/ for the workspace repo itself. If this chat's open task now needs this repo, add the repo to that task, on the task's branch (/start-work, \"Add a repo to a running task\"), so /complete-work lands them together. Otherwise run /start-work to start a task."
 const TOAST = 'Writing on the launcher, outside a task worktree. Run /start-work to start a task.'
 const UPDATE_STATUS = 'Workspace update pending — run /workspace-update'
+const PREVIEW_COLOR = { open: 'success', draft: 'inactive', merged: 'suggestion', closed: 'error' } as const
 const tasksAtom = atom({ plugin: 'ulysses', key: 'tasks' } as const, [] as TaskRow[])
 
-type Workspace = { root: string; scratchpad: string; disabledHooks: string[] }
+type Workspace = { root: string; scratchpad: string; disabledHooks: string[]; gitlabHosts: string[] }
 type WorkspaceConfig = { workspace?: { scratchpadDir?: unknown; workSessionsDir?: unknown; disabledHooks?: unknown } }
 
 /** A configured directory name, or the default for an absent, empty or non-string one — as _utils.mjs reads it. */
@@ -101,6 +114,7 @@ export async function findWorkspace($: EngineInterface): Promise<Workspace | nul
         root: dir,
         scratchpad: joinPath(dir, dirName(config.workspace?.scratchpadDir, 'workspace-scratchpad')),
         disabledHooks: Array.isArray(disabled) ? disabled.filter((d): d is string => typeof d === 'string') : [],
+        gitlabHosts: gitlabHosts(config),
       }
     }
     dir = parentOf(dir)
@@ -349,6 +363,85 @@ function refreshTasks($: EngineInterface): void {
   })().catch(() => undefined)
 }
 
+// How long a preview stands before a redraw of its reply asks again. Nothing
+// asks between redraws.
+const OPEN_MS = 60_000
+const DONE_MS = 30 * 60_000 // merged or closed
+const NO_ANSWER_MS = 5 * 60_000
+
+/** What is known of each link, null when glab could not say, and until when it is not asked again. */
+const previews = new Map<string, { preview: GitlabPreview | null; until: number }>()
+const linksToAsk = new Map<string, GitlabLink>()
+const hostsWithoutApprovals = new Set<string>()
+let isAskingGitlab = false
+
+/** glab's answer about `links`, all on `host`: a preview or null for each. */
+async function askGitlab($: EngineInterface, host: string, links: GitlabLink[]): Promise<(GitlabPreview | null)[]> {
+  const unknown = links.map(() => null)
+  const ask = () => {
+    const query = previewQuery(links, { approvals: !hostsWithoutApprovals.has(host) })
+    return $.process.run(['glab', 'api', 'graphql', '--hostname', host, '-f', `query=${query}`], { timeoutMs: 8000 }).catch(() => null)
+  }
+  let answer = await ask()
+  if (answer && answer.exitCode !== 0 && !hostsWithoutApprovals.has(host) && lacksApprovals(answer.stdout + answer.stderr)) {
+    hostsWithoutApprovals.add(host)
+    answer = await ask()
+  }
+  return answer?.exitCode === 0 ? readPreviews(links, answer.stdout) : unknown
+}
+
+/** Ask about every link waiting, a host and a query at a time, and redraw as the answers land. */
+async function askWaitingLinks($: EngineInterface): Promise<void> {
+  if (isAskingGitlab) return
+  isAskingGitlab = true
+  try {
+    await $.clock.sleep(150) // replies drawn together are asked about together
+    while (linksToAsk.size > 0) {
+      const waiting = [...linksToAsk.values()]
+      const host = waiting[0]!.host
+      const links = waiting.filter(link => link.host === host).slice(0, LINKS_PER_QUERY)
+      for (const link of links) linksToAsk.delete(link.key)
+      const answers = await askGitlab($, host, links)
+      const now = await $.clock.now()
+      links.forEach((link, i) => {
+        const answer = answers[i] ?? null
+        const isDone = answer?.state === 'merged' || answer?.state === 'closed'
+        // No answer this time keeps the last one drawn.
+        previews.set(link.key, {
+          preview: answer ?? previews.get(link.key)?.preview ?? null,
+          until: now + (answer === null ? NO_ANSWER_MS : isDone ? DONE_MS : OPEN_MS),
+        })
+      })
+      if (answers.some(answer => answer !== null)) $.ui.invalidate('ui.render')
+    }
+  } finally {
+    isAskingGitlab = false
+  }
+}
+
+/**
+ * The links of a reply that get a preview: those on a GitLab host the
+ * workspace names, none when it names none or switched the previews off.
+ */
+async function linksToPreview($: EngineInterface, text: string): Promise<GitlabLink[]> {
+  if (!text.includes('/-/')) return [] // no GitLab address: the common reply reads no file
+  const ws = await findWorkspace($)
+  if (ws === null || ws.disabledHooks.includes('gitlab-link-previews')) return []
+  return findLinks(text, ws.gitlabHosts)
+}
+
+/** Ask, in the background, about each of `links` whose preview is missing or old. */
+function refreshPreviews($: EngineInterface, links: GitlabLink[], now: number): void {
+  for (const link of links) {
+    const known = previews.get(link.key)
+    if (known && known.until > now) continue
+    // Holds the link while it waits and is asked about, so a redraw does not ask again.
+    previews.set(link.key, { preview: known?.preview ?? null, until: now + NO_ANSWER_MS })
+    linksToAsk.set(link.key, link)
+  }
+  if (linksToAsk.size > 0) void askWaitingLinks($).catch(() => undefined)
+}
+
 // The engine takes one tool.call hook per module without a matcher, so the
 // checks share it. Each fails on its own — a check that throws says nothing —
 // and the tool runs exactly once, after them.
@@ -399,4 +492,64 @@ export const register: Register = on => {
       </Box>
     )
   })
+
+  on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
+    const links = await linksToPreview($, e.props.text)
+    if (links.length === 0) return next(e)
+    const now = await $.clock.now()
+    // A surface that says a reply is scrolled out of view needs no answer yet.
+    if ((e.props as { onScreen?: unknown }).onScreen !== null) refreshPreviews($, links, now)
+
+    const previewOf = (key: string) => previews.get(key)?.preview
+    const shown = links.flatMap(link => {
+      const preview = previewOf(link.key)
+      return preview ? [{ link, preview }] : []
+    })
+    if (shown.length === 0) return next(e)
+
+    const reply = await next({ ...e, props: { ...e.props, text: previewText(e.props.text, previewOf) } })
+    const { Box, Text, Link } = $.ui.resolve(e)
+    // Numbers are a project's own, so a reply about several says which.
+    const isOneProject = new Set(shown.map(({ link }) => `${link.host}/${link.project}`)).size === 1
+    const shortLabel = (link: GitlabLink) => link.label.slice(isOneProject ? link.project.length : link.project.lastIndexOf('/') + 1)
+    // The row lines up with the reply's text: past the terminal's bullet, and
+    // half a cell in, with a gap above, where the app draws the reply.
+    const isTerminal = e.surface === 'terminal'
+    return (
+      <Box flexDirection="column">
+        {reply}
+        <Box flexDirection="row" flexWrap="wrap" columnGap={2} marginTop={isTerminal ? 0 : 0.5} paddingLeft={isTerminal ? 2 : 0.5}>
+          {shown.map(({ link, preview }) => {
+            const color = PREVIEW_COLOR[preview.state]
+            return (
+              <Box key={`gitlab-${link.key}`}>
+                <Link href={link.url}>
+                  <Text color={color}>{`${shortLabel(link)} ${preview.state}`}</Text>
+                </Link>
+                <Box
+                  position="absolute"
+                  bottom={1}
+                  left={0}
+                  width={56}
+                  flexDirection="column"
+                  paddingX={1}
+                  borderStyle="round"
+                  borderColor="promptBorder"
+                  backgroundColor="userMessageBackground"
+                  display="none"
+                  hover={{ display: 'flex' }}
+                >
+                  <Text bold>{preview.title}</Text>
+                  <Text dimColor>{link.label}</Text>
+                  <Text>{[preview.author, age(preview.createdAt, now), preview.changes].filter(Boolean).join(' · ')}</Text>
+                  <Text color={color}>{[preview.state, ...preview.status].join(' · ')}</Text>
+                  {preview.people === null ? null : <Text dimColor>{preview.people}</Text>}
+                </Box>
+              </Box>
+            )
+          })}
+        </Box>
+      </Box>
+    )
+  }).catch(($, e, next) => next(e)) // a preview that cannot be drawn leaves the reply as written
 }

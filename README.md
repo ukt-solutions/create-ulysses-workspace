@@ -94,7 +94,7 @@ A scaffolded workspace with:
 
 - **15 skills** covering the workflow lifecycle, releases, handoffs, and maintenance
 - **8 active rules** + **9 optional `.skip` rules** for behaviors you can opt into
-- **9 hooks** for SessionStart, SubagentStart, PreCompact, and the rest of the small set the conventions rely on
+- **10 hooks** for SessionStart, SubagentStart, PreCompact, and the rest of the small set the conventions rely on
 - **4 agents** for research, review, implementation and background research
 - A **`workspace-context/`** memory system with three visibility levels: `shared/locked/` (team truths), `shared/` (team-visible ephemerals), `team-member/{user}/` (personal)
 - Conventions for **multi-repo tasks** with isolated git worktrees, parallelizable from separate terminals
@@ -112,7 +112,7 @@ The rules, skills, hooks, agents and scripts ship as one Claude Code plugin name
 │       ├── .claude-plugin/
 │       │   └── plugin.json        # the manifest
 │       ├── skills/                # the 15 skills
-│       ├── hooks/                 # the 9 hooks, and hooks.json, which registers them
+│       ├── hooks/                 # the 10 hooks, and hooks.json, which registers them
 │       ├── agents/                # the 4 agents
 │       ├── scripts/               # helper scripts, forge and tracker adapters
 │       ├── lib/                   # helpers shared by hooks and scripts
@@ -133,7 +133,7 @@ The plugin registers its hooks itself, and a workspace cannot unregister what a 
 { "workspace": { "disabledHooks": ["bash-output-advisory"] } }
 ```
 
-An entry is a hook's name, as the hooks chapter lists it: for a command hook, its script's file name without `.mjs`. Because the switch works by name, one entry covers every event that hook is registered on. The nine names are `bash-output-advisory`, `post-compact`, `pre-compact`, `repo-write-detection`, `session-end`, `session-start`, `subagent-start`, `version-freshness-check` and `workspace-update-check`. Any other entry disables nothing, and `/maintenance` reports it.
+An entry is a hook's name, as the hooks chapter lists it: for a command hook, its script's file name without `.mjs`. Because the switch works by name, one entry covers every event that hook is registered on. The ten names are `bash-output-advisory`, `gitlab-link-previews`, `post-compact`, `pre-compact`, `repo-write-detection`, `session-end`, `session-start`, `subagent-start`, `version-freshness-check` and `workspace-update-check`. Any other entry disables nothing, and `/maintenance` reports it.
 
 ## Supported hosts
 
