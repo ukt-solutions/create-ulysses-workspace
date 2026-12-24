@@ -64,7 +64,7 @@ const DESTINATIONS = {
   },
   'locked': {
     alwaysLoadedCost: (n) => n,
-    note: 'Locked files are concatenated verbatim into workspace-context/canonical.md, which every session loads in full.',
+    note: 'Locked files are concatenated verbatim into .claude/rules/canonical.md, which every session loads in full.',
   },
   'shared': {
     alwaysLoadedCost: () => 120,

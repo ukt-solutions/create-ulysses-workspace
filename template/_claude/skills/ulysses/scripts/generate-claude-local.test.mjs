@@ -189,6 +189,34 @@ console.log('# CLI end-to-end');
 }
 
 {
+  // A rule of the workspace's own at the path the builder writes canonical
+  // to (gh:315): the builder writes the indexes, leaves the rule alone and
+  // exits 1. That reaches this script as regenerated: false, with the
+  // builder's own explanation as the reason — which file is in the way and
+  // what to do — while CLAUDE.local.md and the per-user index it imports
+  // are written all the same.
+  const root = setupRoot({ workspace: { user: 'bob' } });
+  writeFileSync(join(root, 'workspace.json'), JSON.stringify({ workspace: { name: 'fixture' }, repos: {} }));
+  mkdirSync(join(root, 'workspace-context', 'team-member', 'bob'), { recursive: true });
+  writeFileSync(join(root, 'workspace-context', 'team-member', 'bob', 'notes.md'), '---\ndescription: Bob\'s notes.\n---\n# Notes\n');
+  const OURS = '# Canonical\n\nOur own rules, by hand.\n';
+  mkdirSync(join(root, '.claude', 'rules'), { recursive: true });
+  writeFileSync(join(root, '.claude', 'rules', 'canonical.md'), OURS);
+  const scriptPath = fileURLToPath(new URL('./generate-claude-local.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [scriptPath, '--root', root], { encoding: 'utf-8' });
+  assertEq(result.status, 0, 'the script\u0027s own work is done, so it exits 0');
+  const out = JSON.parse(result.stdout);
+  assertEq(out.status, 'written', 'CLAUDE.local.md is written');
+  assertEq(out.index.regenerated, false, 'the rebuild is reported as not completed');
+  for (const part of ['.claude/rules/canonical.md', 'rename it']) {
+    assert(out.index.reason.includes(part), `the reason says "${part}"`);
+  }
+  assert(existsSync(join(root, 'workspace-context', 'team-member', 'bob', 'index.md')), 'and the per-user index is there all the same');
+  assertEq(readFileSync(join(root, '.claude', 'rules', 'canonical.md'), 'utf-8'), OURS, 'the rule is left as it was');
+  cleanup(root);
+}
+
+{
   // CLI exits 1 on missing settings
   const root = mkdtempSync(join(tmpdir(), 'gcl-test-'));
   const scriptPath = fileURLToPath(new URL('./generate-claude-local.mjs', import.meta.url));

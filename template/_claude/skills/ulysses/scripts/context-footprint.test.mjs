@@ -306,5 +306,74 @@ console.log('# CLI: budget line, exit codes, and --budget override');
   } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
+console.log('# canonical is counted once, wherever it loads from (gh:315)');
+{
+  // What the builder writes: frontmatter with no `paths:`, so an
+  // unconditional rule, and so a file the always-loaded total carries in full.
+  const CANONICAL = [
+    '---', 'type: canonical', '---', '',
+    '# workspace-context — canonical truths', '',
+    '> Auto-generated concatenation of `workspace-context/shared/locked/*.md`. Hand edits will be overwritten — update source files instead.', '',
+    '## truth', '', 'Truths are true.', '',
+  ].join('\n');
+  const RULE = '.claude/rules/canonical.md';
+  const OLD = 'workspace-context/canonical.md';
+  const bytes = (texts) => texts.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+  const body = 'x'.repeat(100);
+
+  // On the rule: written under .claude/rules/, imported by nothing.
+  {
+    const root = fixture();
+    try {
+      write(root, 'CLAUDE.md', body);
+      write(root, RULE, CANONICAL);
+      const m = measure({ root });
+      assert(m.files.filter((f) => f.path === RULE).length === 1, 'the rule is counted once');
+      assert(m.files.some((f) => f.path === RULE && f.kind === 'rule'), 'and as a rule');
+      assert(!m.conditional.files.some((f) => f.path === RULE), 'an unconditional one: its frontmatter carries no paths:');
+      assert(m.totalBytes === bytes([body, CANONICAL]), `the total carries it once: ${m.totalBytes}`);
+    } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+  }
+
+  // Still on the old file: a workspace yet to run the builder holds
+  // workspace-context/canonical.md, and CLAUDE.md imports it.
+  {
+    const root = fixture();
+    try {
+      const claudeMd = `@${OLD}\n${body}`;
+      write(root, 'CLAUDE.md', claudeMd);
+      write(root, OLD, CANONICAL);
+      const m = measure({ root });
+      assert(m.files.filter((f) => f.path === OLD).length === 1, 'the old file is counted once');
+      assert(m.files.some((f) => f.path === OLD && f.kind === 'import'), 'and as an import');
+      assert(m.totalBytes === bytes([claudeMd, CANONICAL]), `the total carries it once: ${m.totalBytes}`);
+    } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+  }
+
+  // After the update that moved it: the rule is written, the old file is
+  // gone, and CLAUDE.md still carries the import until the next update
+  // drops it. The line adds nothing.
+  {
+    const root = fixture();
+    try {
+      const claudeMd = `@${OLD}\n${body}`;
+      write(root, 'CLAUDE.md', claudeMd);
+      write(root, RULE, CANONICAL);
+      const m = measure({ root });
+      assert(m.files.filter((f) => f.path === RULE || f.path === OLD).length === 1, 'the rule alone is counted');
+      assert(m.files.some((f) => f.path === RULE && f.kind === 'rule'), 'as a rule');
+      assert(!m.files.some((f) => f.path === OLD), 'the dangling import adds no file');
+      assert(m.missingImports.includes(OLD), 'and is recorded as dangling');
+      assert(m.totalBytes === bytes([claudeMd, CANONICAL]), `the total carries it once: ${m.totalBytes}`);
+    } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+  }
+}
+
+console.log('# the locked destination names the rule the locked files are concatenated into (gh:315)');
+{
+  assert(DESTINATIONS.locked.note.includes('.claude/rules/canonical.md'), `the note names the rule: ${DESTINATIONS.locked.note}`);
+  assert(!DESTINATIONS.locked.note.includes('workspace-context/canonical.md'), 'and not the file CLAUDE.md once imported');
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);
