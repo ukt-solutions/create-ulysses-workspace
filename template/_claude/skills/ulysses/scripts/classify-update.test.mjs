@@ -866,8 +866,11 @@ console.log('# classify-update');
   }
 
   // A .skip edited here: `skipEdited` says so, and the kind stays the active
-  // file's. Bytes the active file holds too exist elsewhere, so a .skip
-  // holding them loses nothing.
+  // file's. Only the template's own copies vouch for a .skip's bytes — the
+  // payload's .skip and the baseline's entry — and the active file is no
+  // witness that they are kept: it may hold the same edit today and the
+  // template's version once the update is applied, which leaves the .skip
+  // the only copy of the edit.
   {
     const untouched = setupPair({ active: V1, stray: OURS_IN_SKIP });
     assertPair(classifyUpdate({ root: untouched }), 'updated', true,
@@ -879,9 +882,15 @@ console.log('# classify-update');
       'activatedPair: with an edited .skip beside an edited rule');
     clean(edited);
 
+    // Active and stray holding the same edit, the baseline v1, the payload
+    // v2 — and the active rule then taking the template's version.
     const shared = setupPair({ active: OURS, stray: OURS });
-    assertPair(classifyUpdate({ root: shared }), 'differs', false,
-      'activatedPair: a .skip whose bytes the active file holds too is no edit to lose');
+    assertPair(classifyUpdate({ root: shared }), 'differs', true,
+      'activatedPair: a .skip holding the same edit as the active rule is edited — the active file is no copy that keeps it');
+    writeFileSync(join(shared, ACTIVE), V2);
+    assertEq(classifyUpdate({ root: shared }).activated[0],
+      { skip: SKIP, active: ACTIVE, kind: 'identical', skipAlsoInstalled: true, skipEdited: true },
+      'activatedPair: once the active rule takes the template\'s version, the .skip is the only copy of the edit and still reads edited');
     clean(shared);
   }
 

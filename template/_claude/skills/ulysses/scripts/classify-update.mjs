@@ -82,11 +82,13 @@
 //                where a rename was meant, or one an earlier update put
 //                back — is in no list at all: the rule is still activated and
 //                judged by the active file, and the entry carries two more
-//                fields, `skipAlsoInstalled: true` and `skipEdited`, whether
-//                deleting the .skip would lose bytes that exist nowhere
-//                else: in the payload's .skip, the baseline's entry for the
-//                .skip path, or the active file (gh:309). Without one,
-//                neither field is present.
+//                fields, `skipAlsoInstalled: true` and `skipEdited` — true
+//                when the .skip's bytes are neither the payload's .skip nor
+//                the baseline's entry for the .skip path, so deleting it
+//                would lose them (gh:309). The active file is no witness
+//                that they are kept: it may hold the same edit today and the
+//                template's version after this update. Without a .skip
+//                beside the rule, neither field is present.
 //                Which baseline entry is the rule's is
 //                template-baseline.mjs's activatedRuleBase to say. The .skip
 //                entry counts only in a baseline marked activatedRules:
@@ -975,10 +977,12 @@ function movedEntry(absRoot, absPayload, file, from, baseline, modifications) {
  *
  * A .skip installed beside the active rule (gh:309) is the workspace's to
  * delete, and all the entry says of it is what that would cost:
- * `skipAlsoInstalled`, and `skipEdited` — true when its bytes exist nowhere
- * else, in neither the payload's .skip, the baseline's entry for the .skip
- * path, nor the active file. They are the only fields it adds; the kind is
- * the active file's, whatever the .skip holds. A reason registered for the
+ * `skipAlsoInstalled`, and `skipEdited` — true when the .skip's bytes are
+ * neither the payload's .skip nor the baseline's entry for the .skip path.
+ * The active file is no witness that they are kept: it may hold the same
+ * edit today and the template's version after an update, which leaves the
+ * .skip the only copy of the edit. They are the only fields it adds; the
+ * kind is the active file's, whatever the .skip holds. A reason registered for the
  * active path follows the rule; failing that, one registered for the .skip
  * path.
  */
@@ -990,9 +994,9 @@ function activatedEntry(absRoot, absPayload, skip, active, baseline, modificatio
   const pair = existsSync(stray) ? { activeHash: wsHash } : null;
   let skipEdited = false;
   if (pair !== null) {
-    const known = [payloadHash, wsHash];
-    if (typeof baseline?.files[skip] === 'string') known.push(baseline.files[skip]);
-    skipEdited = !known.includes(hashBytes(readFileSync(stray)));
+    const kept = [payloadHash];
+    if (typeof baseline?.files[skip] === 'string') kept.push(baseline.files[skip]);
+    skipEdited = !kept.includes(hashBytes(readFileSync(stray)));
   }
   const baseHash = activatedRuleBase(baseline, skip, active, pair)?.hash;
   if (wsHash === payloadHash) entry.kind = 'identical';
