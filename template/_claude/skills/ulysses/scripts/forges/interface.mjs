@@ -14,17 +14,22 @@
 //   prMerge({ id, strategy = 'merge', deleteBranch = false, repo? })
 //     → { merged: true, url }
 //     strategy: 'merge' | 'squash' | 'rebase'
-//     The PR is read before the merge is sent, so a merge is never sent
+//     The PR is read before anything is sent, so a merge is never sent
 //     without knowing the PR is unmerged: one that is already merged —
-//     behind a `prView` that has gone stale, say (gh:310) — is success, and
-//     nothing is sent. The merge itself is sent at most once. When the forge
-//     cannot answer it (ForgeUnavailable), the PR is read again and success
-//     is reported if it turns out merged, its branch deleted as the merge
-//     call would have. throws PrNotFound, MergeRejected (the forge answered
-//     "no"), ForgeUnavailable (the PR could not be read, so nothing was
-//     sent) or MergeUnconfirmed (the merge got no answer and the PR could
-//     not be re-read). Recovering from any of them never needs a second
-//     merge: a re-run starts with the read.
+//     behind a `prView` that has gone stale, say (gh:310) — is success,
+//     nothing is sent, and no branch is deleted. The merge command is run
+//     at most once. Its exit is not taken as the merge's story, because a
+//     CLI can merge and still fail: gh merges, then cannot delete the
+//     branch; glab's client resends a merge after a 5xx and reports the
+//     resend. So after any failure the PR is read before anything is
+//     reported. Read merged is success, the branch deleted when deleteBranch
+//     asked for it. Read not merged, the call's own error stands: PrNotFound
+//     or MergeRejected. A merge that got no answer is read for longer, since
+//     it can land a few seconds behind its 5xx. throws ForgeUnavailable when
+//     the PR could not be read, so nothing was sent, and MergeUnconfirmed
+//     when the merge went unproven and the PR could not be re-read.
+//     Recovering from any of them never needs a second merge: a re-run
+//     starts with the read.
 //   prView({ id, repo?, json? })
 //     → { id, url, state, mergeable, mergeStateStatus, reviewDecision, title,
 //         createdAt }
@@ -90,8 +95,8 @@
 // typed failures mean "unknown" rather than "no", and no caller may read
 // them as a refusal: ForgeUnavailable (FORGE_UNAVAILABLE), the forge
 // answered with a 5xx or could not be reached; and MergeUnconfirmed
-// (MERGE_UNCONFIRMED), a merge call got no usable answer and the PR could
-// not be re-read afterwards.
+// (MERGE_UNCONFIRMED), a merge call did not prove the merge and the PR could
+// not be read afterwards.
 
 import '../../lib/require-node.mjs';
 import { spawnSync as nodeSpawnSync } from 'node:child_process';
@@ -152,14 +157,14 @@ export class ForgeUnavailable extends ForgeError {
   }
 }
 
-// A merge call got no usable answer, and the PR could not be re-read
-// afterwards, so nobody knows whether it merged. The message says so, and
-// that re-running is safe — prMerge reads the PR again before any merge is
-// sent (gh:310).
+// A merge call did not prove its merge — it failed, or glab exited 0 without
+// the MR being merged — and the PR could not be read afterwards, so nobody
+// knows whether it merged. The message says so, and that re-running is safe:
+// prMerge reads the PR again before any merge is sent (gh:310).
 export class MergeUnconfirmed extends ForgeError {
   constructor(id, reason) {
     super(
-      `Merge not confirmed for ${id}: ${reason}. The forge gave no usable answer and the PR could not be re-read, `
+      `Merge not confirmed for ${id}: ${reason}. The merge call proved nothing, and the PR could not be read afterwards, `
         + 'so nobody knows whether it merged. Re-running is safe: the PR is read again before any merge is sent.',
       'MERGE_UNCONFIRMED',
     );
@@ -178,8 +183,10 @@ export class MergeUnconfirmed extends ForgeError {
 // and glab — Go programs, on macOS and Windows alike — print when the
 // connection itself fails; they name the failure, never a status.
 const SERVER_STATUS_RE = new RegExp([
-  // gh, on its GraphQL and REST calls: `HTTP 504: 504 Gateway Timeout (…)`
-  String.raw`\bHTTP(?:/\d(?:\.\d)?)?[ :/]+5\d\d\b`,
+  // gh, on its GraphQL and REST calls: `HTTP 504: 504 Gateway Timeout (…)` —
+  // or `HTTP/1.1 502 Bad Gateway`. No `/` after the protocol: a branch
+  // called `bugfix/http/504-retry` is a name, not a status.
+  String.raw`\bHTTP(?:/\d(?:\.\d)?)?[ :]+5\d\d\b`,
   // a Go URL error, as glab prints it: `PUT "https://…/merge": 502 {…}`
   String.raw`\bhttps?:\/\/\S+"?: 5\d\d\b`,
   // a status line (`502 Bad Gateway`), or the bare `502 {` of a JSON body
@@ -208,6 +215,13 @@ const NETWORK_RE = new RegExp([
   // an HTTP/2 stream or connection the server took away mid-request
   String.raw`\bstream error: stream ID \d+\b`,
   String.raw`\bserver sent GOAWAY\b`,
+  String.raw`\bhttp2: (?:client connection lost|timeout awaiting)\b`,
+  String.raw`\brequest canceled\b`,
+  // the socket itself: a read or write on it that went wrong, however the
+  // system words the timeout
+  String.raw`\b(?:read|write) tcp\b`,
+  String.raw`\boperation timed out\b`,
+  String.raw`\bconnected party did not properly respond\b`,
 ].join('|'), 'i');
 
 // Whether a CLI's failure text (its stderr) says the forge could not
@@ -272,6 +286,56 @@ export async function readBeforeMerge(read, { what, sleepFn }) {
     throw new ForgeUnavailable(`${unavailable.message} — ${what} could not be read, so no merge was sent`);
   }
   return value;
+}
+
+/**
+ * Settle a merge call that did not prove the merge, by reading the PR
+ * instead of trusting the call (gh:310). A CLI's final word is not always
+ * the story of the merge: glab's client resends a merge by itself after a
+ * 5xx, so its last stderr is the resend's 405 — over an MR that is merged —
+ * and gh can merge a PR and then fail to delete its branch.
+ *
+ *   read       reads the PR
+ *   isMerged   whether a read says it has merged
+ *   call       what the merge call amounts to, which decides how long the
+ *              PR is read for and what a read that cannot say means:
+ *     'refused'     The forge answered no (a 4xx). One read is made, retried
+ *                   only while the forge cannot answer. A merge that landed
+ *                   behind the call is still counted; otherwise the call's
+ *                   error stands, and a read that fails in any other way
+ *                   changes nothing — the forge did answer the call.
+ *     'unanswered'  The forge gave no answer (a 5xx, a network failure). A
+ *                   merge can land a few seconds behind a 5xx, so "not
+ *                   merged" is read again until the backoff is used up. And
+ *                   a read that cannot say whether it merged — a 403, a body
+ *                   that is not JSON; anything but a PR that is gone —
+ *                   leaves it unconfirmed rather than proving it failed.
+ *     'claimed'     The call claimed success (glab exits 0) without proving
+ *                   it. One read is made as for 'refused', and a read that
+ *                   cannot say means as little as one that cannot answer:
+ *                   the merge is unconfirmed.
+ *   id, reason   the PR, and what the call said: what MergeUnconfirmed
+ *                carries
+ *
+ * Resolves with { merged: true, value }, the read that says the PR is
+ * merged; or with { merged: false, value }, when the call's own failure is
+ * to stand — `value` is the read that said the PR is not merged, or null
+ * when the read, not the PR, is why nothing is known. Throws
+ * MergeUnconfirmed when the forge never answered the read, and a
+ * PrNotFound from the read as it is: a PR that is gone is an answer.
+ */
+export async function settleUnprovenMerge({ call, id, reason, read, isMerged, sleepFn = sleepForReal }) {
+  let outcome;
+  try {
+    outcome = await readThroughOutage(read, { until: call === 'unanswered' ? isMerged : null, sleepFn });
+  } catch (err) {
+    // The read answered, but not with the PR's state.
+    if (call === 'refused') return { merged: false, value: null };
+    if (err instanceof PrNotFound) throw err;
+    throw new MergeUnconfirmed(id, `${reason}; and the PR could not be re-read: ${err.message}`);
+  }
+  if (outcome.unavailable) throw new MergeUnconfirmed(id, reason);
+  return { merged: isMerged(outcome.value), value: outcome.value };
 }
 
 // createForge takes the `workspace.forge` config block. If the block is

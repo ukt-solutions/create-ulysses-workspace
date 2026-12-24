@@ -179,6 +179,9 @@ const MERGE_KEY = 'pr merge 42 --repo foo/bar --squash --delete-branch';
 const REF_KEY = 'api --method DELETE repos/foo/bar/git/refs/heads/feature/x';
 const GATEWAY_TIMEOUT = 'gh: HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)';
 const BAD_GATEWAY = 'gh: Server Error (HTTP 502)';
+// gh merged the PR and then could not delete its branch: the call exits
+// non-zero with a 4xx that says nothing about the merge.
+const BRANCH_UNDELETED = 'gh: failed to delete branch: DELETE "https://api.github.com/foo/bar/git/refs/heads/feature/x": 404 Reference does not exist (https://docs.github.com/rest)';
 const UNMERGED = restState();
 const MERGED = restState({ state: 'closed', merged: true });
 const argvOf = (spawnFn) => spawnFn.calls.map((c) => c.args.join(' '));
@@ -187,9 +190,9 @@ const argvOf = (spawnFn) => spawnFn.calls.map((c) => c.args.join(' '));
 // what `gh pr merge` answered, and a call the scenario did not script fails
 // with a text saying so. Returns what the adapter did — out or err, the
 // sleeps it asked for and every argv it ran — after asserting, in every
-// scenario, that the merge was sent at most once. That is the invariant the
-// re-read exists for: a second merge is what re-runs used to send behind a
-// 504.
+// scenario, that the merge command was run at most once. That is the
+// invariant the re-read exists for: a second merge is what re-runs used to
+// send behind a 504. (What gh itself does inside that one command is gh's.)
 async function attempt(reads, merge, { deleteBranch = true } = {}) {
   const sleeps = [];
   const spawnFn = buildSpawn({
@@ -205,7 +208,7 @@ async function attempt(reads, merge, { deleteBranch = true } = {}) {
   let err = null;
   try { out = await forge.prMerge({ id: 'foo/bar#42', strategy: 'squash', deleteBranch }); } catch (e) { err = e; }
   const merges = spawnFn.calls.filter((c) => c.args[1] === 'merge').length;
-  check(merges <= 1, `the merge was sent ${merges} times — it is never sent twice`);
+  check(merges <= 1, `the merge command ran ${merges} times — it is never run twice`);
   return { out, err, sleeps, argv: argvOf(spawnFn) };
 }
 const readsOf = ({ argv }) => argv.filter((a) => a === REST_KEY).length;
@@ -280,12 +283,14 @@ const NEVER_SENT = refusing('a merge was sent that the scenario did not script')
 {
   // The PR is read before anything is sent. One already merged — by an
   // earlier run whose merge call got a 504 while `gh pr view` went on
-  // saying OPEN — is done, and no merge is sent at all.
+  // saying OPEN — is done: no merge is sent, and no branch is deleted.
+  // This call merged nothing, somebody may have pushed to the branch
+  // since, and gh deletes no branch for a merge it did not make either.
   const run = await attempt([MERGED], NEVER_SENT);
   check(run.out?.merged === true && run.out.url === PR_URL && run.err === null,
     `an already-merged PR is a merge: ${JSON.stringify(run.out)} ${run.err?.message ?? ''}`);
-  check(JSON.stringify(run.argv) === JSON.stringify([REST_KEY, REF_KEY]),
-    `one read, the branch deleted, and no merge: ${JSON.stringify(run.argv)}`);
+  check(JSON.stringify(run.argv) === JSON.stringify([REST_KEY]),
+    `one read, and nothing else — no merge, no deletion: ${JSON.stringify(run.argv)}`);
 }
 
 {
@@ -309,16 +314,72 @@ const NEVER_SENT = refusing('a merge was sent that the scenario did not script')
 }
 
 {
-  // A 4xx is the forge answering. It is final at once: no sleep, and no
-  // re-read after the merge call.
-  const rejected = await attempt([UNMERGED], refusing('PR is not mergeable: required reviews missing'));
-  check(rejected.err instanceof MergeRejected && /required reviews/i.test(rejected.err.reason),
+  // A 4xx is the forge answering, and its answer is final — but only once
+  // the PR has been read, because gh can merge a PR and still fail. A PR
+  // read not merged gets the original error, with nothing slept on.
+  const rejected = await attempt([UNMERGED, UNMERGED], refusing('PR is not mergeable: required reviews missing'));
+  check(rejected.err instanceof MergeRejected && rejected.err.reason === 'PR is not mergeable: required reviews missing'
+      && !(rejected.err instanceof MergeUnconfirmed),
     `a rejection is MergeRejected: ${rejected.err?.message ?? 'no throw'}`);
-  check(rejected.sleeps.length === 0 && JSON.stringify(rejected.argv) === JSON.stringify([REST_KEY, MERGE_KEY]),
-    `a rejection neither sleeps nor re-reads: ${JSON.stringify(rejected.sleeps)} ${JSON.stringify(rejected.argv)}`);
-  const gone = await attempt([UNMERGED], refusing('could not resolve pull request: not found'));
-  check(gone.err instanceof PrNotFound && gone.sleeps.length === 0 && JSON.stringify(gone.argv) === JSON.stringify([REST_KEY, MERGE_KEY]),
-    `a not-found is PrNotFound, as final: ${gone.err?.message ?? 'no throw'} ${JSON.stringify(gone.argv)}`);
+  check(rejected.sleeps.length === 0 && JSON.stringify(rejected.argv) === JSON.stringify([REST_KEY, MERGE_KEY, REST_KEY]),
+    `a rejection is settled with exactly one read, and no sleep: ${JSON.stringify(rejected.sleeps)} ${JSON.stringify(rejected.argv)}`);
+  const gone = await attempt([UNMERGED, UNMERGED], refusing('could not resolve pull request: not found'));
+  check(gone.err instanceof PrNotFound && gone.sleeps.length === 0 && JSON.stringify(gone.argv) === JSON.stringify([REST_KEY, MERGE_KEY, REST_KEY]),
+    `a not-found is PrNotFound, after the same one read: ${gone.err?.message ?? 'no throw'} ${JSON.stringify(gone.argv)}`);
+}
+
+{
+  // gh merged the PR and then failed to delete its branch. Its stderr is a
+  // 4xx that says nothing about the merge; only the read knows. The merge
+  // counts, and the deletion is tried here, best-effort.
+  const run = await attempt([UNMERGED, MERGED], refusing(BRANCH_UNDELETED));
+  check(run.out?.merged === true && run.err === null,
+    `a merge that landed before gh failed counts: ${JSON.stringify(run.out)} ${run.err?.message ?? ''}`);
+  check(JSON.stringify(run.sleeps) === JSON.stringify([]) && JSON.stringify(run.argv) === JSON.stringify([REST_KEY, MERGE_KEY, REST_KEY, REF_KEY]),
+    `one read after the failed call, then the branch: ${JSON.stringify(run.sleeps)} ${JSON.stringify(run.argv)}`);
+}
+
+{
+  // A plain refusal whose read cannot be had: the call's "no" was not the
+  // last word after all, so nothing is known — unconfirmed, not rejected.
+  const run = await attempt([UNMERGED, refusing(BAD_GATEWAY)], refusing(BRANCH_UNDELETED));
+  check(run.err instanceof MergeUnconfirmed && !(run.err instanceof MergeRejected) && run.err.reason === BRANCH_UNDELETED,
+    `an unreadable PR behind a refused call is MergeUnconfirmed: ${run.err?.message ?? 'no throw'}`);
+  check(JSON.stringify(run.sleeps) === JSON.stringify([2000, 4000, 8000, 16000]) && !run.argv.includes(REF_KEY),
+    `read through the backoff, and nothing deleted: ${JSON.stringify(run.sleeps)} ${JSON.stringify(run.argv)}`);
+}
+
+{
+  // A plain refusal whose read fails in any other way: the forge did answer
+  // the merge call, so its answer stands — the original error, as before
+  // the read existed.
+  for (const [what, failedRead] of [
+    ['a PR that is gone', refusing('gh: Not Found (HTTP 404)')],
+    ['a refused read', refusing('gh: Bad credentials (HTTP 401)')],
+    ['a body that is not JSON', ''],
+  ]) {
+    const run = await attempt([UNMERGED, failedRead], refusing(BRANCH_UNDELETED));
+    check(run.err instanceof MergeRejected && !(run.err instanceof MergeUnconfirmed) && run.err.reason === BRANCH_UNDELETED
+        && run.sleeps.length === 0,
+      `a read failing otherwise leaves the refusal as it was — ${what}: ${run.err?.message}`);
+  }
+}
+
+{
+  // Behind the 504, a read that fails in any way but the PR being gone — a
+  // rate limit, a body that is not JSON — is no proof that the merge failed.
+  // The merge is unconfirmed, and the reason carries what the read said, so
+  // the PR is never listed as still open on the strength of it.
+  for (const [what, failedRead, said] of [
+    ['a rate limit', refusing('gh: API rate limit exceeded for 1.2.3.4. (HTTP 403)'), 'API rate limit exceeded'],
+    ['a body that is not JSON', '', 'unparseable'],
+  ]) {
+    const run = await attempt([UNMERGED, failedRead], refusing(GATEWAY_TIMEOUT));
+    check(run.err instanceof MergeUnconfirmed && !(run.err instanceof MergeRejected),
+      `a read failing otherwise behind a 504 is MergeUnconfirmed — ${what}: ${run.err?.message ?? 'no throw'}`);
+    check((run.err?.reason ?? '').includes(GATEWAY_TIMEOUT) && (run.err?.reason ?? '').includes(said) && run.sleeps.length === 0,
+      `its reason carries the 504 and what the read said — ${what}: ${run.err?.reason}`);
+  }
 }
 
 {
@@ -339,6 +400,27 @@ const NEVER_SENT = refusing('a merge was sent that the scenario did not script')
 
   const kept = await attempt([UNMERGED, MERGED], refusing(GATEWAY_TIMEOUT), { deleteBranch: false });
   check(kept.out?.merged === true && !kept.argv.includes(REF_KEY), `without deleteBranch the branch stays: ${JSON.stringify(kept.argv)}`);
+}
+
+{
+  // Each segment of the ref is encoded for its place in the URL path. Left
+  // as it is, `feature/foo#12` would delete `feature/foo` — a `#` ends a
+  // path in a URL — and a space or a `?` would end the request.
+  for (const [ref, encoded] of [
+    ['feature/foo#12', 'feature/foo%2312'],
+    ['feature/a?b c', 'feature/a%3Fb%20c'],
+    ['feature/50%/ü', 'feature/50%25/%C3%BC'],
+    ['feature/x', 'feature/x'],
+  ]) {
+    const merged = restState({ state: 'closed', merged: true, head: { ref, repo: { full_name: 'foo/bar' } } });
+    const spawnFn = buildSpawn({ [REST_KEY]: answering(UNMERGED, merged), [MERGE_KEY]: refusing(GATEWAY_TIMEOUT) });
+    const forge = createForge({ type: 'github', repo: 'foo/bar' }, { spawnFn, sleepFn: async () => {} });
+    let err = null;
+    try { await forge.prMerge({ id: 'foo/bar#42', strategy: 'squash', deleteBranch: true }); } catch (e) { err = e; }
+    const deletions = spawnFn.calls.filter((c) => c.args.includes('DELETE')).map((c) => c.args.at(-1));
+    check(err === null && JSON.stringify(deletions) === JSON.stringify([`repos/foo/bar/git/refs/heads/${encoded}`]),
+      `the ref reaches gh encoded, segment by segment — ${ref}: ${JSON.stringify(deletions)} ${err?.message ?? ''}`);
+  }
 }
 
 {

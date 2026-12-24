@@ -52,10 +52,9 @@ import {
   MergeRejected,
   ForgeError,
   ForgeUnavailable,
-  MergeUnconfirmed,
   isUnavailable,
-  readThroughOutage,
   readBeforeMerge,
+  settleUnprovenMerge,
 } from './interface.mjs';
 
 const GITLAB_DEFAULT_HOST = 'gitlab.com';
@@ -145,10 +144,16 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 
   // rides along as --sha; when the view reports none the merge proceeds
   // without it rather than failing — permissive projects still merge.
   //
-  // A 5xx or a network failure is not an answer (gh:310): GitLab's server
-  // may have merged the MR before its gateway failed. So the merge is sent
-  // at most once, and only once a view has said the MR is not merged; when
-  // glab cannot answer it, the MR is viewed again instead of asked again.
+  // A 5xx or a network failure is not an answer, and neither is a 4xx
+  // always the last word (gh:310). GitLab's server can merge the MR and then
+  // have its gateway answer 502, and glab's client resends the merge by
+  // itself after a 5xx — so its final stderr can be the resend's 405, over an
+  // MR that is merged. The merge command is therefore run at most once, and
+  // only once a view has said the MR is not merged; and after any failure
+  // the MR is viewed once more before anything is reported
+  // (settleUnprovenMerge). Viewed merged is success; viewed not merged, the
+  // call's own error stands. When the call gave no answer the view is kept
+  // up longer, since a merge can land a few seconds behind its 5xx.
   // `glab mr view` reads REST, so its word is current. --remove-source-branch
   // is the server's to carry out as part of the merge, and no branch is
   // deleted here.
@@ -156,10 +161,11 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 
     if (!id) throw new Error('prMerge: id is required');
     const { number, repo: parsedRepo } = parseMrId(id, repoFor(repo));
     const view = () => prView({ id, repo: parsedRepo });
+    const isMerged = (mr) => mr.state === 'MERGED';
     const before = await readBeforeMerge(view, { what: 'the merge request', sleepFn });
     // Already merged — by an earlier run whose merge call got no answer —
     // so there is nothing to send.
-    if (before.state === 'MERGED') return { merged: true, url: before.url };
+    if (isMerged(before)) return { merged: true, url: before.url };
     if (before.isDraft) {
       throw new MergeRejected(id, 'MR is a draft — mark it ready before merging');
     }
@@ -175,33 +181,33 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 
     const result = glab(args);
     if (result.status !== 0) {
       const stderr = (result.stderr || '').trim();
-      if (isUnavailable(stderr)) {
-        // The merge may have landed a few seconds after the 5xx, so a view
-        // saying "not merged" is viewed again too.
-        const reread = await readThroughOutage(view, { until: (mr) => mr.state === 'MERGED', sleepFn });
-        if (reread.unavailable) {
-          throw new MergeUnconfirmed(id, stderr || 'glab mr merge exited non-zero');
-        }
-        if (reread.value.state === 'MERGED') return { merged: true, url: reread.value.url };
-        throw new MergeRejected(id, stderr || 'glab mr merge exited non-zero');
-      }
       // Distinguish "not found" from "rejected" so callers can react.
-      if (NOT_FOUND_RE.test(stderr)) {
-        throw new PrNotFound(id);
-      }
+      const notFound = NOT_FOUND_RE.test(stderr);
+      const settled = await settleUnprovenMerge({
+        call: isUnavailable(stderr) ? 'unanswered' : 'refused',
+        id,
+        reason: stderr || 'glab mr merge exited non-zero',
+        read: view,
+        isMerged,
+        sleepFn,
+      });
+      if (settled.merged) return { merged: true, url: settled.value.url };
+      if (notFound) throw new PrNotFound(id);
       throw new MergeRejected(id, stderr || 'glab mr merge exited non-zero');
     }
-    // The view that proves the merge can meet a 5xx of its own. That leaves
-    // the merge unknown rather than failed, so the view is retried before
-    // anything is concluded from its absence.
-    const after = await readThroughOutage(view, { sleepFn });
-    if (after.unavailable) {
-      throw new MergeUnconfirmed(
-        id,
-        `glab exited 0, and the MR could not be viewed afterwards: ${after.unavailable.message}`,
-      );
-    }
-    if (after.value.state !== 'MERGED') {
+    // glab exiting 0 is not proof on its own: with a pipeline still running
+    // it only queues the merge. The confirming view can meet a 5xx of its
+    // own, or fail any other way, which leaves the merge unknown rather than
+    // failed — so nothing is concluded from its absence.
+    const after = await settleUnprovenMerge({
+      call: 'claimed',
+      id,
+      reason: 'glab exited 0, and the MR could not be viewed afterwards',
+      read: view,
+      isMerged,
+      sleepFn,
+    });
+    if (!after.merged) {
       throw new MergeRejected(
         id,
         `MR is still ${after.value.state} after glab exited 0 — the merge was queued, not applied`,

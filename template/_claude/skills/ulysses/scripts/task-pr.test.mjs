@@ -141,15 +141,16 @@ const pushNonFF = {
 
 // A forge factory that records every call and can be told to fail merges
 // (plainly, or as MERGE_UNCONFIRMED — a merge call the forge never answered,
-// behind a PR it could not re-read: gh:310), report PRs as already merged,
-// hold pre-existing open PRs, fail PR creation per repo, answer prChecks per
-// id (a function value answers per call — a poll that flips states, or
-// throws FORGE_UNAVAILABLE for a read the forge could not make) or report a
-// PR's createdAt and updatedAt per id (the young-'none' settle keys on the
-// later of the two). The per-repo config (type, host, repo) is logged so
-// adapter selection is observable.
+// behind a PR it could not re-read: gh:310), fail a PR's view per id
+// (FORGE_UNAVAILABLE for one the forge could not answer), report PRs as
+// already merged, hold pre-existing open PRs, fail PR creation per repo,
+// answer prChecks per id (a function value answers per call — a poll that
+// flips states, or throws FORGE_UNAVAILABLE for a read the forge could not
+// make) or report a PR's createdAt and updatedAt per id (the young-'none'
+// settle keys on the later of the two). The per-repo config (type, host,
+// repo) is logged so adapter selection is observable.
 function fakeForgeFactory(log, {
-  failMergeIds = [], unconfirmedMergeIds = [], mergedIds = [], openPrsFor = null, failCreateRepos = [], checks = {},
+  failMergeIds = [], unconfirmedMergeIds = [], viewErrors = {}, mergedIds = [], openPrsFor = null, failCreateRepos = [], checks = {},
   createdAtFor = {}, updatedAtFor = {},
 } = {}) {
   let n = 0;
@@ -173,6 +174,7 @@ function fakeForgeFactory(log, {
         }));
     },
     async prView({ id }) {
+      if (viewErrors[id]) throw viewErrors[id];
       log.push({ op: 'prView', ...cfg(config), id });
       return { id, state: mergedIds.includes(id) ? 'MERGED' : 'OPEN', number: Number(String(id).split('#')[1]), createdAt: createdAtFor[id] ?? null, updatedAt: updatedAtFor[id] ?? null };
     },
@@ -1759,8 +1761,8 @@ console.log('# a merge GitHub answered with a 504 — and that landed — finish
     assertEq(asked.filter((k) => k === READ).length, 1, 'it read the PR once, and stopped there');
     assertEq([again.merged, againSleeps], [[{ repo: 'app', mode: 'forge', number: 1, url: pr.url }], []], 'and reported the PR merged, without waiting');
     assertEq(events, [
-      'gh pr view', 'gh pr checks', 'REST: merged', 'gh DELETE ref', 'git pull', 'tracker closeIssue',
-    ], 'the re-run read the PR merged, sent no merge, and went on to pull and close');
+      'gh pr view', 'gh pr checks', 'REST: merged', 'git pull', 'tracker closeIssue',
+    ], 'the re-run read the PR merged, sent no merge, deleted nothing, and went on to pull and close');
   } finally { clean(root); bares.forEach(clean); }
 }
 
@@ -2728,6 +2730,83 @@ console.log('# --merge --wait: a checks read the forge cannot answer is read aga
       assertEq(out.merged.map((m) => m.repo), ['app'], 'the run merges on a confirming read that answered');
       assertEq(sleeps, [20000, 20000], 'one poll round, then one interval before the sweep was read again');
       assertEq(log.filter((e) => e.op === 'prChecks').map((e) => e.state), ['pending', 'success', 'success'], 'the last read before the merge is the confirming one');
+    }
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# a PR whose age could not be read, because the forge was down, still settles a "none" (gh:310)');
+{
+  // prView is what tells a young PR from an old one. When the forge cannot
+  // answer it the PR has no timestamp, and a "none" from a PR of unknown age
+  // would be taken at its word — merging, with its CI never seen, a PR
+  // whose checks have not registered yet. So a PR whose view went unanswered
+  // counts as touched just then, and its "none" goes through the settle.
+  const { root, bares } = makeLauncher({});
+  try {
+    const file = prsFile(root, [
+      { repo: 'app', owner: 'acme', name: 'app', number: 1, id: 'acme/app#1', url: 'https://github.com/acme/app/pull/1', isWorkspace: false },
+    ]);
+    const viewDown = new ForgeUnavailable('gh pr view failed: HTTP 502: 502 Bad Gateway');
+    const checksDown = () => new ForgeUnavailable('gh pr checks 1 failed: HTTP 502: 502 Bad Gateway');
+    const state = (name) => ({ state: name, url: 'https://ci.example/1', failing: [] });
+
+    // Under --wait, with the first checks read unanswered as well: one poll
+    // interval for that read, then both settle pauses. The unanswered read
+    // is no state, so the PR is still in the settle set when it reads none.
+    {
+      const log = [];
+      const sleeps = [];
+      let reads = 0;
+      const plan = [null, 'none', 'none', 'success', 'success'];
+      const out = await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', file, '--wait'], {
+        gitFn: gitWith([pullOk]),
+        forgeFactory: fakeForgeFactory(log, {
+          viewErrors: { 'acme/app#1': viewDown },
+          checks: { 'acme/app#1': () => { reads += 1; if (reads === 1) throw checksDown(); return state(plan[reads - 1]); } },
+        }),
+        trackerFactory: fakeTrackerFactory(log),
+        sleepFn: (ms) => { sleeps.push(ms); },
+      });
+      assertEq(out.merged.map((m) => m.repo), ['app'], 'the run merges after the settle found the CI');
+      assertEq(sleeps, [20000, 30000, 30000], 'one poll interval for the unanswered checks read, then both settle pauses');
+      assertEq(reads, 5, 'five reads: one unanswered, none, none, green, and the confirming sweep');
+    }
+
+    // Without --wait, the checks answer at once: the view alone was
+    // unanswered, and the PR still settles — twice, as any young PR does.
+    {
+      const log = [];
+      const sleeps = [];
+      let reads = 0;
+      const out = await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', file], {
+        gitFn: gitWith([pullOk]),
+        forgeFactory: fakeForgeFactory(log, {
+          viewErrors: { 'acme/app#1': viewDown },
+          checks: { 'acme/app#1': () => { reads += 1; return state(reads <= 2 ? 'none' : 'success'); } },
+        }),
+        trackerFactory: fakeTrackerFactory(log),
+        sleepFn: (ms) => { sleeps.push(ms); },
+      });
+      assertEq(out.merged.map((m) => m.repo), ['app'], 'the run merges once the settle reads green');
+      assertEq(sleeps, [30000, 30000], 'both settle pauses and no poll: nothing here needed --wait');
+      assertEq(reads, 3, 'three reads: none, none, green');
+    }
+
+    // A view the forge answers any other way is left as it was: the PR's age
+    // is unknown, its "none" is taken at its word, and nothing settles.
+    {
+      const log = [];
+      const sleeps = [];
+      const out = await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', file], {
+        gitFn: gitWith([pullOk]),
+        forgeFactory: fakeForgeFactory(log, {
+          viewErrors: { 'acme/app#1': new Error('gh pr view failed: gh: Bad credentials (HTTP 401)') },
+          checks: { 'acme/app#1': () => state('none') },
+        }),
+        trackerFactory: fakeTrackerFactory(log),
+        sleepFn: (ms) => { sleeps.push(ms); },
+      });
+      assertEq([out.merged.map((m) => m.repo), sleeps], [['app'], []], 'a none from a PR the forge answered about is still taken at its word');
     }
   } finally { clean(root); bares.forEach(clean); }
 }

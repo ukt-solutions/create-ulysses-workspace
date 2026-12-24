@@ -16,10 +16,9 @@ import {
   WorkflowNotFound,
   MergeRejected,
   ForgeUnavailable,
-  MergeUnconfirmed,
   isUnavailable,
-  readThroughOutage,
   readBeforeMerge,
+  settleUnprovenMerge,
 } from './interface.mjs';
 
 const PR_VIEW_FIELDS = 'number,url,state,title,mergeable,mergeStateStatus,reviewDecision,headRefName,baseRefName,isDraft,mergedAt,createdAt,updatedAt';
@@ -98,21 +97,30 @@ export function createGithubAdapter(config, { spawnFn = nodeSpawnSync, sleepFn }
   // gh deletes the head branch itself, but only when its merge call runs
   // through to the end. A merge that landed without that — the server
   // merged, then the gateway answered 504 — leaves the branch behind, so it
-  // is deleted here. Best-effort: the merge stands whatever this call says,
-  // and the branch may be gone already. A fork's branch belongs to another
-  // repository and is never touched; this repository's name is compared
-  // without regard to case, as GitHub compares its own.
+  // is deleted here, after a merge this adapter sent. Never for a PR that
+  // was merged before the call: that call merged nothing, and somebody may
+  // have pushed to the branch since. Best-effort: the merge stands whatever
+  // this call says, and the branch may be gone already. A fork's branch
+  // belongs to another repository and is never touched; this repository's
+  // name is compared without regard to case, as GitHub compares its own.
+  // Each segment of the ref is encoded for its place in the path: a `#`, a
+  // `?` or a space in a branch name would otherwise end it, and
+  // `feature/foo#12` would delete `feature/foo`.
   function deleteHeadBranch(repo, state) {
     if (!state.headRef || !state.headRepo || state.headRepo.toLowerCase() !== repo.toLowerCase()) return;
-    gh(['api', '--method', 'DELETE', `repos/${repo}/git/refs/heads/${state.headRef}`]);
+    const ref = state.headRef.split('/').map(encodeURIComponent).join('/');
+    gh(['api', '--method', 'DELETE', `repos/${repo}/git/refs/heads/${ref}`]);
   }
 
-  // A merge is sent at most once, and only once the PR is known to be
-  // unmerged. That read is what makes a re-run safe behind a 504: a PR an
-  // earlier run merged is read merged, and nothing is sent. When gh cannot
-  // answer the merge itself, the PR is read again rather than asked again —
-  // and "not merged" is read again too, because a merge can land a few
-  // seconds after its 504 (gh:310).
+  // The merge command is run at most once, and only once the PR is known to
+  // be unmerged. That first read is what makes a re-run safe behind a 504: a
+  // PR an earlier run merged is read merged, and nothing is sent. And the
+  // command's exit is not taken as the merge's story — gh can merge a PR and
+  // then fail to delete its branch — so after any failure the PR is read
+  // once more before anything is reported (settleUnprovenMerge). Read merged
+  // is success, with the branch deleted as gh would have; read not merged,
+  // the call's own error stands. Behind a 5xx the read is kept up longer,
+  // since a merge can land a few seconds after its 504 (gh:310).
   async function prMerge({ id, strategy = 'merge', deleteBranch = false, repo }) {
     if (!id) throw new Error('prMerge: id is required');
     const { number, repo: parsedRepo } = parsePrId(id, repoFor(repo));
@@ -126,31 +134,31 @@ export function createGithubAdapter(config, { spawnFn = nodeSpawnSync, sleepFn }
     if (deleteBranch) args.push('--delete-branch');
     const url = `https://github.com/${parsedRepo}/pull/${number}`;
     const read = () => readMergeState(parsedRepo, number, id);
-    // The PR is merged and gh's own merge call did not finish, so the
-    // branch is still to delete.
-    const mergedWithoutGh = (state) => {
-      if (deleteBranch) deleteHeadBranch(parsedRepo, state);
-      return { merged: true, url };
-    };
 
     const before = await readBeforeMerge(read, { what: 'the pull request', sleepFn });
-    if (before.merged) return mergedWithoutGh(before);
+    // Merged before this call, so nothing to send — and no branch to delete.
+    if (before.merged) return { merged: true, url };
 
     const result = gh(args);
     if (result.status === 0) return { merged: true, url };
     const stderr = (result.stderr || '').trim();
-    if (!isUnavailable(stderr)) {
-      // Distinguish "not found" from "rejected" so callers can react.
-      if (/not\s+found|could\s+not\s+resolve/i.test(stderr)) {
-        throw new PrNotFound(id);
-      }
-      throw new MergeRejected(id, stderr || 'gh pr merge exited non-zero');
+    // Distinguish "not found" from "rejected" so callers can react.
+    const notFound = /not\s+found|could\s+not\s+resolve/i.test(stderr);
+    const settled = await settleUnprovenMerge({
+      call: isUnavailable(stderr) ? 'unanswered' : 'refused',
+      id,
+      reason: stderr || 'gh pr merge exited non-zero',
+      read,
+      isMerged: (state) => state.merged,
+      sleepFn,
+    });
+    if (settled.merged) {
+      // The merge this call sent landed, and gh's call did not run through
+      // to the end: the branch is still to delete.
+      if (deleteBranch) deleteHeadBranch(parsedRepo, settled.value);
+      return { merged: true, url };
     }
-    const reread = await readThroughOutage(read, { until: (state) => state.merged, sleepFn });
-    if (reread.unavailable) {
-      throw new MergeUnconfirmed(id, stderr || 'gh pr merge exited non-zero');
-    }
-    if (reread.value.merged) return mergedWithoutGh(reread.value);
+    if (notFound) throw new PrNotFound(id);
     throw new MergeRejected(id, stderr || 'gh pr merge exited non-zero');
   }
 

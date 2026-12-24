@@ -244,14 +244,23 @@ console.log('# prMerge: a merge glab did not answer is settled by viewing the MR
 const VIEW_KEY = `mr view 42 --repo ${PROJECT} --output json`;
 const MERGE_KEY = `mr merge 42 --repo ${PROJECT} --yes --auto-merge=false --squash --remove-source-branch`;
 const MR_URL_42 = `${MR_URL}/42`;
-const BAD_GATEWAY = 'glab: 502 Bad Gateway (HTTP 502)';
+// What `glab mr merge` prints when GitLab's gateway fails — and what it
+// prints for the resend its client makes by itself after a 5xx, which
+// GitLab refuses because it merged the MR behind the 502. (`glab api` prints
+// `glab: 502 Bad Gateway (HTTP 502)`, the shape the checks tests use.)
+const MERGE_URL = 'https://gitlab.com/api/v4/projects/1/merge_requests/42/merge';
+const VIEW_URL = 'https://gitlab.com/api/v4/projects/1/merge_requests/42';
+const BAD_GATEWAY = `PUT ${MERGE_URL}: 502 {message: 502 Bad Gateway}`;
+const RESEND_REFUSED = `PUT ${MERGE_URL}: 405 {message: 405 Method Not Allowed}`;
+const VIEW_DOWN = `GET ${VIEW_URL}: 502 {message: 502 Bad Gateway}`;
 const argvOf = (spawnFn) => spawnFn.calls.map((c) => c.args.join(' '));
 
 // Runs one scenario: `views` scripts what `glab mr view` answered, `merge`
 // is what `glab mr merge` answered. Returns what the adapter did — out or
 // err, the sleeps it asked for and every argv it ran — after asserting, in
-// every scenario, that the merge was sent at most once: a second merge is
-// what re-runs used to send behind a 5xx.
+// every scenario, that the merge command was run at most once: a second
+// merge is what re-runs used to send behind a 5xx. (What glab itself does
+// inside that one command is glab's.)
 async function attempt(views, merge) {
   const sleeps = [];
   const spawnFn = buildSpawn({ [VIEW_KEY]: answering(...views), [MERGE_KEY]: merge });
@@ -263,7 +272,7 @@ async function attempt(views, merge) {
   let err = null;
   try { out = await forge.prMerge({ id: `${PROJECT}!42`, strategy: 'squash', deleteBranch: true }); } catch (e) { err = e; }
   const merges = spawnFn.calls.filter((c) => c.args[1] === 'merge').length;
-  check(merges <= 1, `the merge was sent ${merges} times — it is never sent twice`);
+  check(merges <= 1, `the merge command ran ${merges} times — it is never run twice`);
   return { out, err, sleeps, argv: argvOf(spawnFn) };
 }
 const viewsOf = ({ argv }) => argv.filter((a) => a === VIEW_KEY).length;
@@ -315,7 +324,7 @@ const NEVER_SENT = refusing('a merge was sent that the scenario did not script')
 {
   // The forge answers "still open" once, then goes silent past the
   // backoff: a half-minute-old view is no verdict, so the outcome is unknown.
-  const run = await attempt([OPENED, OPENED, refusing(BAD_GATEWAY)], refusing(BAD_GATEWAY));
+  const run = await attempt([OPENED, OPENED, refusing(VIEW_DOWN)], refusing(BAD_GATEWAY));
   check(run.err instanceof MergeUnconfirmed && !(run.err instanceof MergeRejected),
     `an outage after one good view is MergeUnconfirmed: ${run.err?.message ?? 'no throw'}`);
 }
@@ -336,7 +345,7 @@ const NEVER_SENT = refusing('a merge was sent that the scenario did not script')
 {
   // A 5xx whose body happens to say "404" or "not found" is still no
   // answer: the unavailable check comes before the not-found one.
-  const run = await attempt([OPENED, MERGED], refusing(BAD_GATEWAY + ' {message: upstream returned 404 Not Found}'));
+  const run = await attempt([OPENED, MERGED], refusing(`PUT ${MERGE_URL}: 502 {message: upstream returned 404 Not Found}`));
   check(run.out?.merged === true && run.err === null, `a 5xx is never read as a missing MR: ${run.err?.message ?? ''}`);
 }
 
@@ -352,7 +361,7 @@ const NEVER_SENT = refusing('a merge was sent that the scenario did not script')
 {
   // The view before the merge is unavailable throughout: nothing is sent,
   // and the error says so.
-  const run = await attempt([refusing(BAD_GATEWAY)], NEVER_SENT);
+  const run = await attempt([refusing(VIEW_DOWN)], NEVER_SENT);
   check(run.err instanceof ForgeUnavailable && run.err.code === 'FORGE_UNAVAILABLE' && /no merge was sent/.test(run.err.message),
     `an unviewable MR sends no merge: ${run.err?.message ?? 'no throw'}`);
   check(JSON.stringify(run.sleeps) === JSON.stringify([2000, 4000, 8000, 16000]) && viewsOf(run) === 5,
@@ -362,29 +371,94 @@ const NEVER_SENT = refusing('a merge was sent that the scenario did not script')
 {
   // The view before the merge fails once and then answers: the merge goes
   // ahead.
-  const run = await attempt([refusing(BAD_GATEWAY), OPENED, MERGED], EXIT_0);
+  const run = await attempt([refusing(VIEW_DOWN), OPENED, MERGED], EXIT_0);
   check(run.out?.merged === true && run.err === null, `a view that recovers lets the merge through: ${run.err?.message ?? ''}`);
   check(JSON.stringify(run.sleeps) === JSON.stringify([2000]) && JSON.stringify(run.argv) === JSON.stringify([VIEW_KEY, VIEW_KEY, MERGE_KEY, VIEW_KEY]),
     `one wait, then view, merge, view: ${JSON.stringify(run.sleeps)} ${JSON.stringify(run.argv)}`);
 }
 
 {
-  // A 4xx is the forge answering. It is final at once: no sleep, and no
-  // view after the merge call.
-  const gone = await attempt([OPENED], refusing('404 Not Found'));
-  check(gone.err instanceof PrNotFound && gone.sleeps.length === 0 && JSON.stringify(gone.argv) === JSON.stringify([VIEW_KEY, MERGE_KEY]),
-    `a 404 is PrNotFound, as final: ${gone.err?.message ?? 'no throw'} ${JSON.stringify(gone.argv)}`);
-  const notReady = await attempt([OPENED], refusing('405 Method Not Allowed: Merge request is not yet ready to be merged'));
-  check(notReady.err instanceof MergeRejected && /not yet ready/i.test(notReady.err.reason) && notReady.sleeps.length === 0
-      && JSON.stringify(notReady.argv) === JSON.stringify([VIEW_KEY, MERGE_KEY]),
-    `a 405 is MergeRejected, neither slept on nor re-viewed: ${notReady.err?.message ?? 'no throw'} ${JSON.stringify(notReady.argv)}`);
+  // A 4xx is the forge answering, and its answer is final — but only once
+  // the MR has been viewed, because glab's final stderr is not always the
+  // story of the merge. Viewed not merged, the original error stands, with
+  // nothing slept on.
+  const gone = await attempt([OPENED, OPENED], refusing('404 Not Found'));
+  check(gone.err instanceof PrNotFound && gone.sleeps.length === 0 && JSON.stringify(gone.argv) === JSON.stringify([VIEW_KEY, MERGE_KEY, VIEW_KEY]),
+    `a 404 is PrNotFound, after one view: ${gone.err?.message ?? 'no throw'} ${JSON.stringify(gone.argv)}`);
+  const notReady = await attempt([OPENED, OPENED], refusing('405 Method Not Allowed: Merge request is not yet ready to be merged'));
+  check(notReady.err instanceof MergeRejected && /not yet ready/i.test(notReady.err.reason) && !(notReady.err instanceof MergeUnconfirmed)
+      && notReady.sleeps.length === 0 && JSON.stringify(notReady.argv) === JSON.stringify([VIEW_KEY, MERGE_KEY, VIEW_KEY]),
+    `a 405 is MergeRejected, after the same one view and no sleep: ${notReady.err?.message ?? 'no throw'} ${JSON.stringify(notReady.argv)}`);
+}
+
+{
+  // glab's client resends the merge by itself after a 5xx. GitLab merged the
+  // MR behind the 502, so the resend is refused, and glab's final stderr is
+  // the resend's — a 405 that says nothing about the merge. Not
+  // "unavailable", so there is no waiting; but the one view settles it.
+  const run = await attempt([OPENED, MERGED], refusing(RESEND_REFUSED));
+  check(run.out?.merged === true && run.out.url === MR_URL_42 && run.err === null,
+    `an MR merged behind a resend glab reports as refused is a merge: ${JSON.stringify(run.out)} ${run.err?.message ?? ''}`);
+  check(JSON.stringify(run.sleeps) === JSON.stringify([]) && JSON.stringify(run.argv) === JSON.stringify([VIEW_KEY, MERGE_KEY, VIEW_KEY]),
+    `view, merge, view — once, at once: ${JSON.stringify(run.sleeps)} ${JSON.stringify(run.argv)}`);
+}
+
+{
+  // The same 405 over an MR that is not merged: a rejection carrying glab's
+  // own text, after that one view.
+  const run = await attempt([OPENED], refusing(RESEND_REFUSED));
+  check(run.err instanceof MergeRejected && !(run.err instanceof MergeUnconfirmed) && run.err.reason === RESEND_REFUSED,
+    `an MR not merged behind a refused resend is MergeRejected with the 405 text: ${run.err?.message ?? 'no throw'}`);
+  check(JSON.stringify(run.sleeps) === JSON.stringify([]) && JSON.stringify(run.argv) === JSON.stringify([VIEW_KEY, MERGE_KEY, VIEW_KEY]),
+    `viewed once after the refusal, and not slept on: ${JSON.stringify(run.sleeps)} ${JSON.stringify(run.argv)}`);
+}
+
+{
+  // A plain refusal whose view cannot be had: the call's "no" was not the
+  // last word after all, so nothing is known — unconfirmed, not rejected.
+  const run = await attempt([OPENED, refusing(VIEW_DOWN)], refusing(RESEND_REFUSED));
+  check(run.err instanceof MergeUnconfirmed && !(run.err instanceof MergeRejected) && run.err.reason === RESEND_REFUSED,
+    `an unviewable MR behind a refused call is MergeUnconfirmed: ${run.err?.message ?? 'no throw'}`);
+  check(JSON.stringify(run.sleeps) === JSON.stringify([2000, 4000, 8000, 16000]),
+    `viewed through the backoff: ${JSON.stringify(run.sleeps)}`);
+}
+
+{
+  // A plain refusal whose view fails in any other way: the forge did answer
+  // the merge call, so its answer stands — the original error.
+  for (const [what, failedView] of [
+    ['an MR that is gone', refusing('404 Not Found')],
+    ['a refused view', refusing('HTTP 403: forbidden')],
+    ['a body that is not JSON', 'not json'],
+  ]) {
+    const run = await attempt([OPENED, failedView], refusing(RESEND_REFUSED));
+    check(run.err instanceof MergeRejected && !(run.err instanceof MergeUnconfirmed) && run.err.reason === RESEND_REFUSED
+        && run.sleeps.length === 0,
+      `a view failing otherwise leaves the refusal as it was — ${what}: ${run.err?.message}`);
+  }
+}
+
+{
+  // Behind the 502, a view that fails in any way but the MR being gone — a
+  // 403, a body that is not JSON — is no proof that the merge failed. The
+  // merge is unconfirmed, and the reason carries what the view said.
+  for (const [what, failedView, said] of [
+    ['a 403', refusing('HTTP 403: forbidden'), 'forbidden'],
+    ['a body that is not JSON', 'not json', 'not json'],
+  ]) {
+    const run = await attempt([OPENED, failedView], refusing(BAD_GATEWAY));
+    check(run.err instanceof MergeUnconfirmed && !(run.err instanceof MergeRejected),
+      `a view failing otherwise behind a 502 is MergeUnconfirmed — ${what}: ${run.err?.message ?? 'no throw'}`);
+    check((run.err?.reason ?? '').includes(BAD_GATEWAY) && (run.err?.reason ?? '').includes(said) && run.sleeps.length === 0,
+      `its reason carries the 502 and what the view said — ${what}: ${run.err?.reason}`);
+  }
 }
 
 {
   // glab exits 0 and the confirming view fails with a 502: the merge did
   // happen, and one more view — 2 s later — shows it. A 5xx there used to
   // turn a real merge into a failure.
-  const run = await attempt([OPENED, refusing(BAD_GATEWAY), MERGED], EXIT_0);
+  const run = await attempt([OPENED, refusing(VIEW_DOWN), MERGED], EXIT_0);
   check(run.out?.merged === true && run.err === null, `a view that recovers confirms the merge: ${JSON.stringify(run.out)} ${run.err?.message ?? ''}`);
   check(JSON.stringify(run.sleeps) === JSON.stringify([2000]) && JSON.stringify(run.argv) === JSON.stringify([VIEW_KEY, MERGE_KEY, VIEW_KEY, VIEW_KEY]),
     `the failed view is tried again after 2 s: ${JSON.stringify(run.sleeps)} ${JSON.stringify(run.argv)}`);
@@ -393,11 +467,26 @@ const NEVER_SENT = refusing('a merge was sent that the scenario did not script')
 {
   // glab exits 0 and the confirming view never answers: the merge is not
   // confirmed, and it is no rejection either.
-  const run = await attempt([OPENED, refusing(BAD_GATEWAY)], EXIT_0);
+  const run = await attempt([OPENED, refusing(VIEW_DOWN)], EXIT_0);
   check(run.err instanceof MergeUnconfirmed && !(run.err instanceof MergeRejected) && /exited 0/.test(run.err.message),
     `a merge glab reported but that cannot be confirmed is MergeUnconfirmed: ${run.err?.message ?? 'no throw'}`);
   check(JSON.stringify(run.sleeps) === JSON.stringify([2000, 4000, 8000, 16000]) && viewsOf(run) === 6,
     `it viewed through the backoff: ${JSON.stringify(run.sleeps)} ${JSON.stringify(run.argv)}`);
+}
+
+{
+  // glab exits 0 and the confirming view fails in any way but the MR being
+  // gone: just as unknown, and just as little a rejection.
+  for (const [what, failedView, said] of [
+    ['a 403', refusing('HTTP 403: forbidden'), 'forbidden'],
+    ['a body that is not JSON', 'not json', 'not json'],
+  ]) {
+    const run = await attempt([OPENED, failedView], EXIT_0);
+    check(run.err instanceof MergeUnconfirmed && !(run.err instanceof MergeRejected),
+      `a confirming view failing otherwise is MergeUnconfirmed — ${what}: ${run.err?.message ?? 'no throw'}`);
+    check(/exited 0/.test(run.err?.message ?? '') && (run.err?.reason ?? '').includes(said) && run.sleeps.length === 0,
+      `its reason carries what the view said — ${what}: ${run.err?.reason}`);
+  }
 }
 
 {
@@ -779,11 +868,13 @@ for (const status of ['running', 'created', 'pending', 'preparing', 'waiting_for
 // plain error (gh:310), and never retried here — the caller decides whether
 // to read again, so each call is made exactly once.
 {
-  const spawnFn = buildSpawn({ [MR_API]: refusing('HTTP 502: 502 Bad Gateway') });
+  // `glab api` words a 5xx this way; `glab mr merge` words it another, which
+  // the merge tests above use.
+  const spawnFn = buildSpawn({ [MR_API]: refusing('glab: 502 Bad Gateway (HTTP 502)') });
   const forge = createForge({ type: 'gitlab', repo: PROJECT }, { spawnFn });
   let threw = null;
   try { await forge.prChecks({ id: `${PROJECT}!42` }); } catch (e) { threw = e; }
-  if (threw instanceof ForgeUnavailable && threw.code === 'FORGE_UNAVAILABLE' && /glab api .*merge_requests\/42 failed: HTTP 502/.test(threw.message)) ok();
+  if (threw instanceof ForgeUnavailable && threw.code === 'FORGE_UNAVAILABLE' && /glab api .*merge_requests\/42 failed: glab: 502 Bad Gateway \(HTTP 502\)/.test(threw.message)) ok();
   else fail(`an unanswered MR read in prChecks is ForgeUnavailable, got: ${threw?.message ?? 'no throw'}`);
   if (spawnFn.calls.length === 1) ok();
   else fail(`prChecks retried the MR read on its own: ${spawnFn.calls.length} calls`);

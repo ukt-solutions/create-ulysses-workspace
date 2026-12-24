@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Tests for the forge interface module — factory dispatch and error types.
-// Run: node template/_claude/skills/ulysses/scripts/forges/interface.test.mjs
-// Tests for the forge interface module — factory dispatch, error types,
-// the classification of a CLI's failure text, and the shared re-read.
+// Tests for the forge interface module — factory dispatch and error types,
+// the classification of a CLI's failure text, and the reads shared by the
+// adapters: one through an outage, and the one that settles a merge call
+// that did not prove the merge.
 // Run: node template/_claude/skills/ulysses/scripts/forges/interface.test.mjs
 import {
   createForge,
@@ -15,6 +15,7 @@ import {
   MergeUnconfirmed,
   isUnavailable,
   readThroughOutage,
+  settleUnprovenMerge,
   REREAD_BACKOFF_MS,
 } from './interface.mjs';
 
@@ -106,6 +107,14 @@ const UNAVAILABLE = [
   ['a broken pipe', 'write tcp 10.0.0.2:51514->140.82.121.6:443: write: broken pipe'],
   ['an HTTP/2 stream error', 'stream error: stream ID 17; INTERNAL_ERROR; received from peer'],
   ['an HTTP/2 GOAWAY', 'http2: server sent GOAWAY and closed the connection; ErrCode=PROTOCOL_ERROR, debug=""'],
+  ['an HTTP/2 connection lost', 'http2: client connection lost'],
+  ['an HTTP/2 headers timeout', 'http2: timeout awaiting response headers'],
+  ['a canceled request', 'net/http: request canceled'],
+  ['a read that timed out, on macOS', 'read tcp 10.0.0.1:5->1.2.3.4:443: read: operation timed out'],
+  ['a socket closed under a read', 'read tcp 10.0.0.1:5->1.2.3.4:443: use of closed network connection'],
+  ['a party that did not respond, on Windows', 'wsarecv: A connection attempt failed because the connected party did not properly respond after a period of time'],
+  ['a status line with the protocol', 'HTTP/1.1 502 Bad Gateway'],
+  ['a 5xx after HTTP/2', 'HTTP/2 503 Service Unavailable'],
 ];
 for (const [what, text] of UNAVAILABLE) {
   check(isUnavailable(text) === true, `unavailable — ${what}: ${JSON.stringify(text)}`);
@@ -139,6 +148,7 @@ const NOT_A_STATUS = [
   ['a host port in a URL-error, before a 404', 'Get "https://gitlab.example.com:5000/api/v4/projects/1/merge_requests/42": 404 Not Found'],
   ['a byte count', 'gh: wrote 502 bytes'],
   ['a four-digit number', 'gh pr checks 5000 failed: no checks reported'],
+  ['a branch name that quotes an HTTP path', "no checks reported on the 'bugfix/http/504-retry' branch"],
   ['a reason phrase on a 4xx', '408 Request Timeout'],
   ['a branch whose name quotes an outage', "no checks reported on the 'fix/502-bad-gateway' branch"],
   ['a timeout the forge reported as a verdict', 'HTTP 422: Unprocessable Entity - Timeouts can only be changed by organization owners'],
@@ -275,6 +285,155 @@ for (const err of [new Error('gh pr view failed: HTTP 404'), new PrNotFound('own
   } finally {
     globalThis.setTimeout = realSetTimeout;
   }
+}
+
+console.log('# settleUnprovenMerge: a merge call that did not prove the merge is settled by reading the PR');
+
+const PR = 'owner/repo#42';
+const MERGED_STATE = { merged: true };
+const OPEN_STATE = { merged: false };
+const isMerged = (s) => s.merged === true;
+const RATE_LIMIT = new Error('gh api repos/owner/repo/pulls/42 failed: gh: API rate limit exceeded (HTTP 403)');
+const NOT_JSON = new SyntaxError('gh api repos/owner/repo/pulls/42 returned unparseable output: Unexpected token < in JSON at position 0');
+const GONE = new PrNotFound(PR);
+
+// 'refused' — the forge answered the merge call no (a 4xx). One read is
+// made at once: the merge may have landed all the same, behind a resend or
+// a failed branch deletion.
+{
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([MERGED_STATE]);
+  const out = await settleUnprovenMerge({ call: 'refused', id: PR, reason: 'HTTP 405', read, isMerged, sleepFn });
+  check(read.count() === 1 && sleeps.length === 0, `one read, at once: calls=${read.count()} sleeps=${JSON.stringify(sleeps)}`);
+  check(out.merged === true && out.value === MERGED_STATE, `a PR read merged behind a refused call is a merge: ${JSON.stringify(out)}`);
+}
+{
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([OPEN_STATE]);
+  const out = await settleUnprovenMerge({ call: 'refused', id: PR, reason: 'HTTP 405', read, isMerged, sleepFn });
+  check(out.merged === false && out.value === OPEN_STATE, `a PR read not merged leaves the call's error to stand: ${JSON.stringify(out)}`);
+  check(read.count() === 1 && sleeps.length === 0, `and that is one read: calls=${read.count()} sleeps=${sleeps.length}`);
+}
+{
+  // The read cannot be had because the forge is down: it is retried through
+  // the backoff, and a call that never gets its read leaves the merge
+  // unconfirmed — its own "no" was not the last word on the merge.
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([outage('502'), outage('502'), outage('502'), outage('502'), outage('502')]);
+  let threw = null;
+  try { await settleUnprovenMerge({ call: 'refused', id: PR, reason: 'HTTP 405', read, isMerged, sleepFn }); } catch (e) { threw = e; }
+  check(threw instanceof MergeUnconfirmed && threw.reason === 'HTTP 405', `an unreadable PR behind a refused call is MergeUnconfirmed: ${threw?.message}`);
+  check(read.count() === 5 && JSON.stringify(sleeps) === JSON.stringify([2000, 4000, 8000, 16000]), `read through the backoff: calls=${read.count()} sleeps=${JSON.stringify(sleeps)}`);
+}
+{
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([outage('502'), MERGED_STATE]);
+  const out = await settleUnprovenMerge({ call: 'refused', id: PR, reason: 'HTTP 405', read, isMerged, sleepFn });
+  check(out.merged === true && JSON.stringify(sleeps) === JSON.stringify([2000]), `an outage that lifts lets the read be made: ${JSON.stringify(out)} sleeps=${JSON.stringify(sleeps)}`);
+}
+{
+  // The read fails in any other way — the PR is gone, the read was refused,
+  // its output is not the PR — and the call's error stands: the forge did
+  // answer the merge call, so there is something to fall back on.
+  for (const failedRead of [GONE, RATE_LIMIT, NOT_JSON]) {
+    const { sleeps, sleepFn } = sleepLog();
+    const read = scriptedRead([failedRead]);
+    const out = await settleUnprovenMerge({ call: 'refused', id: PR, reason: 'HTTP 405', read, isMerged, sleepFn });
+    check(out.merged === false && out.value === null && read.count() === 1 && sleeps.length === 0,
+      `a read failing otherwise behind a refused call changes nothing (${failedRead.constructor.name}): ${JSON.stringify(out)}`);
+  }
+}
+
+// 'unanswered' — the forge gave the merge call no answer (a 5xx, a network
+// failure). A merge can land a few seconds behind a 5xx, so "not merged" is
+// read again through the backoff.
+{
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([OPEN_STATE, OPEN_STATE, MERGED_STATE]);
+  const out = await settleUnprovenMerge({ call: 'unanswered', id: PR, reason: 'HTTP 504', read, isMerged, sleepFn });
+  check(out.merged === true && read.count() === 3 && JSON.stringify(sleeps) === JSON.stringify([2000, 4000]),
+    `read again while not merged: ${JSON.stringify(out)} calls=${read.count()} sleeps=${JSON.stringify(sleeps)}`);
+}
+{
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([OPEN_STATE]);
+  const out = await settleUnprovenMerge({ call: 'unanswered', id: PR, reason: 'HTTP 504', read, isMerged, sleepFn });
+  check(out.merged === false && read.count() === 5 && sleeps.length === 4,
+    `a PR still not merged at the end of the backoff leaves the call's error to stand: ${JSON.stringify(out)}`);
+}
+{
+  for (const script of [[outage('502'), outage('502'), outage('502'), outage('502'), outage('502')], [OPEN_STATE, outage('502'), outage('502'), outage('502'), outage('502')]]) {
+    const { sleeps, sleepFn } = sleepLog();
+    const read = scriptedRead(script);
+    let threw = null;
+    try { await settleUnprovenMerge({ call: 'unanswered', id: PR, reason: 'HTTP 504', read, isMerged, sleepFn }); } catch (e) { threw = e; }
+    check(threw instanceof MergeUnconfirmed && threw.reason === 'HTTP 504',
+      `a read that never answers behind an unanswered call is MergeUnconfirmed, with what the call said: ${threw?.message}`);
+  }
+}
+{
+  // A read that fails in any other way than the PR being gone — a rate
+  // limit, a body that is not JSON — is no proof that the merge failed. The
+  // merge is unconfirmed, and the reason carries what the read said.
+  for (const failedRead of [RATE_LIMIT, NOT_JSON]) {
+    const { sleeps, sleepFn } = sleepLog();
+    const read = scriptedRead([failedRead]);
+    let threw = null;
+    try { await settleUnprovenMerge({ call: 'unanswered', id: PR, reason: 'HTTP 504', read, isMerged, sleepFn }); } catch (e) { threw = e; }
+    check(threw instanceof MergeUnconfirmed && !(threw instanceof MergeRejected),
+      `a read failing otherwise behind an unanswered call is MergeUnconfirmed (${failedRead.constructor.name}): ${threw?.message}`);
+    check(/HTTP 504/.test(threw?.reason ?? '') && threw.reason.includes(failedRead.message),
+      `and its reason carries the call's text and the read's: ${threw?.reason}`);
+    check(read.count() === 1 && sleeps.length === 0, `final at once: calls=${read.count()} sleeps=${sleeps.length}`);
+  }
+  // A PR that is gone is an answer of its own: PrNotFound, as it is.
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([GONE]);
+  let threw = null;
+  try { await settleUnprovenMerge({ call: 'unanswered', id: PR, reason: 'HTTP 504', read, isMerged, sleepFn }); } catch (e) { threw = e; }
+  check(threw === GONE && read.count() === 1 && sleeps.length === 0, `a PR gone on the re-read is PrNotFound: ${threw?.message}`);
+}
+
+// 'claimed' — the call claimed success (glab exits 0) without proving it.
+// One read, retried only while the forge cannot answer; a read that cannot
+// say means as little as one that cannot answer.
+{
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([MERGED_STATE]);
+  const out = await settleUnprovenMerge({ call: 'claimed', id: PR, reason: 'glab exited 0', read, isMerged, sleepFn });
+  check(out.merged === true && read.count() === 1 && sleeps.length === 0, `one read confirms it: ${JSON.stringify(out)}`);
+}
+{
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([outage('502'), MERGED_STATE]);
+  const out = await settleUnprovenMerge({ call: 'claimed', id: PR, reason: 'glab exited 0', read, isMerged, sleepFn });
+  check(out.merged === true && JSON.stringify(sleeps) === JSON.stringify([2000]), `an outage that lifts lets the read be made: ${JSON.stringify(out)} sleeps=${JSON.stringify(sleeps)}`);
+}
+{
+  // Answered "not merged" is final at once: the merge was queued, not
+  // applied, and the caller says so in its own words.
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([OPEN_STATE]);
+  const out = await settleUnprovenMerge({ call: 'claimed', id: PR, reason: 'glab exited 0', read, isMerged, sleepFn });
+  check(out.merged === false && out.value === OPEN_STATE && read.count() === 1 && sleeps.length === 0,
+    `a read saying not merged is returned, once: ${JSON.stringify(out)}`);
+}
+{
+  for (const failedRead of [outage('502'), RATE_LIMIT, NOT_JSON]) {
+    const { sleeps, sleepFn } = sleepLog();
+    const read = scriptedRead([failedRead]);
+    let threw = null;
+    try { await settleUnprovenMerge({ call: 'claimed', id: PR, reason: 'glab exited 0', read, isMerged, sleepFn }); } catch (e) { threw = e; }
+    check(threw instanceof MergeUnconfirmed && !(threw instanceof MergeRejected) && /exited 0/.test(threw?.message ?? ''),
+      `a read that cannot say behind a claimed merge is MergeUnconfirmed (${failedRead.constructor.name}): ${threw?.message}`);
+    check(failedRead instanceof ForgeUnavailable ? sleeps.length === 4 : read.count() === 1 && sleeps.length === 0,
+      `an outage is waited out, a failure is not: calls=${read.count()} sleeps=${JSON.stringify(sleeps)}`);
+  }
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([GONE]);
+  let threw = null;
+  try { await settleUnprovenMerge({ call: 'claimed', id: PR, reason: 'glab exited 0', read, isMerged, sleepFn }); } catch (e) { threw = e; }
+  check(threw === GONE && read.count() === 1 && sleeps.length === 0, `an MR gone on the confirming read is PrNotFound: ${threw?.message}`);
 }
 
 console.log('# createForge dispatch');

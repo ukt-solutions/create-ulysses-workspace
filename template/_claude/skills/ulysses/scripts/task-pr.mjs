@@ -122,7 +122,9 @@
 // state of the PR: under --wait it is read again at that same interval
 // until the timeout, and without --wait the run stops with the forge's
 // error (gh:310). It is never taken for pending, so a young PR's later
-// "none" still goes through the settle. "none" (no CI configured) and
+// "none" still goes through the settle — and a PR whose prView the forge
+// could not answer, and whose age is therefore unknown, counts as touched
+// just then, so that its "none" settles too. "none" (no CI configured) and
 // "success" proceed to the merges, in file order, un-re-gated.
 // --skip-checks bypasses the gate and is recorded as checksSkipped in the
 // output — the escape hatch for CI broken in ways the PR cannot fix. Local
@@ -149,12 +151,14 @@
 // branch already contained in its base both count as done — and read no
 // checks — which is what makes re-running after a partial failure, or
 // after the operator merged the PRs in the forge UI (gh:202's operator
-// mode), safe. A merge the forge answers with a 5xx is not a failed merge
-// (gh:310): the adapter reads the PR before it sends anything, sends the
-// merge at most once, and reads the PR again for about half a minute —
-// GitHub can merge a PR and still answer 504, while gh pr view goes on
-// saying OPEN. A PR that has merged counts, and the run goes on to the
-// pull and the close; one that cannot be read at all ends the run. An
+// mode), safe. A merge call that fails is not a failed merge (gh:310): the
+// adapter reads the PR before it sends anything, runs the merge command at
+// most once — a CLI may resend the request by itself — and reads the PR
+// again before anything is reported, for about half a minute behind a 5xx,
+// because GitHub can merge a PR and still answer 504, while gh pr view
+// goes on saying OPEN. A PR that has merged counts, and the run goes on to
+// the pull and the close; one whose merge cannot be confirmed ends the
+// run. An
 // empty or malformed PRs file — or one naming a repo other than "." or a
 // plain repo name, since a local entry's repo becomes a path — is refused
 // outright: no entries means nothing to merge and nothing to close. Once
@@ -735,15 +739,17 @@ const SETTLE_TRIES = 2;
 // prChecks. Then the settle: entries that read 'none' while young — created
 // or updated within YOUNG_PR_MS — are re-read after a shared pause, twice
 // at most — a fresh 'none' can be a race rather than a verdict, and one
-// pause serves every entry that needs it; an entry of unknown age (prView
-// failed, or the forge reports neither createdAt nor updatedAt) is taken
-// at its word. Then, under --wait, the poll: each round sleeps once and
-// re-reads every entry still pending, under a deadline computed after the
-// settle so its pauses do not eat the wait budget — and when the last
-// pending entry goes terminal, every entry is read once more, because a PR
-// read green early may have gone red while the wait lasted and the merge
-// decision needs every entry's current word. Without --wait a pending
-// entry stops the run (re-runnable once checks finish). Anything not green
+// pause serves every entry that needs it. An entry whose age its prView
+// cannot tell — the forge answered without timestamps, or refused the view —
+// is taken at its word; one whose view the forge could not answer counts as
+// touched just then (mergePrs), so that its "none" settles too (gh:310).
+// Then, under --wait, the poll: each round sleeps once and re-reads every
+// entry still pending, under a deadline computed after the settle so its
+// pauses do not eat the wait budget — and when the last pending entry goes
+// terminal, every entry is read once more, because a PR read green early
+// may have gone red while the wait lasted and the merge decision needs
+// every entry's current word. Without --wait a pending entry stops the run
+// (re-runnable once checks finish). Anything not green
 // throws with every entry's state listed. Local entries never reach this —
 // there is no forge to ask — and already-merged PRs are skipped unchecked:
 // their CI question is settled.
@@ -849,16 +855,28 @@ async function mergePrs(args, deps) {
   // last touch — the later of createdAt and updatedAt, which a push bumps —
   // rides the same view: it is what the settle uses to tell a genuinely
   // check-less PR from one whose checks have not landed yet.
+  //
+  // A view the forge cannot answer leaves the age unknown at the worst
+  // moment. GitHub down for a minute right after --create is exactly when
+  // the checks have not registered yet, so the checks read answers "none",
+  // and a PR of unknown age is taken at its word — merged with its CI never
+  // seen. So such a PR is recorded as touched now, which puts its "none"
+  // through the settle (gh:310). A view that fails any other way — the PR
+  // is gone, access is refused — leaves the age unknown as before.
   const alreadyMerged = new Set();
   const touchedAtById = new Map();
   for (const p of prs) {
     if (modeOfEntry(p) !== 'forge') continue;
+    let view;
     try {
-      const view = await entryForge(ws, deps, p).prView({ id: p.id });
-      if (view?.state === 'MERGED') alreadyMerged.add(p.id);
-      const stamps = [view?.createdAt, view?.updatedAt].map((s) => Date.parse(s ?? '')).filter(Number.isFinite);
-      if (stamps.length > 0) touchedAtById.set(p.id, Math.max(...stamps));
-    } catch { /* state unknown — the merge attempt below decides */ }
+      view = await entryForge(ws, deps, p).prView({ id: p.id });
+    } catch (err) {
+      if (err?.code === 'FORGE_UNAVAILABLE') touchedAtById.set(p.id, Date.now());
+      continue; // state unknown — the merge attempt below decides
+    }
+    if (view?.state === 'MERGED') alreadyMerged.add(p.id);
+    const stamps = [view?.createdAt, view?.updatedAt].map((s) => Date.parse(s ?? '')).filter(Number.isFinite);
+    if (stamps.length > 0) touchedAtById.set(p.id, Math.max(...stamps));
   }
 
   // gh:202: an "operator" entry hands the merge decision to a person. One
