@@ -3,6 +3,7 @@
 // Run: node template/_claude/skills/ulysses/scripts/template-baseline.test.mjs
 import {
   buildBaseline, writeBaseline, readBaseline, readBaselineFile, hashBytes,
+  activatedRuleBase,
   LIVE_PAIRS, INERT_PAIRS, BASELINE_PATH, RECONSTRUCTED_BASELINE_NAME,
 } from './template-baseline.mjs';
 import { createHash } from 'node:crypto';
@@ -599,6 +600,131 @@ console.log('# template-baseline');
         `a demoted rule deleted locally records the payload hash, from ${label} baseline`);
       clean(root);
     }
+  }
+}
+
+// 15. baselineHoldsPairAgainstActiveRule — an active rule with its .skip
+//     still installed beside it (gh:309). The rule is the active file's, and
+//     so is its entry: the active file is what is held against the previous
+//     entry, and the .skip beside it has no say. The .skip entry of a marked
+//     baseline is believed only while the active file is exactly what it
+//     records, because the writers of 1.0.0-rc.10 and rc.11 kept a pair's
+//     entry against the .skip, not the rule: an update that took the .skip
+//     from v1 to v2 recorded v2 with the active file still at v1. A demoted
+//     rule's in-place entry was always kept against the active file, and
+//     counts as it does without a .skip beside the rule (14). The declined
+//     pair, the .skip beside it left behind or already rewritten, is test
+//     11's.
+{
+  const ACTIVE = '.claude/rules/optional.md';
+  const SKIP = `${ACTIVE}.skip`;
+  const V0 = '# optional v0\n';
+  const V1 = '# optional v1\n';
+  const V2 = '# optional v2\n';
+  const OURS = `${V1}# ours\n`;
+
+  // A baseline recording v1 — for whichever of the rule's entries `entry`
+  // names — and carrying the mark unless `tracked` says otherwise.
+  const baselineOf = (tracked = true, entry = SKIP) => ({
+    templateVersion: '0.22.0',
+    ...(tracked ? { activatedRules: 'tracked' } : {}),
+    files: { [entry]: sha(V1) },
+  });
+  const clean = (root) => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+  // activatedRuleBase: the fourth argument is the pair — passed only when
+  // the .skip is installed beside the active file — and names the active
+  // file by its hash. Without it the entry is believed as it always was.
+  {
+    const tracked = baselineOf();
+    assertEq(activatedRuleBase(tracked, SKIP, ACTIVE), { path: SKIP, hash: sha(V1) },
+      'activatedRuleBase: with no pair passed, a marked baseline\'s .skip entry is the rule\'s');
+    assertEq(activatedRuleBase(baselineOf(false), SKIP, ACTIVE), null,
+      'activatedRuleBase: with no pair passed, an unmarked baseline still vouches for nothing');
+    assertEq(activatedRuleBase(tracked, SKIP, ACTIVE, { activeHash: sha(V1) }), { path: SKIP, hash: sha(V1) },
+      'activatedRuleBase: for a pair the .skip entry counts while the active file is exactly what it records');
+    assertEq(activatedRuleBase(tracked, SKIP, ACTIVE, { activeHash: sha(V0) }), null,
+      'activatedRuleBase: a pair whose active file is behind the entry has nothing vouching for it, as under an unmarked baseline');
+    assertEq(activatedRuleBase(tracked, SKIP, ACTIVE, { activeHash: sha(OURS) }), null,
+      'activatedRuleBase: nor does a pair whose active file was edited');
+    assertEq(activatedRuleBase(tracked, SKIP, ACTIVE, { activeHash: sha(V2) }), null,
+      'activatedRuleBase: nor one whose active file is ahead of the entry');
+    assertEq(activatedRuleBase(baselineOf(false), SKIP, ACTIVE, { activeHash: sha(V1) }), null,
+      'activatedRuleBase: an unmarked baseline is no more believed about a pair than about any activated rule');
+    for (const marked of [true, false]) {
+      assertEq(activatedRuleBase(baselineOf(marked, ACTIVE), SKIP, ACTIVE, { activeHash: sha(OURS) }),
+        { path: ACTIVE, hash: sha(V1) },
+        `activatedRuleBase: a demoted rule's in-place entry counts for a pair in ${marked ? 'a marked' : 'an unmarked'} baseline, edited or not`);
+    }
+  }
+
+  // A workspace holding the rule under both names — `active` and `stray` —
+  // with a payload shipping the v2 .skip and the baseline `previous`.
+  function build({ active, stray, previous }) {
+    const root = mkdtempSync(join(tmpdir(), 'baseline-pair-'));
+    const payload = join(root, '.workspace-update');
+    mkdirSync(join(payload, '.claude', 'rules'), { recursive: true });
+    mkdirSync(join(root, '.claude', 'rules'), { recursive: true });
+    writeFileSync(join(payload, SKIP), V2);
+    writeFileSync(join(root, ACTIVE), active);
+    writeFileSync(join(root, SKIP), stray);
+    writeFileSync(join(root, '.claude/.template-baseline.json'), JSON.stringify(previous) + '\n');
+    return { root, payload };
+  }
+  const entryAfter = ({ root, payload }) => writeBaseline(root, payload).files[SKIP];
+
+  // Applied: the payload's .skip was written to the active path while the
+  // .skip beside it stayed at v1. The entry follows the rule — held against
+  // the .skip it would say v1 of a file that holds v2, and the next change
+  // would read as an edit made here.
+  {
+    const pair = build({ active: V2, stray: V1, previous: baselineOf() });
+    assertEq(entryAfter(pair), sha(V2), 'a pair whose active rule took the update records the payload hash');
+    clean(pair.root);
+  }
+
+  // The active file is neither the old entry's nor the payload's: a kept
+  // edit, or a rule behind an entry the old writer recorded against the
+  // .skip. Nothing is carried in either case.
+  for (const [active, label] of [[OURS, 'a kept local edit'], [V0, 'a rule behind the entry']]) {
+    const pair = build({ active, stray: V2, previous: baselineOf() });
+    assertEq(entryAfter(pair), sha(V2), `${label} of a pair records the payload hash`);
+    clean(pair.root);
+  }
+
+  // A CRLF checkout of the applied rule is the payload's content.
+  {
+    const pair = build({ active: V2.replace(/\n/g, '\r\n'), stray: V1, previous: baselineOf() });
+    assertEq(entryAfter(pair), sha(V2), 'a CRLF active file holding the payload\'s content records the payload hash');
+    clean(pair.root);
+  }
+
+  // An older baseline, without the mark: nothing vouches for the rule, pair
+  // or no pair, and the baseline written carries the mark.
+  {
+    const pair = build({ active: V1, stray: V1, previous: baselineOf(false) });
+    const written = writeBaseline(pair.root, pair.payload);
+    assertEq(written.files[SKIP], sha(V2),
+      'from an unmarked baseline nothing is carried for a pair: the payload hash is recorded');
+    assertEq(written.activatedRules, 'tracked', 'and the baseline written carries the mark');
+    clean(pair.root);
+  }
+
+  // A demoted rule with a .skip beside it: the in-place entry is held against
+  // the active file, marked or not. Declined, the rule's old content is kept
+  // under the .skip path; applied, the payload hash is recorded.
+  for (const tracked of [false, true]) {
+    const declined = build({ active: V1, stray: V2, previous: baselineOf(tracked, ACTIVE) });
+    const written = writeBaseline(declined.root, declined.payload);
+    assertEq(written.files[SKIP], sha(V1),
+      `a declined demoted rule keeps its OLD content from ${tracked ? 'a marked' : 'an unmarked'} baseline, .skip beside it or not`);
+    assertEq(written.files[ACTIVE], undefined, 'and the rule is recorded where the payload ships it, nowhere else');
+    clean(declined.root);
+
+    const applied = build({ active: V2, stray: V1, previous: baselineOf(tracked, ACTIVE) });
+    assertEq(entryAfter(applied), sha(V2),
+      `an applied demoted rule records the payload hash from ${tracked ? 'a marked' : 'an unmarked'} baseline, .skip beside it or not`);
+    clean(applied.root);
   }
 }
 
