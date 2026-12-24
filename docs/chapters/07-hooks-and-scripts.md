@@ -192,11 +192,12 @@ node .claude/skills/ulysses/scripts/task-worktree.mjs --root . --remove --repo "
 
 ### chat-record.mjs
 
-Reads and updates the chat record at `workspace-scratchpad/chats/{chat}.json`: the tasks a chat has open, each with its work item, branch and repo, and its base when it merges somewhere other than the default branch. `--add-task` and `--remove-task` change that list, `--add-task --base` records or changes the base, `--whoami` recovers the chat's own name, and `--owner` names the chat that owns a work item's open task.
+Reads and updates the chat record at `workspace-scratchpad/chats/{chat}.json`: the tasks a chat has open, each with its work item, branch and repo, and its base when it merges somewhere other than the default branch. `--add-task` and `--remove-task` change that list, `--add-task --base` records or changes the base, `--whoami` recovers the chat's own name, and `--owner` names the chat that owns a work item's open task. `--remove-task` takes the entries that match every selector it is given, and each is enough on its own: a work item takes every branch of that item, a branch takes every entry on that branch whatever its work item, and a repo keeps the removal to that repo. A call that matches nothing still exits 0 and prints its result with `"action": "unchanged"`, and writes one line to stderr naming the selectors that matched nothing.
 
 ```bash
 node .claude/skills/ulysses/scripts/chat-record.mjs --root . --add-task --chat "fix-login" --work-item "gh:42" --branch "bugfix/fix-auth" --repo "my-app"
 node .claude/skills/ulysses/scripts/chat-record.mjs --root . --add-task --chat "fix-login" --work-item "gh:42" --branch "bugfix/fix-auth" --repo "my-app" --base "integration/wave-3"
+node .claude/skills/ulysses/scripts/chat-record.mjs --root . --remove-task --chat "fix-login" --branch "bugfix/fix-auth" --repo "my-app"
 node .claude/skills/ulysses/scripts/chat-record.mjs --root . --owner "gh:42"
 ```
 
