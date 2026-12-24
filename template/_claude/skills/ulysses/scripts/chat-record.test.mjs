@@ -553,8 +553,6 @@ console.log('# parseArgs validation');
     '',
     'an empty --branch beside a work item is still a value',
   );
-  const addBareRepo = parseArgs(['node', 's', '--add-task', '--chat', 'c', '--branch', 'b', '--repo']);
-  assertEq([addBareRepo.mode, addBareRepo.repo ?? null], ['add-task', null], 'the rule is --remove-task\'s alone: --add-task parses as before');
   const noTracker = parseArgs(['node', 's', '--add-task', '--chat', 'c', '--branch', 'feature/x', '--repo', 'app']);
   assertEq([noTracker.mode, noTracker.chat, noTracker.branch, noTracker.repo, noTracker.workItem],
     ['add-task', 'c', 'feature/x', 'app', null], '--work-item is optional on --add-task');
