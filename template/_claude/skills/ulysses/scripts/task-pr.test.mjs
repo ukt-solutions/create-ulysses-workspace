@@ -6,11 +6,12 @@
 // users get), and push and pull are intercepted so nothing leaves the
 // machine. One exception: the launcher pull runs for real, against the
 // fixture's own local origin. The forge and tracker are injected — fakes, or
-// the real gitlab adapter over a mocked glab, matching the adapters'
-// spawnFn pattern. A token command is a real node process, except where a
-// test sets an account: that token command is gh itself, so gh is answered
-// through the spawnFn dep. Every git call is an argv array, never a shell
-// string.
+// a real adapter (GitLab, GitHub through createForge) over a mocked glab or
+// gh, matching the adapters' spawnFn pattern — and so is any sleep a real
+// adapter would take, so none is ever slept for. A token command is a real
+// node process, except where a test sets an account: that token command is
+// gh itself, so gh is answered through the spawnFn dep. Every git call is an
+// argv array, never a shell string.
 
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
@@ -19,6 +20,7 @@ import { dirname, join } from 'node:path';
 import { run, parseArgs, parseForgeRemote, mergeModeFor, mergeApprovalFor, mergeMethodFor } from './task-pr.mjs';
 import { sshHostname } from './merge-mode.mjs';
 import { createGitlabAdapter } from './forges/gitlab.mjs';
+import { ForgeUnavailable, MergeUnconfirmed } from './forges/interface.mjs';
 import { createTracker } from './trackers/interface.mjs';
 import { createTaskWorktree, taskWorktreePath } from './task-worktree.mjs';
 import { reconcile, addTask } from './chat-record.mjs';
@@ -137,14 +139,17 @@ const pushNonFF = {
   result: () => ({ status: 1, stdout: '', stderr: ' ! [rejected] feature/x -> feature/x (non-fast-forward)\nerror: failed to push some refs' }),
 };
 
-// A forge factory that records every call and can be told to fail merges,
-// report PRs as already merged, hold pre-existing open PRs, fail PR
-// creation per repo, answer prChecks per id (a function value answers
-// per call — a poll that flips states), or report a PR's createdAt and
-// updatedAt per id (the young-'none' settle keys on the later of the two). The per-repo config (type, host,
-// repo) is logged so adapter selection is observable.
+// A forge factory that records every call and can be told to fail merges
+// (plainly, or as MERGE_UNCONFIRMED — a merge call the forge never answered,
+// behind a PR it could not re-read: gh:310), report PRs as already merged,
+// hold pre-existing open PRs, fail PR creation per repo, answer prChecks per
+// id (a function value answers per call — a poll that flips states, or
+// throws FORGE_UNAVAILABLE for a read the forge could not make) or report a
+// PR's createdAt and updatedAt per id (the young-'none' settle keys on the
+// later of the two). The per-repo config (type, host, repo) is logged so
+// adapter selection is observable.
 function fakeForgeFactory(log, {
-  failMergeIds = [], mergedIds = [], openPrsFor = null, failCreateRepos = [], checks = {},
+  failMergeIds = [], unconfirmedMergeIds = [], mergedIds = [], openPrsFor = null, failCreateRepos = [], checks = {},
   createdAtFor = {}, updatedAtFor = {},
 } = {}) {
   let n = 0;
@@ -183,6 +188,7 @@ function fakeForgeFactory(log, {
     },
     async prMerge({ id, strategy, deleteBranch }) {
       if (failMergeIds.includes(id)) throw new Error('merge rejected by the forge');
+      if (unconfirmedMergeIds.includes(id)) throw new MergeUnconfirmed(id, 'gh: HTTP 504: 504 Gateway Timeout');
       log.push({ op: 'prMerge', ...cfg(config), id, strategy, deleteBranch });
       return { merged: true, url: `https://github.com/${config.repo}/pull/${id.split('#')[1]}` };
     },
@@ -1419,13 +1425,19 @@ function prsFile(dir, prs) {
   return p;
 }
 
-// The "repo: url" entries of a merge-stopped error's Still-open clause,
-// parsed out so tests compare the list exactly — a substring check against
-// a URL is what CodeQL's incomplete-url-substring-sanitization flags.
-function stillOpenFrom(err) {
-  const clause = err?.message.split('Still open: ')[1]?.split('. The workspace repo')[0] ?? '';
-  return clause.split(', ').filter(Boolean);
+// The "repo: url" entries of a merge-stopped error's Still-open clause and
+// of its Not-confirmed clause (gh:310), parsed out so tests compare the
+// lists exactly — a substring check against a URL is what CodeQL's
+// incomplete-url-substring-sanitization flags. A clause ends where the
+// next one begins.
+function clauseOf(err, label, until) {
+  const after = err?.message.split(`${label}: `)[1];
+  if (after === undefined) return [];
+  const end = Math.min(...until.map((text) => after.indexOf(text)).filter((at) => at >= 0));
+  return (Number.isFinite(end) ? after.slice(0, end) : after).split(', ').filter(Boolean);
 }
+const stillOpenFrom = (err) => clauseOf(err, 'Still open', ['. Not confirmed: ', '. The workspace repo']);
+const notConfirmedFrom = (err) => clauseOf(err, 'Not confirmed', ['. The workspace repo']);
 
 console.log('# --merge: projects first, workspace last, then pull and close');
 {
@@ -1516,6 +1528,71 @@ console.log('# a failed workspace merge still reports the PRs left open');
   } finally { clean(root); bares.forEach(clean); }
 }
 
+console.log('# a merge the forge never confirmed is reported as not confirmed, never as still open (gh:310)');
+{
+  // A merge call that got a 5xx, behind a PR that could not be re-read:
+  // nobody knows whether it merged. The error cannot list that PR as still
+  // open — that would be a claim — so it has a clause of its own. The
+  // workspace PR, never offered a merge, is still open and is listed as
+  // before; the project PRs ahead of the unconfirmed one merged.
+  const { root, bares } = makeLauncher({});
+  try {
+    const prs = [
+      { repo: 'app', owner: 'acme', name: 'app', number: 1, id: 'acme/app#1', url: 'https://github.com/acme/app/pull/1', isWorkspace: false },
+      { repo: 'api', owner: 'acme', name: 'api', number: 2, id: 'acme/api#2', url: 'https://github.com/acme/api/pull/2', isWorkspace: false },
+      { repo: '.', owner: 'acme', name: 'workspace', number: 3, id: 'acme/workspace#3', url: 'https://github.com/acme/workspace/pull/3', isWorkspace: true },
+    ];
+    const log = [];
+    const attempts = [];
+    const gitFn = gitWith([pullOk]);
+    // The fake logs a merge it carried out, so the attempts are counted
+    // around it.
+    const counting = (forgeFactory) => (config) => {
+      const forge = forgeFactory(config);
+      return { ...forge, prMerge: (input) => { attempts.push(config.repo); return forge.prMerge(input); } };
+    };
+    let err = null;
+    try {
+      await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', prsFile(root, prs), '--work-item', 'gh:310'],
+        { gitFn, forgeFactory: counting(fakeForgeFactory(log, { unconfirmedMergeIds: ['acme/api#2'] })), trackerFactory: fakeTrackerFactory(log) });
+    } catch (e) { err = e; }
+    assert(err && /merge stopped/.test(err.message), `an unconfirmed merge stops the run: ${err?.message}`);
+    assert(/Merge not confirmed for acme\/api#2/.test(err.message) && /Re-running is safe/.test(err.message),
+      `the failure itself says what is unknown and that a re-run is safe: ${err?.message}`);
+    assertEq(stillOpenFrom(err), ['.: https://github.com/acme/workspace/pull/3'],
+      'only the workspace PR, which was never offered a merge, is still open');
+    assertEq(notConfirmedFrom(err), ['api: https://github.com/acme/api/pull/2'], 'the unconfirmed PR is listed under Not confirmed');
+    assertEq(attempts, ['acme/app', 'acme/api'], 'the project PRs were attempted in order; the workspace PR was not');
+    assertEq(gitFn.calls.filter((c) => c.args.includes('pull')).length, 0, 'no pull after an unconfirmed merge');
+    assertEq(log.filter((e) => e.op === 'closeIssue').length, 0, 'no issue close after an unconfirmed merge');
+
+    // One of each: a rejected project PR and an unconfirmed one. Each is
+    // listed under what is known of it.
+    const mixedLog = [];
+    err = null;
+    try {
+      await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', prsFile(root, prs)],
+        { gitFn: gitWith(), forgeFactory: fakeForgeFactory(mixedLog, { failMergeIds: ['acme/app#1'], unconfirmedMergeIds: ['acme/api#2'] }), trackerFactory: fakeTrackerFactory(mixedLog) });
+    } catch (e) { err = e; }
+    assertEq(stillOpenFrom(err), ['app: https://github.com/acme/app/pull/1', '.: https://github.com/acme/workspace/pull/3'],
+      `the rejected PR and the workspace PR are still open: ${err?.message}`);
+    assertEq(notConfirmedFrom(err), ['api: https://github.com/acme/api/pull/2'], `the unconfirmed PR is not among them: ${err?.message}`);
+
+    // Only the workspace PR unconfirmed, every project PR merged: nothing is
+    // still open, and that clause is left out rather than printed empty.
+    const loneLog = [];
+    err = null;
+    try {
+      await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', prsFile(root, prs), '--work-item', 'gh:310'],
+        { gitFn: gitWith(), forgeFactory: fakeForgeFactory(loneLog, { unconfirmedMergeIds: ['acme/workspace#3'] }), trackerFactory: fakeTrackerFactory(loneLog) });
+    } catch (e) { err = e; }
+    assertEq(stillOpenFrom(err), [], `nothing is claimed to be still open: ${err?.message}`);
+    assert(!/Still open/.test(err.message), 'the Still-open clause is omitted');
+    assertEq(notConfirmedFrom(err), ['.: https://github.com/acme/workspace/pull/3'], `the workspace PR is the one not confirmed: ${err?.message}`);
+    assertEq(loneLog.filter((e) => e.op === 'closeIssue').length, 0, 'the issue stays open: the task is not known to be done');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
 console.log('# a queued GitLab MR merge (glab exits 0, MR still open) stops the whole run — e2e');
 {
   // The real gitlab adapter runs against a mocked glab: the project MR's
@@ -1580,6 +1657,165 @@ console.log('# a queued GitLab MR merge (glab exits 0, MR still open) stops the 
       ['mr merge 1 --repo acme/app --yes --auto-merge=false --squash --remove-source-branch'],
       'only the project MR merge was attempted — the workspace MR was never touched');
     assertEq(log.filter((e) => e.op === 'closeIssue').length, 0, 'the issue was not closed');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# a merge GitHub answered with a 504 — and that landed — finishes the run: e2e through the real github adapter (gh:310)');
+{
+  // The reported case. GitHub answered the merge call with a 504 Gateway
+  // Timeout, and the PR had merged: REST said so at once, while `gh pr view`
+  // (GraphQL) went on saying OPEN for minutes — so each later run sent the
+  // merge again, and read the next 504 as a failed merge. Every run exited 2
+  // and skipped everything after the merge: the issue close, the launcher
+  // pull, the report. Here the real adapter runs over a mocked gh, through
+  // the real createForge: no forge is faked. The merge call fails with the
+  // 504; REST says "not merged" once more, and then "merged" 2 s later.
+  const { root, bares } = makeLauncher({}, { launcherOrigin: true });
+  try {
+    const pr = { number: 1, url: 'https://github.com/acme/app/pull/1' };
+    const rest = (merged) => JSON.stringify({ ...pr, merged, head: { ref: 'feature/x', repo: { full_name: 'acme/app' } } });
+    const VIEW = 'pr view 1 --repo acme/app --json number,url,state,title,mergeable,mergeStateStatus,reviewDecision,headRefName,baseRefName,isDraft,mergedAt,createdAt,updatedAt';
+    const CHECKS = 'pr checks 1 --repo acme/app --json name,state,bucket,link';
+    const READ = 'api repos/acme/app/pulls/1';
+    const MERGE = 'pr merge 1 --repo acme/app --squash --delete-branch';
+    const DELETE_REF = 'api --method DELETE repos/acme/app/git/refs/heads/feature/x';
+    let restReads = 0;
+    let asked = [];
+    // Everything the run does, in the order it does it — gh, git and the
+    // tracker alike — so an order can be asserted instead of assumed.
+    const events = [];
+    const spawnFn = (cmd, args) => {
+      const key = args.join(' ');
+      asked.push(key);
+      if (key === VIEW) {
+        events.push('gh pr view');
+        // GraphQL, stale: OPEN throughout.
+        return { status: 0, stdout: JSON.stringify({ ...pr, state: 'OPEN', createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z' }), stderr: '' };
+      }
+      if (key === CHECKS) {
+        events.push('gh pr checks');
+        return { status: 0, stdout: JSON.stringify([{ name: 'build', state: 'SUCCESS', bucket: 'pass', link: 'https://ci.example/build' }]), stderr: '' };
+      }
+      if (key === READ) {
+        restReads += 1;
+        const merged = restReads >= 3;
+        events.push(`REST: ${merged ? 'merged' : 'not merged'}`);
+        return { status: 0, stdout: rest(merged), stderr: '' };
+      }
+      if (key === MERGE) {
+        events.push('gh pr merge');
+        return { status: 1, stdout: '', stderr: 'gh: HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)' };
+      }
+      if (key === DELETE_REF) {
+        events.push('gh DELETE ref');
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: `unexpected gh call: ${key}` };
+    };
+    // Git runs for real with the pull intercepted, and the pull is what the
+    // sequence needs placed.
+    const pulling = gitWith([pullOk]);
+    const gitFn = Object.assign((cmd, args, opts) => {
+      if (args.includes('pull')) events.push('git pull');
+      return pulling(cmd, args, opts);
+    }, { calls: pulling.calls });
+    const trackerLog = [];
+    const trackerFactory = (config) => {
+      const tracker = fakeTrackerFactory(trackerLog)(config);
+      return { ...tracker, closeIssue: (id, options) => { events.push('tracker closeIssue'); return tracker.closeIssue(id, options); } };
+    };
+    const prs = [{ repo: 'app', owner: 'acme', name: 'app', id: 'acme/app#1', isWorkspace: false, ...pr }];
+    const argv = ['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', prsFile(root, prs), '--work-item', 'gh:310'];
+
+    const sleeps = [];
+    const out = await run(argv, { gitFn, spawnFn, trackerFactory, sleepFn: (ms) => { sleeps.push(ms); } });
+
+    assertEq(out.merged, [{ repo: 'app', mode: 'forge', number: 1, url: pr.url }], 'the PR counts as merged');
+    assertEq(out.closed, 'gh:310', 'the issue closed');
+    assertEq(trackerLog.find((e) => e.op === 'closeIssue')?.comment, `Merged: ${pr.url}`, 'with its URL, as on any merge');
+    assertEq(out.pullFailed, undefined, 'the launcher pull did not fail');
+    assert(gitFn.calls.some((c) => c.args.includes('pull') && c.args.includes('--ff-only')), 'the launcher was pulled, as on success');
+    assertEq(out.pullSkipped, undefined, 'no skip is reported for a pull that ran');
+    assertEq(asked.filter((k) => k.startsWith('pr merge')), [MERGE], 'the merge was sent exactly once');
+    assertEq(asked.filter((k) => k === READ).length, 3, 'read before the merge, then twice behind the 504');
+    assert(asked.includes(DELETE_REF), 'the branch gh never got to delete was deleted');
+    assertEq(sleeps, [2000], 'the one wait went through the injected sleepFn — nothing here waits for real');
+    // One sequence for gh, git and the tracker: the close comes after the
+    // PR was read merged, and after the pull.
+    assertEq(events, [
+      'gh pr view', 'gh pr checks',
+      'REST: not merged', 'gh pr merge', 'REST: not merged', 'REST: merged', 'gh DELETE ref',
+      'git pull', 'tracker closeIssue',
+    ], 'the run read, merged once, read the PR merged, deleted the branch, pulled, and only then closed');
+
+    // A re-run while GraphQL is still stale: REST says merged at the first
+    // read, so no merge is sent at all — the re-run that used to send the
+    // merge again.
+    asked = [];
+    events.length = 0;
+    const againSleeps = [];
+    const again = await run(argv, { gitFn, spawnFn, trackerFactory, sleepFn: (ms) => { againSleeps.push(ms); } });
+    assertEq(asked.filter((k) => k.startsWith('pr merge')), [], 'the re-run sent no merge');
+    assertEq(asked.filter((k) => k === READ).length, 1, 'it read the PR once, and stopped there');
+    assertEq([again.merged, againSleeps], [[{ repo: 'app', mode: 'forge', number: 1, url: pr.url }], []], 'and reported the PR merged, without waiting');
+    assertEq(events, [
+      'gh pr view', 'gh pr checks', 'REST: merged', 'gh DELETE ref', 'git pull', 'tracker closeIssue',
+    ], 'the re-run read the PR merged, sent no merge, and went on to pull and close');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# a merge GitLab answered with a 502 — and that landed — finishes the run: e2e through the real gitlab adapter (gh:310)');
+{
+  // GitLab's server merges the MR, and the gateway answers 502. `glab mr
+  // view` reads REST, so the view behind the 502 says MERGED at once.
+  const { root, bares } = makeLauncher({});
+  try {
+    const mr = (n, repo, over = {}) => JSON.stringify({
+      iid: n, title: 'The MR', state: 'opened', draft: false,
+      source_branch: 'feature/x', target_branch: 'main',
+      web_url: `https://gitlab.com/${repo}/-/merge_requests/${n}`,
+      detailed_merge_status: 'mergeable', merged_at: null, has_conflicts: false,
+      ...over,
+    });
+    let views = 0;
+    const glabCalls = [];
+    const sleepFn = async () => {};
+    const spawnFn = (cmd, args) => {
+      const key = args.join(' ');
+      glabCalls.push(key);
+      if (key === 'mr view 1 --repo acme/app --output json') {
+        // Viewed by the run for its state, by prMerge before the merge, and
+        // behind the 502: merged from the third view on.
+        views += 1;
+        return { status: 0, stdout: mr(1, 'acme/app', views >= 3 ? { state: 'merged', merged_at: '2026-12-01T00:00:00Z' } : {}), stderr: '' };
+      }
+      if (key === 'api projects/acme%2Fapp/merge_requests/1 --hostname gitlab.com') {
+        return { status: 0, stdout: mr(1, 'acme/app', { head_pipeline: { id: 7, status: 'success', web_url: 'https://gitlab.com/acme/app/-/pipelines/7' } }), stderr: '' };
+      }
+      if (key === 'mr merge 1 --repo acme/app --yes --auto-merge=false --squash --remove-source-branch') {
+        return { status: 1, stdout: '', stderr: 'glab: 502 Bad Gateway (HTTP 502)' };
+      }
+      return { status: 1, stdout: '', stderr: `unexpected glab call: ${key}` };
+    };
+    const prs = [{ repo: 'app', owner: 'acme', name: 'app', number: 1, id: 'acme/app!1',
+      url: 'https://gitlab.com/acme/app/-/merge_requests/1', isWorkspace: false, forge: 'gitlab' }];
+    const log = [];
+    const gitFn = gitWith([pullOk]);
+    const out = await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', prsFile(root, prs), '--work-item', 'gl:310'],
+      { gitFn, spawnFn, sleepFn, trackerFactory: fakeTrackerFactory(log), forgeFactory: (config) => createGitlabAdapter(config, { spawnFn, sleepFn }) });
+
+    assertEq(out.merged, [{ repo: 'app', mode: 'forge', number: 1, url: 'https://gitlab.com/acme/app/-/merge_requests/1' }], 'the MR counts as merged');
+    assertEq(out.closed, 'gl:310', 'the issue closed');
+    assertEq(out.pullFailed, undefined, 'no pull failed');
+    // This launcher has no origin, so its workspace repo is local: no forge
+    // merge happened that a pull could fetch. The pull is skipped with the
+    // same reason as on any successful merge.
+    assertEq(out.pullSkipped, 'workspace repo is local', 'the launcher pull is skipped exactly as it is on success');
+    assertEq(glabCalls.filter((c) => c.startsWith('mr merge')),
+      ['mr merge 1 --repo acme/app --yes --auto-merge=false --squash --remove-source-branch'], 'the merge was sent exactly once');
+    assertEq(views, 3, 'the MR was viewed for its state, before the merge, and behind the 502');
+    assertEq(glabCalls.filter((c) => !c.startsWith('mr view') && !c.startsWith('mr merge') && !c.startsWith('api projects')),
+      [], "no branch deletion of the adapter's own: the server removed the source branch");
   } finally { clean(root); bares.forEach(clean); }
 }
 
@@ -2363,6 +2599,136 @@ console.log('# a young PR reporting no checks is re-read before "none" is accept
     assertEq(out4.merged.map((m) => m.repo), ['app', 'api'], 'both settled entries merge');
     assertEq(pair.filter((s) => String(s).startsWith('sleep:')), ['sleep:30000', 'sleep:30000'], 'one shared pause per round, not per PR');
     assertEq(pairReads, { 'acme/app#4': 2, 'acme/api#5': 3 }, 'the flipped entry stopped being re-read');
+  } finally { clean(root); bares.forEach(clean); }
+}
+
+console.log('# --merge --wait: a checks read the forge cannot answer is read again, and is never a state (gh:310)');
+{
+  // The first observed run stopped on a 502 from `gh pr checks`. A read the
+  // forge cannot answer is not a state of the PR: under --wait it is tried
+  // again at the poll interval until the timeout, and without --wait — or
+  // for any other error — it is fatal at once, as before.
+  const { root, bares } = makeLauncher({});
+  try {
+    const file = prsFile(root, [
+      { repo: 'app', owner: 'acme', name: 'app', number: 1, id: 'acme/app#1', url: 'https://github.com/acme/app/pull/1', isWorkspace: false },
+    ]);
+    const green = { state: 'success', url: 'https://ci.example/1', failing: [] };
+    const unreachable = () => new ForgeUnavailable('gh pr checks 1 failed: HTTP 502: 502 Bad Gateway');
+    const merge = (flags, forge, log, sleepFn) => run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', file, ...flags],
+      { gitFn: gitWith([pullOk]), forgeFactory: forge, trackerFactory: fakeTrackerFactory(log), sleepFn });
+    const recording = (sleeps) => (ms) => { sleeps.push(ms); };
+
+    // Unavailable twice, then green: read again after each poll interval,
+    // and the run merges.
+    {
+      const log = [];
+      const sleeps = [];
+      let reads = 0;
+      const out = await merge(['--wait'], fakeForgeFactory(log, {
+        checks: { 'acme/app#1': () => { reads += 1; if (reads <= 2) throw unreachable(); return green; } },
+      }), log, recording(sleeps));
+      assertEq(out.merged.map((m) => m.repo), ['app'], 'the run merges once the forge answers');
+      assertEq(sleeps, [20000, 20000], 'one poll interval before each re-read');
+      assertEq(reads, 4, 'four reads: two unanswered, green, and the confirming sweep');
+      assertEq(log.filter((e) => e.op === 'prChecks').map((e) => e.state), ['success', 'success'], 'an unanswered read is not recorded as a state');
+    }
+
+    // The same read without --wait is fatal at once, with the forge's own
+    // error: no sleep, no merge, no close.
+    {
+      const log = [];
+      const sleeps = [];
+      let reads = 0;
+      let err = null;
+      try {
+        await merge([], fakeForgeFactory(log, {
+          checks: { 'acme/app#1': () => { reads += 1; if (reads <= 2) throw unreachable(); return green; } },
+        }), log, recording(sleeps));
+      } catch (e) { err = e; }
+      assert(err instanceof ForgeUnavailable && /HTTP 502/.test(err.message), `the forge's error ends the run: ${err?.message}`);
+      assertEq([reads, sleeps.length], [1, 0], 'one read, and no sleep');
+      assertEq(log.filter((e) => e.op === 'prMerge').length, 0, 'nothing merged');
+      assertEq(log.filter((e) => e.op === 'closeIssue').length, 0, 'nothing closed');
+    }
+
+    // Any other error is an answer, fatal at once even under --wait: a 4xx
+    // is not retried, and neither is an error that is merely typed.
+    for (const [what, error] of [
+      ['a 4xx', new Error('gh pr checks 1 failed: HTTP 401: Bad credentials')],
+      ['a typed error that is not FORGE_UNAVAILABLE', Object.assign(new Error('gh pr checks 1 failed: could not resolve pull request'), { code: 'PR_NOT_FOUND' })],
+    ]) {
+      const log = [];
+      const sleeps = [];
+      let reads = 0;
+      let err = null;
+      try {
+        await merge(['--wait'], fakeForgeFactory(log, {
+          checks: { 'acme/app#1': () => { reads += 1; throw error; } },
+        }), log, recording(sleeps));
+      } catch (e) { err = e; }
+      assert(err === error, `${what} is fatal at once, as its own error: ${err?.message}`);
+      assertEq([reads, sleeps.length], [1, 0], `${what}: one read, and no sleep`);
+      assertEq(log.filter((e) => e.op === 'prMerge').length, 0, `${what}: nothing merged`);
+    }
+
+    // A forge that stays unavailable is read again until --wait-timeout, and
+    // the run ends there with the forge's own error. The timeout is 60 ms
+    // and each wait 1 ms of real time, so this is over in a blink.
+    {
+      const log = [];
+      const sleeps = [];
+      let reads = 0;
+      const started = Date.now();
+      let err = null;
+      try {
+        await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', file, '--wait', '--wait-timeout', '0.001'],
+          { gitFn: gitWith(), forgeFactory: fakeForgeFactory(log, {
+            checks: { 'acme/app#1': () => { reads += 1; throw unreachable(); } },
+          }), trackerFactory: fakeTrackerFactory(log), sleepFn: (ms) => { sleeps.push(ms); return new Promise((r) => setTimeout(r, 1)); } });
+      } catch (e) { err = e; }
+      assert(err instanceof ForgeUnavailable && /HTTP 502/.test(err.message), `the forge's error ends the run at the timeout: ${err?.message}`);
+      assertEq([...new Set(sleeps)], [20000], 'every re-read waited the poll interval');
+      assert(sleeps.length > 1 && reads === sleeps.length + 1, `it kept reading: ${reads} reads after ${sleeps.length} waits`);
+      assert(Date.now() - started < 10000, 'the run ended at the timeout, not at the backoff');
+      assertEq(log.filter((e) => e.op === 'prMerge').length, 0, 'nothing merged');
+      assertEq(log.filter((e) => e.op === 'closeIssue').length, 0, 'nothing closed');
+    }
+
+    // A young PR whose first read is unavailable and whose next says "none"
+    // still goes through the settle. The unanswered read is no state of its
+    // own: read as "pending" it would have kept the PR out of the settle
+    // set, and the "none" after it would have skipped the settle.
+    {
+      const fresh = new Date(Date.now() - 5000).toISOString();
+      const log = [];
+      const sleeps = [];
+      let reads = 0;
+      const plan = [null, 'none', 'none', 'success', 'success'];
+      const out = await run(['node', 'task-pr.mjs', '--merge', '--root', root, '--prs', file, '--wait'],
+        { gitFn: gitWith(), forgeFactory: fakeForgeFactory(log, {
+          createdAtFor: { 'acme/app#1': fresh },
+          checks: { 'acme/app#1': () => { reads += 1; if (reads === 1) throw unreachable(); return { state: plan[reads - 1], url: 'https://ci.example/1', failing: [] }; } },
+        }), trackerFactory: fakeTrackerFactory(log), sleepFn: recording(sleeps) });
+      assertEq(out.merged.map((m) => m.repo), ['app'], 'the run merges after the settle found the CI');
+      assertEq(sleeps, [20000, 30000, 30000], 'one poll interval for the unanswered read, then the two settle pauses');
+      assertEq(reads, 5, 'five reads: one unanswered, none, none, green, and the confirming sweep');
+    }
+
+    // An unavailable read in the confirming sweep is read again too, before
+    // anything merges.
+    {
+      const log = [];
+      const sleeps = [];
+      let reads = 0;
+      const plan = ['pending', 'success', null, 'success'];
+      const out = await merge(['--wait'], fakeForgeFactory(log, {
+        checks: { 'acme/app#1': () => { reads += 1; if (plan[reads - 1] === null) throw unreachable(); return { state: plan[reads - 1], url: 'https://ci.example/1', failing: [] }; } },
+      }), log, recording(sleeps));
+      assertEq(out.merged.map((m) => m.repo), ['app'], 'the run merges on a confirming read that answered');
+      assertEq(sleeps, [20000, 20000], 'one poll round, then one interval before the sweep was read again');
+      assertEq(log.filter((e) => e.op === 'prChecks').map((e) => e.state), ['pending', 'success', 'success'], 'the last read before the merge is the confirming one');
+    }
   } finally { clean(root); bares.forEach(clean); }
 }
 

@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // Tests for the forge interface module — factory dispatch and error types.
 // Run: node template/_claude/skills/ulysses/scripts/forges/interface.test.mjs
+// Tests for the forge interface module — factory dispatch, error types,
+// the classification of a CLI's failure text, and the shared re-read.
+// Run: node template/_claude/skills/ulysses/scripts/forges/interface.test.mjs
 import {
   createForge,
   ForgeError,
@@ -8,11 +11,17 @@ import {
   ReleaseNotFound,
   WorkflowNotFound,
   MergeRejected,
+  ForgeUnavailable,
+  MergeUnconfirmed,
+  isUnavailable,
+  readThroughOutage,
+  REREAD_BACKOFF_MS,
 } from './interface.mjs';
 
 let failed = 0, passed = 0;
 const ok = () => { passed++; };
 const fail = (msg) => { failed++; console.error(`  FAIL: ${msg}`); };
+const check = (cond, msg) => { if (cond) ok(); else fail(msg); };
 
 console.log('# error types');
 
@@ -36,6 +45,236 @@ console.log('# error types');
   const e = new MergeRejected('owner/repo#1', 'required reviews missing');
   if (e instanceof ForgeError && e.code === 'MERGE_REJECTED' && /required reviews/.test(e.reason)) ok();
   else fail(`MergeRejected shape wrong`);
+}
+// The two errors that mean "unknown", not "no" (gh:310). A forge that
+// answered with a 5xx or could not be reached leaves the question open.
+{
+  const e = new ForgeUnavailable('gh: HTTP 502');
+  check(e instanceof ForgeError && e.code === 'FORGE_UNAVAILABLE' && e.name === 'ForgeUnavailable' && e.message === 'gh: HTTP 502',
+    `ForgeUnavailable shape wrong: ${e.message} / code=${e.code}`);
+  check(!(e instanceof MergeRejected) && !(e instanceof PrNotFound), 'an unavailable forge is neither a rejection nor a missing PR');
+}
+// A merge call that got no answer, behind a PR that could not be re-read.
+// Its message has to carry three things: what the forge said, that nobody
+// knows whether the merge landed, and that a re-run is safe.
+{
+  const e = new MergeUnconfirmed('owner/repo#42', 'gh: HTTP 504: 504 Gateway Timeout');
+  check(e instanceof ForgeError && e.code === 'MERGE_UNCONFIRMED' && e.name === 'MergeUnconfirmed'
+      && e.id === 'owner/repo#42' && e.reason === 'gh: HTTP 504: 504 Gateway Timeout',
+    `MergeUnconfirmed shape wrong: ${e.message} / code=${e.code}`);
+  check(/504 Gateway Timeout/.test(e.message), `the message carries the forge's own text: ${e.message}`);
+  check(/nobody knows whether it merged/.test(e.message), `the message says the outcome is unknown: ${e.message}`);
+  check(/Re-running is safe: the PR is read again before any merge is sent/.test(e.message),
+    `the message says a re-run is safe, and why: ${e.message}`);
+  check(!(e instanceof MergeRejected), 'an unconfirmed merge is not a rejection');
+}
+
+console.log('# isUnavailable: a 5xx or a network failure, and nothing else');
+
+// Real gh and glab stderr for a forge that is down for the count or cannot
+// be reached. Every row must classify as unavailable.
+const UNAVAILABLE = [
+  ['gh, GraphQL 504', 'gh: HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)'],
+  ['gh, bare HTTP 502', 'gh: HTTP 502'],
+  ['gh, server error', 'gh: Server Error (HTTP 502)'],
+  ['gh, non-200', 'non-200 OK status code: 502 Bad Gateway'],
+  ['glab, a merge answered 502', 'PUT https://gitlab.com/api/v4/projects/1/merge_requests/42/merge: 502 {message: 502 Bad Gateway}'],
+  ['glab, a quoted URL and a bare 503', 'Get "https://gitlab.com/api/v4/projects/1/merge_requests/42": 503 Service Unavailable'],
+  ['glab, 502', 'glab: 502 Bad Gateway (HTTP 502)'],
+  ['503 on its own', '503 Service Unavailable'],
+  ['504 as GitLab prints it', '504 Gateway Time-out'],
+  ['500 on its own', '500 Internal Server Error'],
+  ['a 5xx without a reason text', 'PUT https://gitlab.com/api/v4/projects/1/merge_requests/42/merge: 500 '],
+  ["GitHub's own GraphQL timeout", 'GraphQL: Something went wrong while executing your query. Please include ABCD:1234 when contacting support.'],
+  ['gh, cannot connect', 'gh: error connecting to api.github.com\ndial tcp: lookup api.github.com on 192.168.1.1:53: no such host'],
+  ['dial tcp', 'dial tcp 140.82.121.6:443: connect: operation timed out'],
+  ['no such host', 'lookup gitlab.com on 192.168.1.1:53: no such host'],
+  ['could not resolve host', "fatal: unable to access 'https://github.com/foo/bar.git/': Could not resolve host: github.com"],
+  ['connection reset', 'read tcp 192.168.1.2:51514->140.82.121.6:443: read: connection reset by peer'],
+  ['connection refused', 'connect: connection refused'],
+  ['i/o timeout', 'Put "https://gitlab.com/api/v4/projects/1": read tcp: i/o timeout'],
+  ['TLS handshake timeout', 'net/http: TLS handshake timeout'],
+  ['context deadline exceeded', 'Put "https://gitlab.com/api/v4/projects/1/merge_requests/42/merge": context deadline exceeded'],
+  ['Client.Timeout exceeded', 'net/http: request canceled (Client.Timeout exceeded while awaiting headers)'],
+  ['unexpected EOF', 'unexpected EOF'],
+  ['a URL error ending in EOF', 'Put "https://gitlab.com/api/v4/projects/1/merge_requests/42/merge": EOF'],
+  ['network is unreachable', 'connect: network is unreachable'],
+  ['glab, gave up retrying', 'giving up after 2 attempt(s): Get "https://gitlab.com/api/v4/projects/1/merge_requests/42": EOF'],
+  // The same failures as Windows words them, and as HTTP/2 reports a
+  // connection the server took away.
+  ['a dropped connection, on Windows', 'write tcp 10.0.0.2:51514->140.82.121.6:443: wsasend: An existing connection was forcibly closed by the remote host.'],
+  ['a broken pipe', 'write tcp 10.0.0.2:51514->140.82.121.6:443: write: broken pipe'],
+  ['an HTTP/2 stream error', 'stream error: stream ID 17; INTERNAL_ERROR; received from peer'],
+  ['an HTTP/2 GOAWAY', 'http2: server sent GOAWAY and closed the connection; ErrCode=PROTOCOL_ERROR, debug=""'],
+];
+for (const [what, text] of UNAVAILABLE) {
+  check(isUnavailable(text) === true, `unavailable — ${what}: ${JSON.stringify(text)}`);
+}
+
+// Every 4xx is the forge answering "no": available, and the caller's to read.
+const AVAILABLE_4XX = [
+  ['gh, GraphQL 404', 'gh: HTTP 404: Not Found (https://api.github.com/graphql)'],
+  ['gh api, 404', 'gh: Not Found (HTTP 404)'],
+  ['gh, 401', 'gh: Bad credentials (HTTP 401)'],
+  ['gh, 403', 'gh: HTTP 403: Resource not accessible by integration (https://api.github.com/graphql)'],
+  ['gh, 429', 'HTTP 429: API rate limit exceeded for 1.2.3.4. (Retry after 27 seconds, or reduce your request rate.) (https://api.github.com/graphql)'],
+  ['gh, 408', 'HTTP 408: Request Timeout (https://api.github.com/graphql)'],
+  ['glab, 404', 'glab: 404 Not Found (HTTP 404)'],
+  ['glab, 405', '405 Method Not Allowed: Merge request is not yet ready to be merged'],
+  ['glab, 405 in the URL-error shape', 'PUT https://gitlab.com/api/v4/projects/1/merge_requests/42/merge: 405 Method Not Allowed {message: 405 Method Not Allowed}'],
+  ['glab, 422', 'PUT https://gitlab.com/api/v4/projects/1/merge_requests/42/merge: 422 {message: ["Cannot merge into target"]}'],
+  ['glab, 401', 'HTTP 401: unauthorized'],
+];
+for (const [what, text] of AVAILABLE_4XX) {
+  check(isUnavailable(text) === false, `a 4xx is an answer — ${what}: ${JSON.stringify(text)}`);
+}
+
+// A number that only looks like a status: an MR number in a path, a PR
+// number in a message, a port in a host. None of these is the forge failing.
+const NOT_A_STATUS = [
+  ['an MR number in the URL, before a 405', 'PUT https://gitlab.com/api/v4/projects/1/merge_requests/502/merge: 405 Method Not Allowed'],
+  ['a PR number after #', 'Pull request foo/bar#504 is not mergeable'],
+  ['a PR number in a GraphQL message', 'GraphQL: Could not resolve to a PullRequest with the number of 502'],
+  ['a host port', 'gitlab.example.com:5000'],
+  ['a host port in a URL-error, before a 404', 'Get "https://gitlab.example.com:5000/api/v4/projects/1/merge_requests/42": 404 Not Found'],
+  ['a byte count', 'gh: wrote 502 bytes'],
+  ['a four-digit number', 'gh pr checks 5000 failed: no checks reported'],
+  ['a reason phrase on a 4xx', '408 Request Timeout'],
+  ['a branch whose name quotes an outage', "no checks reported on the 'fix/502-bad-gateway' branch"],
+  ['a timeout the forge reported as a verdict', 'HTTP 422: Unprocessable Entity - Timeouts can only be changed by organization owners'],
+];
+for (const [what, text] of NOT_A_STATUS) {
+  check(isUnavailable(text) === false, `not a status — ${what}: ${JSON.stringify(text)}`);
+}
+check(isUnavailable('') === false, 'empty text classifies as available');
+check(isUnavailable(undefined) === false, 'no text at all classifies as available');
+
+console.log('# readThroughOutage: reads again only while the forge cannot answer');
+
+// A sleepFn that records instead of waiting: nothing here sleeps for real.
+const sleepLog = () => {
+  const sleeps = [];
+  return { sleeps, sleepFn: async (ms) => { sleeps.push(ms); } };
+};
+// A read with a scripted answer per call — a string is a read that answered,
+// an Error one that threw — holding the last one ever after.
+const scriptedRead = (script) => {
+  let calls = 0;
+  const fn = async () => {
+    const answer = script[Math.min(calls, script.length - 1)];
+    calls += 1;
+    if (answer instanceof Error) throw answer;
+    return answer;
+  };
+  fn.count = () => calls;
+  return fn;
+};
+const outage = (message) => new ForgeUnavailable(message);
+
+check(JSON.stringify(REREAD_BACKOFF_MS) === JSON.stringify([2000, 4000, 8000, 16000]),
+  `the backoff is one read at once, then one after each delay: ${JSON.stringify(REREAD_BACKOFF_MS)}`);
+
+// A read that answers at once is read once, and nothing sleeps.
+{
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead(['ok']);
+  const out = await readThroughOutage(read, { sleepFn });
+  check(read.count() === 1 && sleeps.length === 0, `one read, no sleep: calls=${read.count()} sleeps=${JSON.stringify(sleeps)}`);
+  check(out.value === 'ok' && out.answered === true && out.unavailable === null, `the read is the result: ${JSON.stringify(out)}`);
+}
+
+// Unavailable twice, then an answer: read again after each backoff step.
+{
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([outage('502'), outage('502'), 'ok']);
+  const out = await readThroughOutage(read, { sleepFn });
+  check(read.count() === 3, `read once more after each failure: calls=${read.count()}`);
+  check(JSON.stringify(sleeps) === JSON.stringify([2000, 4000]), `the sleeps step up the backoff: ${JSON.stringify(sleeps)}`);
+  check(out.value === 'ok' && out.answered === true && out.unavailable === null, `the answering read is the result: ${JSON.stringify(out)}`);
+}
+
+// An outage that outlasts the backoff: one read per delay plus the first,
+// then the last error, and no read to show.
+{
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([outage('502 a'), outage('502 b'), outage('502 c'), outage('502 d'), outage('502 e')]);
+  const out = await readThroughOutage(read, { sleepFn });
+  check(read.count() === 5, `a read at once and one per delay: calls=${read.count()}`);
+  check(JSON.stringify(sleeps) === JSON.stringify([2000, 4000, 8000, 16000]), `every delay was taken, and no more: ${JSON.stringify(sleeps)}`);
+  check(out.value === null && out.answered === false, `nothing was read: ${JSON.stringify(out)}`);
+  check(out.unavailable instanceof ForgeUnavailable && out.unavailable.message === '502 e', `the last failure is returned: ${out.unavailable?.message}`);
+}
+
+// Only ForgeUnavailable is retried. Any other error is an answer — the PR
+// is gone, the forge said no — and propagates at once, with no sleep.
+for (const err of [new Error('gh pr view failed: HTTP 404'), new PrNotFound('owner/repo#42'), new MergeRejected('owner/repo#42', 'no')]) {
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([err]);
+  let threw = null;
+  try { await readThroughOutage(read, { sleepFn }); } catch (e) { threw = e; }
+  check(threw === err && read.count() === 1 && sleeps.length === 0,
+    `${err.constructor.name} propagates at once: threw=${threw?.constructor?.name} calls=${read.count()} sleeps=${sleeps.length}`);
+}
+
+// `until` keeps reading — only while the forge answers — until it holds. A
+// merge can land a few seconds after a 504, so "not merged" is read again.
+{
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([{ merged: false }, { merged: false }, { merged: true }, { merged: true }]);
+  const out = await readThroughOutage(read, { until: (s) => s.merged, sleepFn });
+  check(read.count() === 3, `read until the predicate holds: calls=${read.count()}`);
+  check(JSON.stringify(sleeps) === JSON.stringify([2000, 4000]), `a delay before each further read: ${JSON.stringify(sleeps)}`);
+  check(out.value?.merged === true && out.unavailable === null, `the satisfying read is the result: ${JSON.stringify(out)}`);
+}
+
+// The backoff runs out while the forge keeps answering "not yet": the read
+// is returned for the caller to judge, with no failure attached.
+{
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([{ merged: false }]);
+  const out = await readThroughOutage(read, { until: (s) => s.merged, sleepFn });
+  check(read.count() === 5 && sleeps.length === 4, `every attempt was made: calls=${read.count()} sleeps=${sleeps.length}`);
+  check(out.value?.merged === false && out.answered === true && out.unavailable === null,
+    `the last answering read is the result: ${JSON.stringify(out)}`);
+}
+
+// An answer, then an outage that outlasts the backoff: the caller gets both,
+// and `unavailable` says the last attempt could not answer.
+{
+  const { sleeps, sleepFn } = sleepLog();
+  const read = scriptedRead([{ merged: false }, outage('502'), outage('502'), outage('502'), outage('502')]);
+  const out = await readThroughOutage(read, { until: (s) => s.merged, sleepFn });
+  check(read.count() === 5, `calls=${read.count()}`);
+  check(out.value?.merged === false && out.answered === true, `the last answering read is kept: ${JSON.stringify(out.value)}`);
+  check(out.unavailable instanceof ForgeUnavailable, `and so is the failure of the attempt after it: ${out.unavailable?.message}`);
+}
+
+// A non-ForgeUnavailable error in the middle of a retry sequence propagates
+// at once: the PR vanishing while it is being re-read is an answer.
+{
+  const { sleeps, sleepFn } = sleepLog();
+  const gone = new PrNotFound('owner/repo#42');
+  const read = scriptedRead([outage('502'), gone]);
+  let threw = null;
+  try { await readThroughOutage(read, { until: () => false, sleepFn }); } catch (e) { threw = e; }
+  check(threw === gone && read.count() === 2 && sleeps.length === 1,
+    `a 404 on the re-read is final: threw=${threw?.constructor?.name} calls=${read.count()} sleeps=${sleeps.length}`);
+}
+
+// A caller that passes no sleepFn — every caller outside a test — waits for
+// real. The timer is stood in for here, so this test itself never waits.
+{
+  const realSetTimeout = globalThis.setTimeout;
+  const waits = [];
+  globalThis.setTimeout = (fn, ms) => { waits.push(ms); fn(); };
+  const read = scriptedRead([outage('502'), outage('502'), 'ok']);
+  try {
+    const out = await readThroughOutage(read);
+    check(out.value === 'ok' && read.count() === 3, `an omitted sleepFn still reads again: ${JSON.stringify(out)} calls=${read.count()}`);
+    check(JSON.stringify(waits) === JSON.stringify([2000, 4000]), `and waits the backoff on a real timer: ${JSON.stringify(waits)}`);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
 }
 
 console.log('# createForge dispatch');

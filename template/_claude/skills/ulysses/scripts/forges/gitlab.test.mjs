@@ -2,11 +2,14 @@
 // Tests for the GitLab forge adapter. Uses an injected spawnFn to mock
 // glab calls — no subprocess actually runs.
 // Run: node template/_claude/skills/ulysses/scripts/forges/gitlab.test.mjs
-import { createForge, PrNotFound, ReleaseNotFound, MergeRejected, ForgeError } from './interface.mjs';
+import {
+  createForge, PrNotFound, ReleaseNotFound, MergeRejected, MergeUnconfirmed, ForgeError, ForgeUnavailable,
+} from './interface.mjs';
 
 let failed = 0, passed = 0;
 const ok = () => { passed++; };
 const fail = (msg) => { failed++; console.error(`  FAIL: ${msg}`); };
+const check = (cond, msg) => { if (cond) ok(); else fail(msg); };
 
 // buildSpawn returns canned responses keyed by argv (matches the pattern
 // in github.test.mjs). It also captures env so host handling is observable.
@@ -51,6 +54,24 @@ const mrEntity = (over = {}) => JSON.stringify({
   ...over,
 });
 
+// Responses for buildSpawn, which takes a string or a function: a glab call
+// that failed, saying `stderr`, and one that succeeded, printing nothing.
+const refusing = (stderr) => () => ({ status: 1, stdout: '', stderr });
+const EXIT_0 = () => ({ status: 0, stdout: '', stderr: '' });
+
+// A mock answering each of `answers` in turn — a string is stdout of a call
+// that succeeded; a function or object is the call's whole result — and the
+// last one ever after.
+const answering = (...answers) => {
+  let n = 0;
+  return () => {
+    const answer = answers[Math.min(n, answers.length - 1)];
+    n += 1;
+    const result = typeof answer === 'function' ? answer() : answer;
+    return typeof result === 'string' ? { status: 0, stdout: result, stderr: '' } : result;
+  };
+};
+
 console.log('# prCreate');
 
 // Builds the right argv and parses the MR number out of glab's stdout.
@@ -84,6 +105,22 @@ console.log('# prCreate');
 
 console.log('# prMerge');
 
+// The view of an MR as it is before a merge: opened. prMerge views the MR
+// before it sends anything, so every merge test answers that view.
+const MERGED_AT = '2026-09-06T07:19:52Z';
+const OPENED = mrEntity();
+const MERGED = mrEntity({ state: 'merged', merged_at: MERGED_AT });
+// A view mock for an MR that merges between the view before the merge and
+// the view after it: opened the first time, merged from then on.
+const mergingView = (over = {}) => {
+  let views = 0;
+  return () => {
+    const entity = views === 0 ? over : { ...over, state: 'merged', merged_at: MERGED_AT };
+    views += 1;
+    return { status: 0, stdout: mrEntity(entity), stderr: '' };
+  };
+};
+
 // Strategy maps to --squash / --rebase, plain merge adds no flag — and
 // --auto-merge=false is always present (glab's default auto-merge would
 // queue the merge behind a running pipeline and still exit 0). The
@@ -94,7 +131,7 @@ for (const [strategy, flag] of [['merge', null], ['squash', '--squash'], ['rebas
   const key = `mr merge 42 --repo ${PROJECT} --yes --auto-merge=false${flag ? ` ${flag}` : ''}`;
   const spawnFn = buildSpawn({
     'remote get-url origin': GL_ORIGIN,
-    [`mr view 42 --repo ${PROJECT} --output json`]: mrEntity({ state: 'merged', merged_at: '2026-09-06T07:19:52Z' }),
+    [`mr view 42 --repo ${PROJECT} --output json`]: mergingView(),
     [key]: '',
   });
   const forge = createForge({ type: 'gitlab' }, { spawnFn });
@@ -114,7 +151,7 @@ for (const [strategy, flag] of [['merge', null], ['squash', '--squash'], ['rebas
 {
   const spawnFn = buildSpawn({
     'remote get-url origin': GL_ORIGIN,
-    [`mr view 42 --repo ${PROJECT} --output json`]: mrEntity({ sha: HEAD_SHA, state: 'merged', merged_at: '2026-09-06T07:19:52Z' }),
+    [`mr view 42 --repo ${PROJECT} --output json`]: mergingView({ sha: HEAD_SHA }),
     [`mr merge 42 --repo ${PROJECT} --yes --auto-merge=false --sha ${HEAD_SHA}`]: '',
   });
   const forge = createForge({ type: 'gitlab' }, { spawnFn });
@@ -160,7 +197,7 @@ for (const [strategy, flag] of [['merge', null], ['squash', '--squash'], ['rebas
 {
   const spawnFn = buildSpawn({
     'remote get-url origin': GL_ORIGIN,
-    [`mr view 9 --repo ${PROJECT} --output json`]: mrEntity({ iid: 9, state: 'merged' }),
+    [`mr view 9 --repo ${PROJECT} --output json`]: mergingView({ iid: 9 }),
     [`mr merge 9 --repo ${PROJECT} --yes --auto-merge=false --squash --remove-source-branch`]: '',
   });
   const forge = createForge({ type: 'gitlab' }, { spawnFn });
@@ -200,6 +237,185 @@ for (const [strategy, flag] of [['merge', null], ['squash', '--squash'], ['rebas
   try { await forge.prMerge({ id: '5' }); } catch (e) { threw = e; }
   if (threw instanceof MergeRejected && /not yet ready/i.test(threw.reason)) ok();
   else fail(`expected MergeRejected, got: ${threw?.message ?? 'no throw'}`);
+}
+
+console.log('# prMerge: a merge glab did not answer is settled by viewing the MR again (gh:310)');
+
+const VIEW_KEY = `mr view 42 --repo ${PROJECT} --output json`;
+const MERGE_KEY = `mr merge 42 --repo ${PROJECT} --yes --auto-merge=false --squash --remove-source-branch`;
+const MR_URL_42 = `${MR_URL}/42`;
+const BAD_GATEWAY = 'glab: 502 Bad Gateway (HTTP 502)';
+const argvOf = (spawnFn) => spawnFn.calls.map((c) => c.args.join(' '));
+
+// Runs one scenario: `views` scripts what `glab mr view` answered, `merge`
+// is what `glab mr merge` answered. Returns what the adapter did — out or
+// err, the sleeps it asked for and every argv it ran — after asserting, in
+// every scenario, that the merge was sent at most once: a second merge is
+// what re-runs used to send behind a 5xx.
+async function attempt(views, merge) {
+  const sleeps = [];
+  const spawnFn = buildSpawn({ [VIEW_KEY]: answering(...views), [MERGE_KEY]: merge });
+  const forge = createForge({ type: 'gitlab', repo: PROJECT }, {
+    spawnFn,
+    sleepFn: async (ms) => { sleeps.push(ms); },
+  });
+  let out = null;
+  let err = null;
+  try { out = await forge.prMerge({ id: `${PROJECT}!42`, strategy: 'squash', deleteBranch: true }); } catch (e) { err = e; }
+  const merges = spawnFn.calls.filter((c) => c.args[1] === 'merge').length;
+  check(merges <= 1, `the merge was sent ${merges} times — it is never sent twice`);
+  return { out, err, sleeps, argv: argvOf(spawnFn) };
+}
+const viewsOf = ({ argv }) => argv.filter((a) => a === VIEW_KEY).length;
+const NEVER_SENT = refusing('a merge was sent that the scenario did not script');
+
+{
+  // GitLab's server merges the MR and then its gateway answers 502. The
+  // view reads REST, so it says MERGED at once — and nothing else is sent:
+  // --remove-source-branch was the server's to carry out.
+  const run = await attempt([OPENED, MERGED], refusing(BAD_GATEWAY));
+  check(run.out?.merged === true && run.out.url === MR_URL_42 && run.err === null,
+    `a 502 behind which the MR merged is a merge: ${JSON.stringify(run.out)} ${run.err?.message ?? ''}`);
+  check(JSON.stringify(run.argv) === JSON.stringify([VIEW_KEY, MERGE_KEY, VIEW_KEY]),
+    `view, merge, view — and no deletion of the adapter's own: ${JSON.stringify(run.argv)}`);
+  check(run.sleeps.length === 0, `the first re-read is at once: ${JSON.stringify(run.sleeps)}`);
+}
+
+{
+  // A merge can land a few seconds after a 5xx, so "still open" is viewed
+  // again: at once, then after 2 s and 4 s.
+  const run = await attempt([OPENED, OPENED, OPENED, MERGED], refusing(BAD_GATEWAY));
+  check(run.out?.merged === true && run.err === null, `a late merge is still a merge: ${JSON.stringify(run.out)} ${run.err?.message ?? ''}`);
+  check(JSON.stringify(run.sleeps) === JSON.stringify([2000, 4000]), `the re-reads step up the backoff: ${JSON.stringify(run.sleeps)}`);
+  check(viewsOf(run) === 4, `viewed once before and three times after: ${JSON.stringify(run.argv)}`);
+}
+
+{
+  // A 502, and the MR never merges: a rejection carrying glab's own text.
+  const run = await attempt([OPENED], refusing(BAD_GATEWAY));
+  check(run.err instanceof MergeRejected && run.err.code === 'MERGE_REJECTED' && run.err.reason === BAD_GATEWAY,
+    `an MR that stays open is MergeRejected with the 502 text: ${run.err?.message ?? 'no throw'}`);
+  check(JSON.stringify(run.sleeps) === JSON.stringify([2000, 4000, 8000, 16000]) && viewsOf(run) === 6,
+    `every backoff step was viewed through: ${JSON.stringify(run.sleeps)}`);
+}
+
+{
+  // A 502, and every view fails too: nobody knows whether it merged, and
+  // the error says so — with the 502 that started it.
+  const run = await attempt([OPENED, refusing('HTTP 503: Service Unavailable')], refusing(BAD_GATEWAY));
+  check(run.err instanceof MergeUnconfirmed && run.err.code === 'MERGE_UNCONFIRMED' && run.err.id === `${PROJECT}!42`
+      && run.err.reason === BAD_GATEWAY,
+    `an unviewable MR after a 502 is MergeUnconfirmed: ${run.err?.message ?? 'no throw'}`);
+  check(/nobody knows whether it merged/.test(run.err?.message ?? '') && /Re-running is safe/.test(run.err?.message ?? ''),
+    `and its message says what is unknown and that a re-run is safe: ${run.err?.message}`);
+  check(JSON.stringify(run.sleeps) === JSON.stringify([2000, 4000, 8000, 16000]) && viewsOf(run) === 6,
+    `it viewed through the backoff: ${JSON.stringify(run.sleeps)} ${JSON.stringify(run.argv)}`);
+}
+
+{
+  // The forge answers "still open" once, then goes silent past the
+  // backoff: a half-minute-old view is no verdict, so the outcome is unknown.
+  const run = await attempt([OPENED, OPENED, refusing(BAD_GATEWAY)], refusing(BAD_GATEWAY));
+  check(run.err instanceof MergeUnconfirmed && !(run.err instanceof MergeRejected),
+    `an outage after one good view is MergeUnconfirmed: ${run.err?.message ?? 'no throw'}`);
+}
+
+{
+  // A network failure is no answer either, in any of the shapes glab has.
+  for (const stderr of [
+    'giving up after 2 attempt(s): Put "https://gitlab.com/api/v4/projects/group%2Fsub%2Fproj/merge_requests/42/merge": dial tcp 1.2.3.4:443: connect: connection refused',
+    'Put "https://gitlab.com/api/v4/projects/group%2Fsub%2Fproj/merge_requests/42/merge": EOF',
+    'time="2026-09-06T07:19:52Z" level=fatal msg="PUT https://gitlab.com/api/v4/projects/1/merge_requests/42/merge: 504 Gateway Time-out"',
+  ]) {
+    const run = await attempt([OPENED, MERGED], refusing(stderr));
+    check(run.out?.merged === true && run.err === null && run.sleeps.length === 0,
+      `a merge glab could not get an answer for is re-read — ${stderr.slice(0, 40)}…: ${run.err?.message ?? ''}`);
+  }
+}
+
+{
+  // A 5xx whose body happens to say "404" or "not found" is still no
+  // answer: the unavailable check comes before the not-found one.
+  const run = await attempt([OPENED, MERGED], refusing(BAD_GATEWAY + ' {message: upstream returned 404 Not Found}'));
+  check(run.out?.merged === true && run.err === null, `a 5xx is never read as a missing MR: ${run.err?.message ?? ''}`);
+}
+
+{
+  // The MR is viewed before anything is sent. One already merged — by an
+  // earlier run whose merge call got a 502 — is done: one view, no merge.
+  const run = await attempt([MERGED], NEVER_SENT);
+  check(run.out?.merged === true && run.out.url === MR_URL_42 && run.err === null,
+    `an already-merged MR is a merge: ${JSON.stringify(run.out)} ${run.err?.message ?? ''}`);
+  check(JSON.stringify(run.argv) === JSON.stringify([VIEW_KEY]), `one view, and no merge: ${JSON.stringify(run.argv)}`);
+}
+
+{
+  // The view before the merge is unavailable throughout: nothing is sent,
+  // and the error says so.
+  const run = await attempt([refusing(BAD_GATEWAY)], NEVER_SENT);
+  check(run.err instanceof ForgeUnavailable && run.err.code === 'FORGE_UNAVAILABLE' && /no merge was sent/.test(run.err.message),
+    `an unviewable MR sends no merge: ${run.err?.message ?? 'no throw'}`);
+  check(JSON.stringify(run.sleeps) === JSON.stringify([2000, 4000, 8000, 16000]) && viewsOf(run) === 5,
+    `the view was retried through the backoff: ${JSON.stringify(run.sleeps)}`);
+}
+
+{
+  // The view before the merge fails once and then answers: the merge goes
+  // ahead.
+  const run = await attempt([refusing(BAD_GATEWAY), OPENED, MERGED], EXIT_0);
+  check(run.out?.merged === true && run.err === null, `a view that recovers lets the merge through: ${run.err?.message ?? ''}`);
+  check(JSON.stringify(run.sleeps) === JSON.stringify([2000]) && JSON.stringify(run.argv) === JSON.stringify([VIEW_KEY, VIEW_KEY, MERGE_KEY, VIEW_KEY]),
+    `one wait, then view, merge, view: ${JSON.stringify(run.sleeps)} ${JSON.stringify(run.argv)}`);
+}
+
+{
+  // A 4xx is the forge answering. It is final at once: no sleep, and no
+  // view after the merge call.
+  const gone = await attempt([OPENED], refusing('404 Not Found'));
+  check(gone.err instanceof PrNotFound && gone.sleeps.length === 0 && JSON.stringify(gone.argv) === JSON.stringify([VIEW_KEY, MERGE_KEY]),
+    `a 404 is PrNotFound, as final: ${gone.err?.message ?? 'no throw'} ${JSON.stringify(gone.argv)}`);
+  const notReady = await attempt([OPENED], refusing('405 Method Not Allowed: Merge request is not yet ready to be merged'));
+  check(notReady.err instanceof MergeRejected && /not yet ready/i.test(notReady.err.reason) && notReady.sleeps.length === 0
+      && JSON.stringify(notReady.argv) === JSON.stringify([VIEW_KEY, MERGE_KEY]),
+    `a 405 is MergeRejected, neither slept on nor re-viewed: ${notReady.err?.message ?? 'no throw'} ${JSON.stringify(notReady.argv)}`);
+}
+
+{
+  // glab exits 0 and the confirming view fails with a 502: the merge did
+  // happen, and one more view — 2 s later — shows it. A 5xx there used to
+  // turn a real merge into a failure.
+  const run = await attempt([OPENED, refusing(BAD_GATEWAY), MERGED], EXIT_0);
+  check(run.out?.merged === true && run.err === null, `a view that recovers confirms the merge: ${JSON.stringify(run.out)} ${run.err?.message ?? ''}`);
+  check(JSON.stringify(run.sleeps) === JSON.stringify([2000]) && JSON.stringify(run.argv) === JSON.stringify([VIEW_KEY, MERGE_KEY, VIEW_KEY, VIEW_KEY]),
+    `the failed view is tried again after 2 s: ${JSON.stringify(run.sleeps)} ${JSON.stringify(run.argv)}`);
+}
+
+{
+  // glab exits 0 and the confirming view never answers: the merge is not
+  // confirmed, and it is no rejection either.
+  const run = await attempt([OPENED, refusing(BAD_GATEWAY)], EXIT_0);
+  check(run.err instanceof MergeUnconfirmed && !(run.err instanceof MergeRejected) && /exited 0/.test(run.err.message),
+    `a merge glab reported but that cannot be confirmed is MergeUnconfirmed: ${run.err?.message ?? 'no throw'}`);
+  check(JSON.stringify(run.sleeps) === JSON.stringify([2000, 4000, 8000, 16000]) && viewsOf(run) === 6,
+    `it viewed through the backoff: ${JSON.stringify(run.sleeps)} ${JSON.stringify(run.argv)}`);
+}
+
+{
+  // glab exits 0 and the view answers "still open": the merge was queued,
+  // not applied. That is an answer, and it is final at once.
+  const run = await attempt([OPENED], EXIT_0);
+  check(run.err instanceof MergeRejected && /queued, not applied/.test(run.err.reason),
+    `a queued merge is MergeRejected: ${run.err?.message ?? 'no throw'}`);
+  check(run.sleeps.length === 0 && JSON.stringify(run.argv) === JSON.stringify([VIEW_KEY, MERGE_KEY, VIEW_KEY]),
+    `with no sleep and no further view: ${JSON.stringify(run.sleeps)} ${JSON.stringify(run.argv)}`);
+}
+
+{
+  // A re-read that answers in any other way is that answer, at once: an MR
+  // gone after the 502 is PrNotFound, with nothing slept on.
+  const run = await attempt([OPENED, refusing('404 Not Found')], refusing(BAD_GATEWAY));
+  check(run.err instanceof PrNotFound && run.sleeps.length === 0 && JSON.stringify(run.argv) === JSON.stringify([VIEW_KEY, MERGE_KEY, VIEW_KEY]),
+    `an MR gone on the re-read is PrNotFound: ${run.err?.message ?? 'no throw'} ${JSON.stringify(run.argv)}`);
 }
 
 console.log('# prView');
@@ -256,6 +472,37 @@ console.log('# prView');
   try { await forge.prView({ id: '999' }); } catch (e) { threw = e; }
   if (threw instanceof PrNotFound) ok();
   else fail(`prView not-found wrong: ${threw?.message ?? 'no throw'}`);
+}
+
+// A forge that cannot answer — a 5xx, a network failure — leaves the MR's
+// state unknown, which is ForgeUnavailable (gh:310): not a plain error, and
+// never a missing MR, even when the failure text has a 404 in it.
+for (const stderr of [
+  'glab: 502 Bad Gateway (HTTP 502)',
+  'time="2026-09-06T07:19:52Z" level=fatal msg="Get https://gitlab.com/api/v4/projects/group%2Fsub%2Fproj/merge_requests/42: dial tcp: lookup gitlab.com: no such host"',
+  'HTTP 502: {message: 404 Not Found}',
+]) {
+  const spawnFn = buildSpawn({
+    [`mr view 42 --repo ${PROJECT} --output json`]: refusing(stderr),
+  });
+  const forge = createForge({ type: 'gitlab', repo: PROJECT }, { spawnFn });
+  let threw = null;
+  try { await forge.prView({ id: `${PROJECT}!42` }); } catch (e) { threw = e; }
+  if (threw instanceof ForgeUnavailable && threw.code === 'FORGE_UNAVAILABLE' && /glab mr view failed: /.test(threw.message)
+      && threw.message.includes(stderr.trim())) ok();
+  else fail(`an unanswered prView is ForgeUnavailable, got: ${threw?.message ?? 'no throw'}`);
+}
+
+// A 4xx is an answer, and stays a plain error carrying glab's text.
+{
+  const spawnFn = buildSpawn({
+    [`mr view 42 --repo ${PROJECT} --output json`]: refusing('HTTP 403: forbidden'),
+  });
+  const forge = createForge({ type: 'gitlab', repo: PROJECT }, { spawnFn });
+  let threw = null;
+  try { await forge.prView({ id: `${PROJECT}!42` }); } catch (e) { threw = e; }
+  if (threw && !(threw instanceof ForgeError) && /forbidden/.test(threw.message)) ok();
+  else fail(`a 4xx on prView stays a plain error, got: ${threw?.message ?? 'no throw'}`);
 }
 
 console.log('# prList');
@@ -524,6 +771,58 @@ for (const status of ['running', 'created', 'pending', 'preparing', 'waiting_for
   try { await forge.prChecks({ id: `${PROJECT}!42` }); } catch (e) { threw = e; }
   if (threw instanceof PrNotFound) ok();
   else fail(`prChecks not-found wrong: ${threw?.message ?? 'no throw'}`);
+}
+
+// A forge that cannot answer — a 5xx, a network failure — leaves the MR's
+// CI unknown, and that is ForgeUnavailable, from either call prChecks makes:
+// the MR entity, or the failed-jobs list behind a failed pipeline. Never a
+// plain error (gh:310), and never retried here — the caller decides whether
+// to read again, so each call is made exactly once.
+{
+  const spawnFn = buildSpawn({ [MR_API]: refusing('HTTP 502: 502 Bad Gateway') });
+  const forge = createForge({ type: 'gitlab', repo: PROJECT }, { spawnFn });
+  let threw = null;
+  try { await forge.prChecks({ id: `${PROJECT}!42` }); } catch (e) { threw = e; }
+  if (threw instanceof ForgeUnavailable && threw.code === 'FORGE_UNAVAILABLE' && /glab api .*merge_requests\/42 failed: HTTP 502/.test(threw.message)) ok();
+  else fail(`an unanswered MR read in prChecks is ForgeUnavailable, got: ${threw?.message ?? 'no throw'}`);
+  if (spawnFn.calls.length === 1) ok();
+  else fail(`prChecks retried the MR read on its own: ${spawnFn.calls.length} calls`);
+}
+{
+  const jobsApi = `api projects/${encodeURIComponent(PROJECT)}/pipelines/9/jobs?scope[]=failed&per_page=100 --hostname gitlab.com`;
+  const spawnFn = buildSpawn({
+    [MR_API]: mrWithPipeline({ id: 9, status: 'failed', web_url: PIPE_URL }),
+    [jobsApi]: refusing('HTTP 503: Service Unavailable'),
+  });
+  const forge = createForge({ type: 'gitlab', repo: PROJECT }, { spawnFn });
+  let threw = null;
+  try { await forge.prChecks({ id: `${PROJECT}!42` }); } catch (e) { threw = e; }
+  if (threw instanceof ForgeUnavailable && threw.code === 'FORGE_UNAVAILABLE' && /pipelines\/9\/jobs/.test(threw.message) && /503/.test(threw.message)) ok();
+  else fail(`an unanswered failed-jobs read in prChecks is ForgeUnavailable, got: ${threw?.message ?? 'no throw'}`);
+  if (spawnFn.calls.length === 2) ok();
+  else fail(`prChecks retried the failed-jobs read on its own: ${spawnFn.calls.length} calls`);
+}
+
+// A 4xx on either call is an answer: a plain error carrying glab's text,
+// neither retried nor unavailable.
+{
+  const spawnFn = buildSpawn({ [MR_API]: refusing('HTTP 403: forbidden') });
+  const forge = createForge({ type: 'gitlab', repo: PROJECT }, { spawnFn });
+  let threw = null;
+  try { await forge.prChecks({ id: `${PROJECT}!42` }); } catch (e) { threw = e; }
+  if (threw && !(threw instanceof ForgeError) && /forbidden/.test(threw.message)) ok();
+  else fail(`a 4xx on the MR read stays a plain error, got: ${threw?.message ?? 'no throw'}`);
+
+  const jobsApi = `api projects/${encodeURIComponent(PROJECT)}/pipelines/9/jobs?scope[]=failed&per_page=100 --hostname gitlab.com`;
+  const jobsSpawn = buildSpawn({
+    [MR_API]: mrWithPipeline({ id: 9, status: 'failed', web_url: PIPE_URL }),
+    [jobsApi]: refusing('HTTP 404 Not Found'),
+  });
+  const jobsForge = createForge({ type: 'gitlab', repo: PROJECT }, { spawnFn: jobsSpawn });
+  threw = null;
+  try { await jobsForge.prChecks({ id: `${PROJECT}!42` }); } catch (e) { threw = e; }
+  if (threw && !(threw instanceof ForgeError) && /404 Not Found/.test(threw.message)) ok();
+  else fail(`a 4xx on the failed-jobs read stays a plain error, got: ${threw?.message ?? 'no throw'}`);
 }
 
 console.log('# releaseView');

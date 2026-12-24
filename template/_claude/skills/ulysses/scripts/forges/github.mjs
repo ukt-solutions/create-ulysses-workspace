@@ -15,11 +15,18 @@ import {
   ReleaseNotFound,
   WorkflowNotFound,
   MergeRejected,
+  ForgeUnavailable,
+  MergeUnconfirmed,
+  isUnavailable,
+  readThroughOutage,
+  readBeforeMerge,
 } from './interface.mjs';
 
 const PR_VIEW_FIELDS = 'number,url,state,title,mergeable,mergeStateStatus,reviewDecision,headRefName,baseRefName,isDraft,mergedAt,createdAt,updatedAt';
 
-export function createGithubAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
+// sleepFn is how a re-read waits for the forge to answer again (gh:310);
+// unset, it is a real timer. Tests inject one that records instead.
+export function createGithubAdapter(config, { spawnFn = nodeSpawnSync, sleepFn } = {}) {
   const defaultRepo = resolveRepo(config, spawnFn);
 
   function gh(args, { input } = {}) {
@@ -58,6 +65,54 @@ export function createGithubAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
     return { id: `${repoFor(repo)}#${number}`, url, number };
   }
 
+  // The PR's merge state, read over REST: `merged`, and where its head
+  // branch lives. `gh pr view` is GraphQL, and GraphQL can keep answering
+  // OPEN for minutes after a PR merged — which is how re-runs came to send
+  // a merge again behind a 504 (gh:310). REST answers at once. Only stdout
+  // is the PR: gh can print a hint on stderr beside a good read. The forge
+  // being down for the count is ForgeUnavailable, and is checked before
+  // not-found, since a 5xx body can carry not-found words.
+  function readMergeState(repo, number, id) {
+    const path = `repos/${repo}/pulls/${number}`;
+    const result = gh(['api', path]);
+    const stderr = (result.stderr || '').trim();
+    if (result.status !== 0) {
+      if (isUnavailable(stderr)) {
+        throw new ForgeUnavailable(`gh api ${path} failed: ${stderr}`);
+      }
+      if (/not\s+found|\b404\b/i.test(stderr)) {
+        throw new PrNotFound(id);
+      }
+      throw new Error(`gh api ${path} failed: ${stderr}`);
+    }
+    let raw;
+    try {
+      raw = JSON.parse(result.stdout || '');
+    } catch (err) {
+      throw new Error(`gh api ${path} returned unparseable output: ${err.message}`);
+    }
+    const head = raw?.head ?? {};
+    return { merged: raw?.merged === true, headRef: head.ref ?? null, headRepo: head.repo?.full_name ?? null };
+  }
+
+  // gh deletes the head branch itself, but only when its merge call runs
+  // through to the end. A merge that landed without that — the server
+  // merged, then the gateway answered 504 — leaves the branch behind, so it
+  // is deleted here. Best-effort: the merge stands whatever this call says,
+  // and the branch may be gone already. A fork's branch belongs to another
+  // repository and is never touched; this repository's name is compared
+  // without regard to case, as GitHub compares its own.
+  function deleteHeadBranch(repo, state) {
+    if (!state.headRef || !state.headRepo || state.headRepo.toLowerCase() !== repo.toLowerCase()) return;
+    gh(['api', '--method', 'DELETE', `repos/${repo}/git/refs/heads/${state.headRef}`]);
+  }
+
+  // A merge is sent at most once, and only once the PR is known to be
+  // unmerged. That read is what makes a re-run safe behind a 504: a PR an
+  // earlier run merged is read merged, and nothing is sent. When gh cannot
+  // answer the merge itself, the PR is read again rather than asked again —
+  // and "not merged" is read again too, because a merge can land a few
+  // seconds after its 504 (gh:310).
   async function prMerge({ id, strategy = 'merge', deleteBranch = false, repo }) {
     if (!id) throw new Error('prMerge: id is required');
     const { number, repo: parsedRepo } = parsePrId(id, repoFor(repo));
@@ -69,16 +124,34 @@ export function createGithubAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
       default: throw new Error(`prMerge: unknown strategy: ${strategy}`);
     }
     if (deleteBranch) args.push('--delete-branch');
+    const url = `https://github.com/${parsedRepo}/pull/${number}`;
+    const read = () => readMergeState(parsedRepo, number, id);
+    // The PR is merged and gh's own merge call did not finish, so the
+    // branch is still to delete.
+    const mergedWithoutGh = (state) => {
+      if (deleteBranch) deleteHeadBranch(parsedRepo, state);
+      return { merged: true, url };
+    };
+
+    const before = await readBeforeMerge(read, { what: 'the pull request', sleepFn });
+    if (before.merged) return mergedWithoutGh(before);
+
     const result = gh(args);
-    if (result.status !== 0) {
-      const stderr = (result.stderr || '').trim();
+    if (result.status === 0) return { merged: true, url };
+    const stderr = (result.stderr || '').trim();
+    if (!isUnavailable(stderr)) {
       // Distinguish "not found" from "rejected" so callers can react.
       if (/not\s+found|could\s+not\s+resolve/i.test(stderr)) {
         throw new PrNotFound(id);
       }
       throw new MergeRejected(id, stderr || 'gh pr merge exited non-zero');
     }
-    return { merged: true, url: `https://github.com/${parsedRepo}/pull/${number}` };
+    const reread = await readThroughOutage(read, { until: (state) => state.merged, sleepFn });
+    if (reread.unavailable) {
+      throw new MergeUnconfirmed(id, stderr || 'gh pr merge exited non-zero');
+    }
+    if (reread.value.merged) return mergedWithoutGh(reread.value);
+    throw new MergeRejected(id, stderr || 'gh pr merge exited non-zero');
   }
 
   async function prView({ id, repo, json }) {
@@ -88,6 +161,11 @@ export function createGithubAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
     const result = gh(['pr', 'view', String(number), '--repo', parsedRepo, '--json', fields]);
     if (result.status !== 0) {
       const stderr = (result.stderr || '').trim();
+      // The forge not answering is not the PR being gone: unavailable is
+      // checked first, since its text can carry not-found words (gh:310).
+      if (isUnavailable(stderr)) {
+        throw new ForgeUnavailable(`gh pr view failed: ${stderr}`);
+      }
       if (/not\s+found|could\s+not\s+resolve/i.test(stderr)) {
         throw new PrNotFound(id);
       }
@@ -149,9 +227,13 @@ export function createGithubAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
   // is pending, so the exit status carries nothing the JSON does not. A PR
   // with no CI at all prints no JSON: gh 2.89 exits 1 with "no checks
   // reported on the '<branch>' branch" on stderr — that absence is the
-  // answer, 'none', while any other prose (auth, network, not-found) is a
-  // real error. A cancelled check never passed and reads as failing; a
-  // skipped one is an expected matrix leg and counts as a pass.
+  // answer, 'none', while any other prose (auth, not-found) is a real
+  // error. A forge that cannot answer is its own case, ForgeUnavailable
+  // (gh:310): the PR's CI is unknown, not absent and not failed, and it is
+  // never 'none' — that would let a merge through. It is not retried here;
+  // a caller that can wait reads again. A cancelled check never passed and
+  // reads as failing; a skipped one is an expected matrix leg and counts as
+  // a pass.
   async function prChecks({ id, repo }) {
     if (!id) throw new Error('prChecks: id is required');
     const { number, repo: parsedRepo } = parsePrId(id, repoFor(repo));
@@ -161,6 +243,9 @@ export function createGithubAdapter(config, { spawnFn = nodeSpawnSync } = {}) {
       rows = JSON.parse(result.stdout || '');
     } catch {
       const stderr = (result.stderr || result.stdout || '').trim();
+      if (isUnavailable(stderr)) {
+        throw new ForgeUnavailable(`gh pr checks ${number} failed: ${stderr}`);
+      }
       if (/not\s+found|could\s+not\s+resolve/i.test(stderr)) {
         throw new PrNotFound(id);
       }

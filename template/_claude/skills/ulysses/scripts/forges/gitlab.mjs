@@ -38,6 +38,9 @@
 //     `generateNotes: false` plus explicit `notes`.
 //   - `reviewDecision` is always "" (approvals surface through
 //     mergeStateStatus, GitLab's detailed_merge_status).
+//   - A 5xx or a network failure is no answer from the forge, and is typed
+//     ForgeUnavailable wherever a call can meet one (gh:310); prMerge never
+//     asks for a merge twice behind one, it views the MR again instead.
 
 import '../../lib/require-node.mjs';
 import { spawnSync as nodeSpawnSync } from 'node:child_process';
@@ -48,6 +51,11 @@ import {
   WorkflowNotFound,
   MergeRejected,
   ForgeError,
+  ForgeUnavailable,
+  MergeUnconfirmed,
+  isUnavailable,
+  readThroughOutage,
+  readBeforeMerge,
 } from './interface.mjs';
 
 const GITLAB_DEFAULT_HOST = 'gitlab.com';
@@ -59,7 +67,9 @@ const PIPELINE_TERMINAL = new Set(['success', 'failed', 'canceled', 'skipped']);
 
 const NOT_FOUND_RE = /404|not\s+found/i;
 
-export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 5000, maxPolls = 720 } = {}) {
+// sleepFn is how a re-read waits for the forge to answer again (gh:310);
+// unset, it is a real timer. Tests inject one that records instead.
+export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 5000, maxPolls = 720, sleepFn } = {}) {
   const defaultRepo = resolveRepo(config, spawnFn);
   const host = typeof config?.host === 'string' && config.host ? config.host : GITLAB_DEFAULT_HOST;
 
@@ -134,10 +144,22 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 
   // merge to name the MR's current head SHA, so the pre-merge view's SHA
   // rides along as --sha; when the view reports none the merge proceeds
   // without it rather than failing — permissive projects still merge.
+  //
+  // A 5xx or a network failure is not an answer (gh:310): GitLab's server
+  // may have merged the MR before its gateway failed. So the merge is sent
+  // at most once, and only once a view has said the MR is not merged; when
+  // glab cannot answer it, the MR is viewed again instead of asked again.
+  // `glab mr view` reads REST, so its word is current. --remove-source-branch
+  // is the server's to carry out as part of the merge, and no branch is
+  // deleted here.
   async function prMerge({ id, strategy = 'merge', deleteBranch = false, repo }) {
     if (!id) throw new Error('prMerge: id is required');
     const { number, repo: parsedRepo } = parseMrId(id, repoFor(repo));
-    const before = await prView({ id, repo: parsedRepo });
+    const view = () => prView({ id, repo: parsedRepo });
+    const before = await readBeforeMerge(view, { what: 'the merge request', sleepFn });
+    // Already merged — by an earlier run whose merge call got no answer —
+    // so there is nothing to send.
+    if (before.state === 'MERGED') return { merged: true, url: before.url };
     if (before.isDraft) {
       throw new MergeRejected(id, 'MR is a draft — mark it ready before merging');
     }
@@ -153,20 +175,39 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 
     const result = glab(args);
     if (result.status !== 0) {
       const stderr = (result.stderr || '').trim();
+      if (isUnavailable(stderr)) {
+        // The merge may have landed a few seconds after the 5xx, so a view
+        // saying "not merged" is viewed again too.
+        const reread = await readThroughOutage(view, { until: (mr) => mr.state === 'MERGED', sleepFn });
+        if (reread.unavailable) {
+          throw new MergeUnconfirmed(id, stderr || 'glab mr merge exited non-zero');
+        }
+        if (reread.value.state === 'MERGED') return { merged: true, url: reread.value.url };
+        throw new MergeRejected(id, stderr || 'glab mr merge exited non-zero');
+      }
       // Distinguish "not found" from "rejected" so callers can react.
       if (NOT_FOUND_RE.test(stderr)) {
         throw new PrNotFound(id);
       }
       throw new MergeRejected(id, stderr || 'glab mr merge exited non-zero');
     }
-    const after = await prView({ id, repo: parsedRepo });
-    if (after.state !== 'MERGED') {
-      throw new MergeRejected(
+    // The view that proves the merge can meet a 5xx of its own. That leaves
+    // the merge unknown rather than failed, so the view is retried before
+    // anything is concluded from its absence.
+    const after = await readThroughOutage(view, { sleepFn });
+    if (after.unavailable) {
+      throw new MergeUnconfirmed(
         id,
-        `MR is still ${after.state} after glab exited 0 — the merge was queued, not applied`,
+        `glab exited 0, and the MR could not be viewed afterwards: ${after.unavailable.message}`,
       );
     }
-    return { merged: true, url: after.url };
+    if (after.value.state !== 'MERGED') {
+      throw new MergeRejected(
+        id,
+        `MR is still ${after.value.state} after glab exited 0 — the merge was queued, not applied`,
+      );
+    }
+    return { merged: true, url: after.value.url };
   }
 
   async function prView({ id, repo, json }) {
@@ -178,6 +219,11 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 
     const result = glab(['mr', 'view', String(number), '--repo', parsedRepo, '--output', 'json']);
     if (result.status !== 0) {
       const stderr = (result.stderr || '').trim();
+      // The forge not answering is not the MR being gone: unavailable is
+      // checked first, since its text can carry a 404 (gh:310).
+      if (isUnavailable(stderr)) {
+        throw new ForgeUnavailable(`glab mr view failed: ${stderr}`);
+      }
       if (NOT_FOUND_RE.test(stderr)) {
         throw new PrNotFound(id);
       }
@@ -279,6 +325,23 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 
     }
   }
 
+  // A `glab api` call's output, or its failure typed: the forge being down
+  // for the count — a 5xx, a network failure — is ForgeUnavailable, since
+  // what was asked is unknown rather than answered (gh:310), and anything
+  // else is a plain error as before.
+  function apiOutput(path) {
+    const args = apiArgs(path);
+    const result = glab(args);
+    if (result.status !== 0) {
+      const stderr = (result.stderr || '').trim();
+      if (isUnavailable(stderr)) {
+        throw new ForgeUnavailable(`glab api ${path} failed: ${stderr}`);
+      }
+      throw new Error(`glab ${args.join(' ')} failed: ${stderr}`);
+    }
+    return result.stdout || '';
+  }
+
   // The MR's CI picture (gh:201). No `glab mr checks` exists and commit
   // statuses would mix external CI with pipeline jobs (see the header
   // notes), so the MR entity's head_pipeline is the source: the pipeline
@@ -290,15 +353,21 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 
   // it; everything still moving — running, pending, created, preparing,
   // waiting_for_resource, scheduled — is pending, and `manual` is pending
   // too, with a note: approving the manual job turns the pipeline running
-  // again.
+  // again. A forge that cannot answer either call leaves the CI unknown,
+  // which is ForgeUnavailable and is retried by the caller, never here.
   async function prChecks({ id, repo }) {
     if (!id) throw new Error('prChecks: id is required');
     const { number, repo: parsedRepo } = parseMrId(id, repoFor(repo));
     const enc = encodeURIComponent(parsedRepo);
     const mrPath = `projects/${enc}/merge_requests/${number}`;
-    const result = glab(apiArgs(mrPath));
+    const args = apiArgs(mrPath);
+    const result = glab(args);
     if (result.status !== 0) {
       const stderr = (result.stderr || '').trim();
+      // Unavailable is checked first: a 5xx body can carry a 404.
+      if (isUnavailable(stderr)) {
+        throw new ForgeUnavailable(`glab api ${mrPath} failed: ${stderr}`);
+      }
       if (NOT_FOUND_RE.test(stderr)) {
         throw new PrNotFound(id);
       }
@@ -316,7 +385,7 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 
     }
     if (status === 'failed' || status === 'canceled') {
       const jobsPath = `projects/${enc}/pipelines/${pipeline.id}/jobs?scope[]=failed&per_page=100`;
-      const jobs = parseApi(jobsPath, glabOrThrow(apiArgs(jobsPath))) ?? [];
+      const jobs = parseApi(jobsPath, apiOutput(jobsPath)) ?? [];
       return {
         state: 'failure',
         url,
