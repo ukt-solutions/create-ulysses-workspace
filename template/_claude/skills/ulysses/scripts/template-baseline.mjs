@@ -368,7 +368,9 @@ export function writeBaseline(root, sourceDir, opts = {}) {
         // written before the mark, or whose .skip entry a pair's active file
         // does not match — nothing is carried: a hash match with that entry
         // is no evidence of a declined update.
-        const pair = existsSync(join(absRoot, rel)) ? { activeHash: hashBytes(readFileSync(activeFile)) } : null;
+        const pair = existsSync(join(absRoot, rel))
+          ? { activeHash: hashBytes(readFileSync(activeFile)) }
+          : null;
         const ruleBase = activatedRuleBase(previous, rel, active, pair);
         if (ruleBase === null) continue;
         oldHash = ruleBase.hash;

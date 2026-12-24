@@ -265,8 +265,10 @@ export function mergeTemplateFiles({ root, payload = null, baseline = null, out 
     // ancestor, and is never merged against. The pair is passed as
     // classification found it — the active file's hash, only with a .skip
     // installed beside it.
-    const ruleBase = activatedRuleBase(resolvedBaseline, entry.skip, entry.active,
-      entry.skipAlsoInstalled === true ? { activeHash: hashBytes(readFileSync(join(absRoot, entry.active))) } : null);
+    const pair = entry.skipAlsoInstalled === true
+      ? { activeHash: hashBytes(readFileSync(join(absRoot, entry.active))) }
+      : null;
+    const ruleBase = activatedRuleBase(resolvedBaseline, entry.skip, entry.active, pair);
     addSides(entry.active, {
       local: entry.active,
       base: ruleBase === null ? entry.skip : ruleBase.path,
