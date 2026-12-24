@@ -26,12 +26,14 @@ import {
   extractCanonicalVariants,
   selectCanonicalContent,
   renderCanonicalBody,
+} from './build-workspace-context.mjs';
+import {
   CANONICAL_RULE_PATH,
   LEGACY_CANONICAL_PATH,
   isGeneratedCanonical,
   canonicalPlacement,
   blockedCanonicalFix,
-} from './build-workspace-context.mjs';
+} from '../lib/canonical-rule.mjs';
 
 const NULL_SELECTION = {
   status: 'ok',
@@ -1900,6 +1902,30 @@ console.log('# the local-dev-environment rule describes how its file loads');
   assert(regenerateAll(root).every((a) => !a.content.includes('DEV_ENV_BODY')),
     'the import loads the file for this machine without publishing it to a catalog');
   cleanup(root);
+}
+
+// A workspace that edited the builder may keep its own through an update while
+// the scripts that import it are replaced (gh:315). So those may ask the
+// builder only for names it exported before canonical was a rule: any other
+// name stops the script at import, in that workspace alone.
+{
+  const LONG_EXPORTED = new Set([
+    'DEFAULT_CANONICAL_BUDGET', 'extractCanonicalVariants', 'readWorkspaceBudget', 'renderCanonicalBody',
+    'selectCanonicalContent', 'buildSharedIndex', 'renderSharedIndex', 'buildCanonical', 'renderCanonical',
+    'buildTeamMemberIndex', 'renderTeamMemberIndex', 'listTeamMembers', 'regenerateAll', 'fingerprint',
+    'readDescription', 'stripFrontmatter', 'gitIgnoredPaths', 'isLocalOnlyName', 'readIgnorePrefixes', 'isIgnored',
+  ]);
+  const here = dirname(fileURLToPath(import.meta.url));
+  let importers = 0;
+  for (const name of readdirSync(here).filter((f) => f.endsWith('.mjs') && !f.endsWith('.test.mjs'))) {
+    const text = readFileSync(join(here, name), 'utf8');
+    for (const [, names] of text.matchAll(/import\s*\{([^}]*)\}\s*from\s*'\.\/build-workspace-context\.mjs'/g)) {
+      importers++;
+      const unknown = names.split(',').map((n) => n.trim()).filter((n) => n && !LONG_EXPORTED.has(n));
+      assertEq(unknown, [], `${name} imports nothing an older builder lacks`);
+    }
+  }
+  assert(importers >= 2, 'the scripts that import the builder were found');
 }
 
 console.log('');

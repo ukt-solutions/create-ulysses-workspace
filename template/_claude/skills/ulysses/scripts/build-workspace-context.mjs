@@ -58,7 +58,6 @@ import {
   writeFileSync,
   readdirSync,
   statSync,
-  lstatSync,
   existsSync,
   realpathSync,
   mkdirSync,
@@ -67,6 +66,12 @@ import {
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  CANONICAL_RULE_PATH,
+  LEGACY_CANONICAL_PATH,
+  canonicalPlacement,
+  blockedCanonicalFix,
+} from '../lib/canonical-rule.mjs';
 import { parseSessionContent } from '../lib/session-frontmatter.mjs';
 import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
@@ -86,15 +91,6 @@ const TEAM_MEMBER_DIR = 'team-member';
 const INDEX_FILENAME = 'index.md';
 const CANONICAL_FILENAME = 'canonical.md';
 const IGNORE_FILENAME = '.indexignore';
-
-// Where canonical is written: among the rules, which load without an import.
-// Root-relative and posix, the way every other path here is reported.
-const CANONICAL_RULE_SEGMENTS = ['.claude', 'rules', CANONICAL_FILENAME];
-const LEGACY_CANONICAL_SEGMENTS = [WC_DIR, CANONICAL_FILENAME];
-export const CANONICAL_RULE_PATH = CANONICAL_RULE_SEGMENTS.join('/');
-// Where the builder wrote canonical before it was a rule. A CLAUDE.md that
-// imports it still loads it, so the file moves only once the rule is written.
-export const LEGACY_CANONICAL_PATH = LEGACY_CANONICAL_SEGMENTS.join('/');
 
 function parseArgs(argv) {
   const args = { mode: null, root: process.cwd() };
@@ -735,7 +731,7 @@ function regenerateAll(workspaceRoot) {
     measureBodyBytes: (resolved) => Buffer.byteLength(renderCanonicalBody(resolved), 'utf-8'),
   });
   out.push({
-    path: join(workspaceRoot, ...CANONICAL_RULE_SEGMENTS),
+    path: join(workspaceRoot, ...CANONICAL_RULE_PATH.split('/')),
     label: 'canonical.md',
     content: renderCanonical(resolvedItems, selection) + '\n',
     selection,
@@ -751,86 +747,6 @@ function regenerateAll(workspaceRoot) {
   }
 
   return out;
-}
-
-// ---------- where canonical sits ----------
-
-// How a generated canonical is told from a file of the workspace's own at the
-// same path. Every version of the generator has opened the file with this
-// line, under either folder; the frontmatter above it has varied (`type:
-// canonical`, once a `generated:` stamp, `budget:` and `status:` under a
-// budget), so the frontmatter proves nothing. Only the top of the file is
-// read: a rule that quotes the line further down describes the file and is
-// not it.
-const GENERATED_CANONICAL_HEADER = /^>\s*Auto-generated concatenation of\s+`(?:workspace-context\/)?shared\/locked\/\*\.md`/;
-const GENERATED_CANONICAL_SCAN_LINES = 20;
-
-/**
- * Whether the regular file at `absPath` is one this builder wrote: blank, or
- * carrying the generator's header near its top. False for everything else —
- * an absent path, a directory, a symbolic link (lstat, so wherever it
- * points), an unreadable file, or one of the workspace's own.
- */
-export function isGeneratedCanonical(absPath) {
-  let st;
-  try { st = lstatSync(absPath); } catch { return false; }
-  if (!st.isFile()) return false;
-  let text;
-  try { text = readFileSync(absPath, 'utf8'); } catch { return false; }
-  // A blank file holds nothing of anyone's, so writing over it loses nothing.
-  if (text.trim() === '') return true;
-  return text
-    .split(/\r?\n/, GENERATED_CANONICAL_SCAN_LINES)
-    .some((line) => GENERATED_CANONICAL_HEADER.test(line));
-}
-
-// What is said of a file in the way at each path: `reason` goes into the JSON
-// as it stands, and follows the path in every sentence that spells it out.
-const BLOCKED_CANONICAL = {
-  [CANONICAL_RULE_PATH]: {
-    reason: 'is the workspace\u0027s own file, not the generated canonical',
-    fix: 'rename it',
-  },
-  [LEGACY_CANONICAL_PATH]: {
-    reason: 'is a hand-written file, not the generated canonical',
-    fix: 'move it, or delete it if it is no longer wanted',
-  },
-};
-
-/**
- * Where canonical stands in the workspace at `workspaceRoot`:
- *   blocked  — [{ path, reason }], one for each of the rule's path and the old
- *              one that holds something this builder did not write. Nothing is
- *              ever written over either.
- *   leftover — the old path still holds a generated canonical. A CLAUDE.md
- *              that imports it loads it beside the rule wherever both exist,
- *              so --write deletes it once the rule is written.
- * A path is judged by lstat, so a symbolic link is a file in the way and is
- * never followed.
- */
-export function canonicalPlacement(workspaceRoot) {
-  const blocked = [];
-  let leftover = false;
-  for (const [rel, segments] of [
-    [CANONICAL_RULE_PATH, CANONICAL_RULE_SEGMENTS],
-    [LEGACY_CANONICAL_PATH, LEGACY_CANONICAL_SEGMENTS],
-  ]) {
-    const abs = join(workspaceRoot, ...segments);
-    let there = false;
-    try { lstatSync(abs); there = true; } catch { /* absent: nothing in the way */ }
-    if (!there) continue;
-    if (isGeneratedCanonical(abs)) {
-      if (rel === LEGACY_CANONICAL_PATH) leftover = true;
-      continue;
-    }
-    blocked.push({ path: rel, reason: BLOCKED_CANONICAL[rel].reason });
-  }
-  return { blocked, leftover };
-}
-
-/** What to do about a file `canonicalPlacement` reports as in the way. */
-export function blockedCanonicalFix(relPath) {
-  return BLOCKED_CANONICAL[relPath].fix;
 }
 
 /**
@@ -953,7 +869,7 @@ function main() {
     // Last, once the rule is on disk: until here the old file is what a
     // CLAUDE.md still importing it loads.
     if (placement !== null && placement.leftover) {
-      unlinkSync(join(args.root, ...LEGACY_CANONICAL_SEGMENTS));
+      unlinkSync(join(args.root, ...LEGACY_CANONICAL_PATH.split('/')));
       payload.removed = [LEGACY_CANONICAL_PATH];
     }
     process.stdout.write(JSON.stringify(payload) + '\n');

@@ -89,7 +89,7 @@ Report with version info from the manifest:
 
 When `moved` is non-empty, add one sentence: "This update moves Ulysses into a plugin at `.claude/skills/ulysses/`: {X} machinery files move, and {H} hook registrations in settings.json are retired." — `{X}` the `moved` entries, `{H}` the `retire` ones. It is the update from 0.29 to 0.30, and it runs once per workspace.
 
-If `new`, `updated`, `differs`, `config` (an entry with empty `added`/`workspaceOnly`/`changed` lists and no array elements to merge counts as empty), `deletedLocally`, `moved`, `removed`, and `implicitDefaults` are all empty, `hookMigration.retire` is too, and `activated` holds only `identical` and `localOnly` entries — none carrying `skipAlsoInstalled`, which Step 4 has an offer for — and `node .claude/skills/ulysses/scripts/build-workspace-context.mjs --check --root .` exits 0 or 2, report: "Workspace is up to date (template v{templateVersion}). No changes needed." (`localOnly` files are informational and `staleTests` may still be worth offering.) When that check exits 1, an earlier update stopped before the catalogs were rebuilt: go on, and Step 3's canonical and CLAUDE.md steps finish it.
+If `new`, `updated`, `differs`, `config` (an entry with empty `added`/`workspaceOnly`/`changed` lists and no array elements to merge counts as empty), `deletedLocally`, `moved`, `removed`, and `implicitDefaults` are all empty, `hookMigration.retire` is too, and `activated` holds only `identical` and `localOnly` entries — none carrying `skipAlsoInstalled`, which Step 4 has an offer for — and `node .claude/skills/ulysses/scripts/build-workspace-context.mjs --check --root .` exits 0 or 2, and `templateVersion` in `workspace.json` already equals the one in `{payload}/.manifest.json`, report: "Workspace is up to date (template v{templateVersion}). No changes needed." (`localOnly` files are informational and `staleTests` may still be worth offering.) When only the check or the version stands in the way, an earlier update stopped after its files were applied. Go on: Step 3's canonical and CLAUDE.md steps and Steps 4 and 5 finish it.
 
 ### Step 2b: Historical .gitignore safety check
 
@@ -232,6 +232,12 @@ Also handle these non-component files from the payload:
   ```
   The builder writes the canonical truths to `.claude/rules/canonical.md` and then deletes the copy older versions kept at `workspace-context/canonical.md`, so they load once throughout. The order matters: the merge below drops the old copy's import only when that copy is gone. Never run the payload's builder here. If the operator declined the update of the installed one, that older builder goes on writing the old copy, CLAUDE.md goes on importing it, and the two have to stay together.
 
+  An `@` import written inside a locked file is resolved from the generated file's folder, which this moves from `workspace-context/` to `.claude/rules/`. Look for them once:
+  ```bash
+  git grep -nE '(^|[[:space:]])@[^[:space:]]+[.]md' -- workspace-context/shared/locked
+  ```
+  Report each import it finds, not a mention in prose, and offer to rewrite its path so that it resolves from `.claude/rules/` (`@shared/x.md` becomes `@../../workspace-context/shared/x.md`). As before, such an import loads only in sessions started at the workspace root. Rebuild after a rewrite.
+
   `"status": "blocked"` with exit 1 means a file the builder did not write is in the way, named in `blocked`. It has moved nothing, and canonical still loads from where it did.
   - **`.claude/rules/canonical.md`** is a rule of the workspace's own. Ask "Your rule `canonical.md` sits where the canonical truths are now generated. Rename it to `{name}.md`? [Y/n]", proposing a name that fits its content. On yes, rename it with `git mv`, change a registry key that names it, and run the command again. On no, leave both files alone and say what that costs: canonical keeps loading from the old copy, which is no longer rebuilt until the rule is renamed, and Step 5 reports it.
   - **`workspace-context/canonical.md`** was written by hand. Show it and ask whether its content belongs in a file under `workspace-context/shared/locked/` or can go. Move or delete it on the operator's answer, then run the command again.
@@ -314,6 +320,7 @@ Run it from the payload for the same reason as the classifier in Step 2: the wor
 Present its report as the verification result. Git-state warnings are expected here — the update's commit hasn't landed yet (Step 7) — and the launcher's replaced `workspace-update` skill copy is reported as info while it matches the payload's. Missing `@local-only-*` imports are info too (machine-local files never appear inside the worktree). Delete the temp changed list afterwards.
 
 - Findings labeled `(from this update)` — caused by this update; fix before committing (usually a new skill missing from CLAUDE.md's list, or a stale catalog).
+- Where the operator kept an older builder in Step 3, the payload's audit judges the catalogs by the new one. It reports the canonical truths missing at `.claude/rules/canonical.md` and left over at `workspace-context/canonical.md`, and `index.md` stale, whatever the installed builder writes. Those are the cost of keeping it, not something to fix here: say so, and that taking the builder's update clears them.
 - Other findings — pre-existing; mention briefly.
 - If the audit found issue-severity findings, offer to walk through them with the full `/maintenance` skill. Warnings and infos alone need no follow-up.
 

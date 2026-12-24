@@ -85,6 +85,7 @@ For the **promote** actions, all of them together: the workspace root is the lau
    git -C '{worktree}' add workspace-context/ .claude/rules/canonical.md
    git -C '{worktree}' commit -m 'promote: {name}'
    ```
+   If the builder prints `"status": "blocked"`, stop before staging: a file it did not write sits where the canonical truths are generated, and its message says which one and what to do. Settle that with the operator, then run the block again.
 6. **Open the PR.** Write its body first to `{launcher-root}/workspace-scratchpad/promote-pr-{name}.md`: one line per promoted file, naming its source and where it landed, with why it was promoted. The scratchpad is gitignored, so the body never touches a branch.
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/task-pr.mjs" --create --root '{launcher-root}' --branch 'chore/promote-{name}' \

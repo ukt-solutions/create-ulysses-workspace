@@ -74,7 +74,7 @@ import {
   readForgeLogin,
 } from '../lib/team-roster.mjs';
 import { renderClaudeLocal, ensurePerUserIndex } from './generate-claude-local.mjs';
-import { CANONICAL_RULE_PATH } from './build-workspace-context.mjs';
+import { CANONICAL_RULE_PATH } from '../lib/canonical-rule.mjs';
 import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 function isMainModule(metaUrl) {

@@ -66,13 +66,15 @@ Notes meant for another chat are not drawer notes. The drawer is per-chat and ma
    node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --root '{launcher-root}' --add-task --chat '{chat}' --work-item '{workItem}' --branch '{branch}' --repo "."
    ```
 
-   Omit `--work-item` from the record line when the task has none — without a work item the entry is keyed by repo + branch. Edit the out-of-date files in `{workspace-worktree}`, rebuild the indexes when any is under `workspace-context/`, and commit them there as an ordinary `docs:` or `chore:` commit. Then copy each chosen drawer item to `{workspace-worktree}/workspace-context/shared/{item}` or `{workspace-worktree}/workspace-context/team-member/{user}/{item}` — ask which level; `shared/locked/` only if explicitly requested — keeping the filename and making sure the file carries a `description:` frontmatter (add one if the drawer item has none). Never write under `{launcher-root}/workspace-context/` at the launcher. Rebuild the indexes and commit once, and only when something is staged:
+   Omit `--work-item` from the record line when the task has none — without a work item the entry is keyed by repo + branch. Edit the out-of-date files in `{workspace-worktree}`, and commit them there as an ordinary `docs:` or `chore:` commit. When any is under `workspace-context/`, rebuild the catalogs before that commit and stage them with it, using the first two commands of the block below: the canonical truths are generated into `.claude/rules/canonical.md`, outside the folder you edited. Then copy each chosen drawer item to `{workspace-worktree}/workspace-context/shared/{item}` or `{workspace-worktree}/workspace-context/team-member/{user}/{item}` — ask which level; `shared/locked/` only if explicitly requested — keeping the filename and making sure the file carries a `description:` frontmatter (add one if the drawer item has none). Never write under `{launcher-root}/workspace-context/` at the launcher. Rebuild the indexes and commit once, and only when something is staged:
 
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/build-workspace-context.mjs" --write --root '{workspace-worktree}'
    git -C '{workspace-worktree}' add workspace-context/ .claude/rules/canonical.md
    git -C '{workspace-worktree}' diff --cached --quiet || git -C '{workspace-worktree}' commit -m 'context: promote durable thinking for {branch}'
    ```
+
+   If the builder prints `"status": "blocked"`, stop before staging: a file it did not write sits where the canonical truths are generated, and its message says which one and what to do. Settle that with the operator, then run the block again.
 
    The drawer is per-chat, so it survives task teardown — but it is machine-local and backed up nowhere, and this review, with the work fresh in mind, is the moment to decide what graduates. Items left behind are not lost, only unreviewed.
 

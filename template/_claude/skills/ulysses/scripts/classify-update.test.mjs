@@ -151,7 +151,7 @@ console.log('# classify-update');
     readFileSync(join(here, 'template-modifications.mjs'), 'utf8'),
   );
   mkdirSync(join(payload, '.claude', 'lib'), { recursive: true });
-  for (const f of ['session-frontmatter.mjs', 'registry-check.mjs', 'require-node.mjs', 'usage.mjs']) {
+  for (const f of ['canonical-rule.mjs', 'session-frontmatter.mjs', 'registry-check.mjs', 'require-node.mjs', 'usage.mjs']) {
     writeFileSync(
       join(payload, '.claude', 'lib', f),
       readFileSync(join(here, '..', 'lib', f), 'utf8'),
@@ -171,6 +171,7 @@ console.log('# classify-update');
   assertEq(
     parsed.new,
     [
+      '.claude/lib/canonical-rule.mjs',
       '.claude/lib/registry-check.mjs',
       '.claude/lib/require-node.mjs',
       '.claude/lib/session-frontmatter.mjs',

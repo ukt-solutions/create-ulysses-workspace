@@ -420,12 +420,12 @@ import {
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gitIgnoredPaths } from './build-workspace-context.mjs';
 import {
-  gitIgnoredPaths,
   isGeneratedCanonical,
   CANONICAL_RULE_PATH,
   LEGACY_CANONICAL_PATH,
-} from './build-workspace-context.mjs';
+} from '../lib/canonical-rule.mjs';
 import { compareVersions } from '../lib/registry-check.mjs';
 import {
   BASELINE_PATH,

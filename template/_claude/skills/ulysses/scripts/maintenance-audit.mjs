@@ -99,8 +99,8 @@
 //
 // Rather than re-implementing, the checks reuse the shipped helpers:
 // context-footprint.mjs (measure/readBudget/resolveImports) for sections 1
-// and 6, build-workspace-context.mjs (regenerateAll/fingerprint/
-// canonicalPlacement) for section 5, lib/freshness.mjs (refreshIfStale) for
+// and 6, build-workspace-context.mjs (regenerateAll/fingerprint) and
+// lib/canonical-rule.mjs for section 5, lib/freshness.mjs (refreshIfStale) for
 // section 7, and lib/team-roster.mjs for section 8 and the account checks.
 // Subprocesses run with an argv array: git throughout, gh once from its
 // config file for the account checks, and the forge CLI (gh or glab) once
@@ -148,11 +148,13 @@ import {
   gitIgnoredPaths,
   readIgnorePrefixes,
   isIgnored,
+} from './build-workspace-context.mjs';
+import {
   canonicalPlacement,
   blockedCanonicalFix,
   CANONICAL_RULE_PATH,
   LEGACY_CANONICAL_PATH,
-} from './build-workspace-context.mjs';
+} from '../lib/canonical-rule.mjs';
 import { hashBytes, readBaseline } from './template-baseline.mjs';
 import { readTemplateModifications } from './template-modifications.mjs';
 import { identityFor } from './write-identity.mjs';
@@ -1212,8 +1214,11 @@ export async function runAudit({
     // the old path is one too: beside the rule it is a second loading
     // wherever CLAUDE.md still imports it. Not while a file of the
     // workspace's own holds the rule's path, though: the old copy is then
-    // what loads canonical, and the builder leaves it there.
-    const placement = canonicalPlacement(absRoot);
+    // what loads canonical, and the builder leaves it there. Nor in a
+    // workspace that kept an older builder: that one writes the old path, and
+    // neither path is out of place there.
+    const buildsRule = artifacts.some((a) => toPosix(relative(absRoot, a.path)) === CANONICAL_RULE_PATH);
+    const placement = buildsRule ? canonicalPlacement(absRoot) : { blocked: [], leftover: false };
     const ruleBlocked = placement.blocked.some((entry) => entry.path === CANONICAL_RULE_PATH);
     for (const { path, reason } of placement.blocked) {
       add('auto-files', 'issue', path, `${path} ${reason} — ${blockedCanonicalFix(path)}, then ${REBUILD}`);
