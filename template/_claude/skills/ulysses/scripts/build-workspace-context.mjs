@@ -3,11 +3,29 @@
 //
 // One pass, three artifacts:
 //   workspace-context/index.md            — navigation surface (shared/ + shared/locked/)
-//   workspace-context/canonical.md        — full-content concat of shared/locked/*.md
+//   .claude/rules/canonical.md            — full-content concat of shared/locked/*.md
 //   workspace-context/team-member/{user}/index.md — per-user navigation
 //
 // Source of truth: the filesystem. Hand edits are overwritten on regeneration.
 // Gitignored files are excluded automatically. .indexignore adds prefix excludes.
+//
+// Canonical is a rule. An `@` import in the root CLAUDE.md is expanded only for
+// a session started at the root: its target lies outside the start folder of a
+// session opened in a project repo or one of its worktrees, and Claude Code
+// skips such an import without a word. A file in .claude/rules/ needs no
+// import, so canonical reaches those sessions the way the workspace's other
+// rules do. The indexes stay imports: they are navigation, read from the root.
+//
+// The builder once wrote canonical beside them, at workspace-context/canonical.md.
+// --write moves a copy still there: the rule is written first and the old file
+// deleted after. A CLAUDE.md that still imports the old file keeps the line
+// until the file is gone, so canonical never drops out of a session between
+// the two.
+//
+// Neither path is ever written over a file of the workspace's own. A rule
+// named canonical.md, or a hand-written workspace-context/canonical.md, stops
+// the canonical artifact: the other artifacts are still written, the file in
+// the way is named on stderr with what to do about it, and the exit code is 1.
 //
 // Canonical files honor an opt-in byte budget. Each locked file declares
 // `priority: critical | reference` in its frontmatter (default: critical).
@@ -22,16 +40,31 @@
 //   node build-workspace-context.mjs --write [--root <workspace-root>]
 //   node build-workspace-context.mjs --check [--root <workspace-root>]
 //
-// --write regenerates all three artifacts.
+// --write regenerates all three artifacts, creating .claude/rules/ when the
+// workspace has none. A workspace with no workspace-context/ has nothing to
+// build: --write writes nothing and --check is current.
+//
 // --check exit codes:
 //   0 — all artifacts current and canonical within budget
-//   1 — at least one artifact missing or stale (regenerate via --write)
+//   1 — at least one artifact missing or stale (regenerate via --write), or
+//       canonical still at its old path, or a file of the workspace's own at
+//       either path (the payload says which, under `leftover` and `blocked`)
 //   2 — artifacts current, but canonical body exceeds budget after trimming and stubbing
 //       (only reachable when a budget is set; off means nothing can exceed it)
 // Stale wins over over-budget when both apply.
 
-import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, realpathSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import {
+  readFileSync,
+  writeFileSync,
+  readdirSync,
+  statSync,
+  lstatSync,
+  existsSync,
+  realpathSync,
+  mkdirSync,
+  unlinkSync,
+} from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseSessionContent } from '../lib/session-frontmatter.mjs';
@@ -53,6 +86,15 @@ const TEAM_MEMBER_DIR = 'team-member';
 const INDEX_FILENAME = 'index.md';
 const CANONICAL_FILENAME = 'canonical.md';
 const IGNORE_FILENAME = '.indexignore';
+
+// Where canonical is written: among the rules, which load without an import.
+// Root-relative and posix, the way every other path here is reported.
+const CANONICAL_RULE_SEGMENTS = ['.claude', 'rules', CANONICAL_FILENAME];
+const LEGACY_CANONICAL_SEGMENTS = [WC_DIR, CANONICAL_FILENAME];
+export const CANONICAL_RULE_PATH = CANONICAL_RULE_SEGMENTS.join('/');
+// Where the builder wrote canonical before it was a rule. A CLAUDE.md that
+// imports it still loads it, so the file moves only once the rule is written.
+export const LEGACY_CANONICAL_PATH = LEGACY_CANONICAL_SEGMENTS.join('/');
 
 function parseArgs(argv) {
   const args = { mode: null, root: process.cwd() };
@@ -198,7 +240,7 @@ function renderSharedIndex(entries) {
   const locked = entries.filter((e) => e.isLocked);
   const other = entries.filter((e) => !e.isLocked);
   if (locked.length > 0) {
-    lines.push('## Canonical (in CLAUDE.md context verbatim)', '');
+    lines.push('## Canonical (loaded verbatim by .claude/rules/canonical.md)', '');
     for (const e of locked) lines.push(`- [${e.rel}](${e.rel}) — ${e.description}`);
     lines.push('');
   }
@@ -278,6 +320,10 @@ function collapseBlankLines(s) {
  * - `stub` — the entire body is replaced with a one-line breadcrumb pointing
  *   to the source file.
  *
+ * A breadcrumb names the source file from the workspace root. Canonical is a
+ * rule under .claude/, not a file beside shared/, so a path relative to its
+ * own folder would point at nothing.
+ *
  * Throws if markers are malformed (unmatched opener or nested opener).
  */
 export function extractCanonicalVariants({ name, rawContent }) {
@@ -289,7 +335,7 @@ export function extractCanonicalVariants({ name, rawContent }) {
 
   // trimmed: replace fenced spans with breadcrumb, collapse consecutive
   // breadcrumbs, then strip any remaining bare markers (defensive).
-  const breadcrumb = `> _Trimmed for canonical budget — see \`shared/locked/${name}.md\` for full content._\n`;
+  const breadcrumb = `> _Trimmed for canonical budget — see \`${WC_DIR}/${SHARED_DIR}/${LOCKED_DIR}/${name}.md\` for full content._\n`;
   let trimmed = body.replace(TRIM_BLOCK_RE, breadcrumb);
   // Collapse consecutive identical breadcrumb lines into one.
   const breadcrumbLine = breadcrumb.trimEnd();
@@ -299,7 +345,7 @@ export function extractCanonicalVariants({ name, rawContent }) {
   trimmed = trimmed.replace(ANY_MARKER_RE, '');
   trimmed = collapseBlankLines(trimmed).trimEnd();
 
-  const stub = `> _Dropped for canonical budget — see \`shared/locked/${name}.md\`._`;
+  const stub = `> _Dropped for canonical budget — see \`${WC_DIR}/${SHARED_DIR}/${LOCKED_DIR}/${name}.md\`._`;
 
   return { full, trimmed, stub };
 }
@@ -530,6 +576,14 @@ function summarizeSelection(selection) {
   return `over budget by ${selection.overBy} bytes`;
 }
 
+/**
+ * Render canonical whole: frontmatter, the title, the header line
+ * isGeneratedCanonical knows a generated file by, then the body. The source
+ * it names is spelled from the workspace root, since the file is read as a
+ * rule under .claude/ and no longer sits beside shared/. `selection` carries
+ * the budget as selectCanonicalContent reports it, or nothing; it is repeated
+ * in the frontmatter and under the header only while a budget is set.
+ */
 function renderCanonical(resolvedItems, selection) {
   const showBudget = selection && selection.budgetBytes !== null && selection.budgetBytes !== undefined;
   const fmLines = ['---', 'type: canonical'];
@@ -543,7 +597,7 @@ function renderCanonical(resolvedItems, selection) {
     ...fmLines,
     '# workspace-context — canonical truths',
     '',
-    '> Auto-generated concatenation of `shared/locked/*.md`. Hand edits will be overwritten — update source files instead.',
+    '> Auto-generated concatenation of `workspace-context/shared/locked/*.md`. Hand edits will be overwritten — update source files instead.',
   ];
   if (showBudget) {
     lines.push(
@@ -644,6 +698,14 @@ function fingerprint(content) {
     .join('\n');
 }
 
+/**
+ * Every artifact --write writes, in the order it writes them: the shared
+ * index, canonical, then one index per team-member/ folder. `path` is
+ * absolute and `label` is the name the payloads and the findings use; the
+ * canonical artifact alone carries `selection`. A workspace with no
+ * workspace-context/ yields none — there is nothing to build, and no
+ * canonical to move.
+ */
 function regenerateAll(workspaceRoot) {
   const wcRoot = join(workspaceRoot, WC_DIR);
   if (!existsSync(wcRoot)) return [];
@@ -673,7 +735,7 @@ function regenerateAll(workspaceRoot) {
     measureBodyBytes: (resolved) => Buffer.byteLength(renderCanonicalBody(resolved), 'utf-8'),
   });
   out.push({
-    path: join(wcRoot, CANONICAL_FILENAME),
+    path: join(workspaceRoot, ...CANONICAL_RULE_SEGMENTS),
     label: 'canonical.md',
     content: renderCanonical(resolvedItems, selection) + '\n',
     selection,
@@ -691,29 +753,136 @@ function regenerateAll(workspaceRoot) {
   return out;
 }
 
+// ---------- where canonical sits ----------
+
+// How a generated canonical is told from a file of the workspace's own at the
+// same path. Every version of the generator has opened the file with this
+// line, under either folder; the frontmatter above it has varied (`type:
+// canonical`, once a `generated:` stamp, `budget:` and `status:` under a
+// budget), so the frontmatter proves nothing. Only the top of the file is
+// read: a rule that quotes the line further down describes the file and is
+// not it.
+const GENERATED_CANONICAL_HEADER = /^>\s*Auto-generated concatenation of\s+`(?:workspace-context\/)?shared\/locked\/\*\.md`/;
+const GENERATED_CANONICAL_SCAN_LINES = 20;
+
+/**
+ * Whether the regular file at `absPath` is one this builder wrote: blank, or
+ * carrying the generator's header near its top. False for everything else —
+ * an absent path, a directory, a symbolic link (lstat, so wherever it
+ * points), an unreadable file, or one of the workspace's own.
+ */
+export function isGeneratedCanonical(absPath) {
+  let st;
+  try { st = lstatSync(absPath); } catch { return false; }
+  if (!st.isFile()) return false;
+  let text;
+  try { text = readFileSync(absPath, 'utf8'); } catch { return false; }
+  // A blank file holds nothing of anyone's, so writing over it loses nothing.
+  if (text.trim() === '') return true;
+  return text
+    .split(/\r?\n/, GENERATED_CANONICAL_SCAN_LINES)
+    .some((line) => GENERATED_CANONICAL_HEADER.test(line));
+}
+
+// What is said of a file in the way at each path: `reason` goes into the JSON
+// as it stands, and follows the path in every sentence that spells it out.
+const BLOCKED_CANONICAL = {
+  [CANONICAL_RULE_PATH]: {
+    reason: 'is the workspace\u0027s own file, not the generated canonical',
+    fix: 'rename it',
+  },
+  [LEGACY_CANONICAL_PATH]: {
+    reason: 'is a hand-written file, not the generated canonical',
+    fix: 'move it, or delete it if it is no longer wanted',
+  },
+};
+
+/**
+ * Where canonical stands in the workspace at `workspaceRoot`:
+ *   blocked  — [{ path, reason }], one for each of the rule's path and the old
+ *              one that holds something this builder did not write. Nothing is
+ *              ever written over either.
+ *   leftover — the old path still holds a generated canonical. A CLAUDE.md
+ *              that imports it loads it beside the rule wherever both exist,
+ *              so --write deletes it once the rule is written.
+ * A path is judged by lstat, so a symbolic link is a file in the way and is
+ * never followed.
+ */
+export function canonicalPlacement(workspaceRoot) {
+  const blocked = [];
+  let leftover = false;
+  for (const [rel, segments] of [
+    [CANONICAL_RULE_PATH, CANONICAL_RULE_SEGMENTS],
+    [LEGACY_CANONICAL_PATH, LEGACY_CANONICAL_SEGMENTS],
+  ]) {
+    const abs = join(workspaceRoot, ...segments);
+    let there = false;
+    try { lstatSync(abs); there = true; } catch { /* absent: nothing in the way */ }
+    if (!there) continue;
+    if (isGeneratedCanonical(abs)) {
+      if (rel === LEGACY_CANONICAL_PATH) leftover = true;
+      continue;
+    }
+    blocked.push({ path: rel, reason: BLOCKED_CANONICAL[rel].reason });
+  }
+  return { blocked, leftover };
+}
+
+/** What to do about a file `canonicalPlacement` reports as in the way. */
+export function blockedCanonicalFix(relPath) {
+  return BLOCKED_CANONICAL[relPath].fix;
+}
+
+/**
+ * Say on stderr what stopped the canonical artifact and what to do, in the
+ * words the JSON on stdout names: one line per file in the way.
+ */
+function explainBlocked(blocked) {
+  const lines = blocked.map(({ path, reason }) =>
+    `build-workspace-context: ${path} ${reason} — ${blockedCanonicalFix(path)}, then run --write again`);
+  lines.push(`The canonical artifact was not written: nothing was written to ${CANONICAL_RULE_PATH}, and ${LEGACY_CANONICAL_PATH} was left as it is.`);
+  process.stderr.write(lines.join('\n') + '\n');
+}
+
 /**
  * CLI entry point.
  *
  * Exit codes for `--check`:
- *   0 — all artifacts current and canonical body is within budget.
- *   1 — at least one artifact is missing or stale on disk. Run `--write`.
+ *   0 — all artifacts current, canonical within budget, and neither of its
+ *       paths unsettled.
+ *   1 — at least one artifact is missing or stale on disk; or canonical is
+ *       still at its old path (`leftover`); or a file of the workspace's own
+ *       sits at either path (`blocked`). Run `--write` — after moving the
+ *       file named, for the last.
  *   2 — artifacts are current but canonical body exceeds budget after
  *       trimming and stubbing eligible reference files (only reachable when
  *       a budget is set — off means nothing can exceed it). Triage via
- *       `/maintenance cleanup`. If both stale and over-budget, exit 1.
+ *       `/maintenance cleanup`. If stale and over-budget, exit 1.
  *
- * `--write` always exits 0 on successful regeneration; over-budget is
- * surfaced as a stderr warning during selection but does not block the write.
+ * `--write` exits 0 after regenerating, and 1 with `status: "blocked"` when
+ * a file of the workspace's own sits at either canonical path: the indexes
+ * are still written, and stderr says which file is in the way and what to do.
+ * Over-budget is surfaced as a stderr warning during selection but does not
+ * block the write.
  */
 function main() {
   const args = parseArgs(process.argv);
   const artifacts = regenerateAll(args.root);
+  // Null where the workspace has no canonical artifact: with no
+  // workspace-context/ there is nothing to build and nothing to move.
+  const canonical = artifacts.find((a) => a.label === 'canonical.md') ?? null;
+  const placement = canonical === null ? null : canonicalPlacement(args.root);
+  const ruleBlocked = placement !== null
+    && placement.blocked.some((entry) => entry.path === CANONICAL_RULE_PATH);
 
   if (args.mode === 'check') {
     const stale = [];
     const missing = [];
     const regenerable = [];
     for (const a of artifacts) {
+      // A file of the workspace's own at the rule's path is no artifact gone
+      // missing or drifted. It is in the way, and `blocked` says so once.
+      if (a === canonical && ruleBlocked) continue;
       if (!existsSync(a.path)) {
         // Per-user indexes are gitignored (gh:132): absent is the normal state
         // on a fresh checkout, not a staleness failure. Reporting them as
@@ -727,8 +896,7 @@ function main() {
       if (fingerprint(onDisk) !== fingerprint(a.content)) stale.push(a.label);
     }
 
-    const canonicalArtifact = artifacts.find((a) => a.label === 'canonical.md');
-    const sel = canonicalArtifact ? canonicalArtifact.selection : null;
+    const sel = canonical === null ? null : canonical.selection;
     const canonicalBlock = sel ? {
       budget: sel.budgetBytes,
       current: sel.currentBytes,
@@ -737,8 +905,11 @@ function main() {
       trimmedFiles: sel.trimmedFiles,
       stubbedFiles: sel.stubbedFiles,
     } : null;
+    // Canonical still at its old path, or a file in the way of either, is as
+    // much a reason to run --write as a stale artifact is.
+    const unsettled = placement !== null && (placement.leftover || placement.blocked.length > 0);
 
-    if (missing.length === 0 && stale.length === 0) {
+    if (missing.length === 0 && stale.length === 0 && !unsettled) {
       const overBudget = sel && sel.status === 'over-budget';
       const payload = { status: 'current', missing: [], stale: [] };
       if (regenerable.length) payload.regenerable = regenerable;
@@ -749,6 +920,8 @@ function main() {
     }
 
     const payload = { status: 'stale', missing, stale };
+    if (placement !== null && placement.leftover) payload.leftover = [LEGACY_CANONICAL_PATH];
+    if (placement !== null && placement.blocked.length > 0) payload.blocked = placement.blocked;
     if (regenerable.length) payload.regenerable = regenerable;
     if (canonicalBlock) payload.canonical = canonicalBlock;
     process.stdout.write(JSON.stringify(payload) + '\n');
@@ -756,10 +929,34 @@ function main() {
   }
 
   if (args.mode === 'write') {
-    for (const a of artifacts) writeFileSync(a.path, a.content);
-    process.stdout.write(
-      JSON.stringify({ status: 'written', artifacts: artifacts.map((a) => a.label) }) + '\n',
-    );
+    const written = [];
+    if (placement !== null && placement.blocked.length > 0) {
+      // The indexes are the indexes, whatever sits at either canonical path.
+      for (const a of artifacts) {
+        if (a === canonical) continue;
+        writeFileSync(a.path, a.content);
+        written.push(a.label);
+      }
+      process.stdout.write(
+        JSON.stringify({ status: 'blocked', artifacts: written, blocked: placement.blocked }) + '\n',
+      );
+      explainBlocked(placement.blocked);
+      process.exit(1);
+    }
+
+    if (canonical !== null) mkdirSync(dirname(canonical.path), { recursive: true });
+    for (const a of artifacts) {
+      writeFileSync(a.path, a.content);
+      written.push(a.label);
+    }
+    const payload = { status: 'written', artifacts: written };
+    // Last, once the rule is on disk: until here the old file is what a
+    // CLAUDE.md still importing it loads.
+    if (placement !== null && placement.leftover) {
+      unlinkSync(join(args.root, ...LEGACY_CANONICAL_SEGMENTS));
+      payload.removed = [LEGACY_CANONICAL_PATH];
+    }
+    process.stdout.write(JSON.stringify(payload) + '\n');
     process.exit(0);
   }
 }
