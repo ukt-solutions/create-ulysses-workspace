@@ -1000,7 +1000,7 @@ console.log('# classify-update');
       clean(root);
     }
 
-    // Only under the active name: the rule\'s, with no skipReason beside it.
+    // Only under the active name: the rule's, with no skipReason beside it.
     {
       const root = setupPair({ active: OURS, stray: OURS_IN_SKIP });
       registry(root, { 'rules/optional.md': RULE_REASON });
@@ -1009,10 +1009,10 @@ console.log('# classify-update');
       clean(root);
     }
 
-    // Staleness is each key\'s own. A stray already at the payload\'s .skip
+    // Staleness is each key's own. A stray already at the payload's .skip
     // has lost the edit its reason describes, while the active rule keeps
     // its own: the one entry is offered for removal, and the other is not
-    // shown as the active rule\'s reason in the same run.
+    // shown as the active rule's reason in the same run.
     {
       const root = setupPair({ active: OURS, stray: V2 });
       registry(root, { 'rules/optional.md': RULE_REASON, 'rules/optional.md.skip': SKIP_REASON });
