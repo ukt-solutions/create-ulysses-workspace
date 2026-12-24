@@ -4,7 +4,7 @@ Maintain a local-only document at `workspace-context/shared/locked/local-only-de
 
 ## How Claude Sees It
 
-Where the file sits does not load it. `build-workspace-context.mjs` leaves gitignored files out of `canonical.md` and the indexes, and the session-start and subagent-start hooks skip them too, so a `local-only-` file under `shared/locked/` reaches neither the session nor its subagents on its own. The filter is deliberate: it is what keeps a private note out of the committed catalogs.
+Where the file sits does not load it. `build-workspace-context.mjs` leaves gitignored files out of the generated `canonical.md` rule and the indexes, and the session-start and subagent-start hooks skip them too, so a `local-only-` file under `shared/locked/` reaches neither the session nor its subagents on its own. The filter is deliberate: it is what keeps a private note out of the committed catalogs.
 
 To have Claude read it in every session, import it by name. Add this line to `CLAUDE.md`, as the template does for its own machine-local banner (`@local-only-template-freshness.md`):
 

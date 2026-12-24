@@ -10,10 +10,10 @@ All paths are relative to the workspace root. Work has one lifecycle: **task** �
 | `repos/{repo}/.claude/worktrees/{slug}/` | Task worktree for a project repo (`{slug}` = branch with `/` → `-`) | No |
 | `.claude/worktrees/{slug}/` | Task worktree for the workspace repo (`--repo .`) — Claude Code's native worktree location; the two converge | No |
 | `workspace-context/` | Team knowledge: `shared/` (ephemerals), `shared/locked/` (canonical truths), `team-member/{user}/` (per-user) | Yes |
-| `workspace-context/index.md`, `canonical.md` | Auto-generated catalogs (`canonical.md` = verbatim `shared/locked/`; `.indexignore` excludes paths) — regenerate with `build-workspace-context.mjs`, never hand-edit | Yes |
+| `workspace-context/index.md`, `.claude/rules/canonical.md` | Auto-generated catalogs (`canonical.md` = verbatim `shared/locked/`, placed among the rules so that it loads below the root too; `.indexignore` excludes paths) — regenerate with `build-workspace-context.mjs`, never hand-edit | Yes |
 | `workspace-context/team-member/{user}/index.md` | The per-user slice of that catalog — gitignored: generated per machine, so a tracked copy would conflict across users; the personal files beside it stay tracked | No |
 | `workspace-scratchpad/` | Machine-local, regenerable: session log, hook debug output, chat records `chats/{chat}.json`, chat drawers `chats/{chat}/` (designs, plans, braindumps, research in progress) | No |
-| `CLAUDE.md`, `CLAUDE.local.md`, `.claude/` | Launcher prompt (imports `canonical.md` + `index.md`); per-user prompt; `rules/`, `settings.json`, and the workspace's own skills under `skills/` | All but `CLAUDE.local.md`, `settings.local.json`, and `.claude/worktrees/` |
+| `CLAUDE.md`, `CLAUDE.local.md`, `.claude/` | Launcher prompt (imports `index.md`); per-user prompt; `rules/`, `settings.json`, and the workspace's own skills under `skills/` | All but `CLAUDE.local.md`, `settings.local.json`, and `.claude/worktrees/` |
 | `.claude/skills/ulysses/` | The Ulysses plugin (`.claude-plugin/plugin.json`) — the template's machinery: `skills/`, `agents/`, `hooks/` with their `hooks.json` registration, `scripts/`, `lib/` and `recipes/`. Skills resolve by bare name (`/start-work`); the Skill tool and dispatches use the namespaced form (`ulysses:researcher`) | Yes |
 
 ## Workspace-Context Levels
@@ -24,7 +24,7 @@ All paths are relative to the workspace root. Work has one lifecycle: **task** �
 | Shared | `shared/` | Team-visible ephemerals | Explicit `--scope shared` or `/promote` |
 | Canonical | `shared/locked/` | Promoted truths — conventions, discipline, status | `/promote` (locked target) |
 
-Canonical loads verbatim into every session (`CLAUDE.md` → `@workspace-context/canonical.md`); personal only for the active user (`CLAUDE.local.md`). Inflight work state — the chat drawer — never lives in `workspace-context/`: that is for knowledge that outlives any single effort.
+Canonical loads verbatim into every session, as the generated rule `.claude/rules/canonical.md`; personal only for the active user (`CLAUDE.local.md`). Inflight work state — the chat drawer — never lives in `workspace-context/`: that is for knowledge that outlives any single effort.
 
 ## Dynamic context loading (hooks)
 
@@ -70,7 +70,7 @@ Before editing an unfamiliar codebase, map the affected surface first — typica
 
 ## Launching Claude inside a worktree
 
-A git worktree is a context boundary: `CLAUDE.md` discovery stops at the worktree's root, and gitignored content (`repos/`, `local-only-*`, `workspace-scratchpad/`) is absent from it. So a chat launched inside a project worktree — a task's `repos/{repo}/.claude/worktrees/{slug}/` — sees only that repo's own `CLAUDE.md`, not the workspace conventions or hooks. Keep the chat at the workspace root and reach worktrees by path; launch inside one only for deliberately isolated, repo-only work.
+Claude Code reads `CLAUDE.md`, `CLAUDE.local.md` and `.claude/rules/` from the start folder and every folder above it. So a chat launched in a project repo or its task worktree (`repos/{repo}/.claude/worktrees/{slug}/`) gets that repo's own files plus the workspace root's, canonical truths included. It does not get the workspace-context indexes: they are `@` imports from outside its start folder, which Claude Code skips unless external imports were approved for that clone. Nor does it load the Ulysses plugin, so it has no workspace hooks, commands or agents. Gitignored content (`repos/`, `local-only-*`, `workspace-scratchpad/`) is not in a worktree. Keep the chat at the workspace root and reach worktrees by path; launch inside one only for deliberately isolated, repo-only work.
 
 ## Grep vs LSP
 

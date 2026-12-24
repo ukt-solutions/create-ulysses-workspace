@@ -70,7 +70,7 @@ Notes meant for another chat are not drawer notes. The drawer is per-chat and ma
 
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/build-workspace-context.mjs" --write --root '{workspace-worktree}'
-   git -C '{workspace-worktree}' add workspace-context/
+   git -C '{workspace-worktree}' add workspace-context/ .claude/rules/canonical.md
    git -C '{workspace-worktree}' diff --cached --quiet || git -C '{workspace-worktree}' commit -m 'context: promote durable thinking for {branch}'
    ```
 

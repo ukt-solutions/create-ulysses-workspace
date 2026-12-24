@@ -82,7 +82,7 @@ For the **promote** actions, all of them together: the workspace root is the lau
 5. **Regenerate the catalogs, then commit inside the worktree.** The commit runs against the worktree with `-C`: from the workspace root, `git add` cannot reach a path under `.claude/worktrees/`, which the launcher's `.gitignore` covers.
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/build-workspace-context.mjs" --write --root '{worktree}'
-   git -C '{worktree}' add workspace-context/
+   git -C '{worktree}' add workspace-context/ .claude/rules/canonical.md
    git -C '{worktree}' commit -m 'promote: {name}'
    ```
 6. **Open the PR.** Write its body first to `{launcher-root}/workspace-scratchpad/promote-pr-{name}.md`: one line per promoted file, naming its source and where it landed, with why it was promoted. The scratchpad is gitignored, so the body never touches a branch.

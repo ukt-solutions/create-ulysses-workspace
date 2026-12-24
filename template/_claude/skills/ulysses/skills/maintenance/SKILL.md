@@ -27,7 +27,7 @@ The report prints one block per section — ✓ ok lines, ✗ issues, ⚠ warnin
 Sections 1–8 below explain what the script checks, so its findings can be interpreted. Each also names what it does not carry — those residual checks Claude performs alongside the script run.
 
 ### 1. Cross-reference consistency
-The script checks the CLAUDE.md skill list against `.claude/skills/` in both directions, and walks CLAUDE.md's `@`-import graph for dangling imports. A missing `local-only-*` file is info, not an issue — expected on machines that never generated it. So is a missing `CODEBASE.md` whose include outlived it: the next `/workspace-update` drops the include.
+The script checks the CLAUDE.md skill list against `.claude/skills/` in both directions, and walks CLAUDE.md's `@`-import graph for dangling imports. A missing `local-only-*` file is info, not an issue — expected on machines that never generated it. So is a missing `CODEBASE.md` whose include outlived it: the next `/workspace-update` drops the include. An `@workspace-context/canonical.md` line left in CLAUDE.md is info too: the canonical truths load from `.claude/rules/canonical.md`, and the line loads nothing.
 
 Semantic drift between context files — one saying "2 mandatory rules" when there are now 4, or two files contradicting each other — is not mechanically decidable; cleanup step 11's reconciliation covers it.
 
@@ -74,9 +74,11 @@ The remaining worktree-level checks are not carried by the script; perform them 
   - **Merged but never completed** — a recorded task branch that already merged. Judge merged-ness by the forge's merged PRs for that repo, matching on head branch — never `git branch --merged`, which a squash merge (never an ancestor) silently misses. `/complete-work` never ran. Suggest running `/complete-work` for that branch (detection from the chat record finds it).
 
 ### 5. Workspace-context auto-file integrity
-The script regenerates `workspace-context/index.md`, `canonical.md`, and each `workspace-context/team-member/{user}/index.md` in memory and compares fingerprints — the same semantics as `build-workspace-context.mjs --check`:
+The script regenerates `workspace-context/index.md`, `.claude/rules/canonical.md`, and each `workspace-context/team-member/{user}/index.md` in memory and compares fingerprints — the same semantics as `build-workspace-context.mjs --check`:
 - Missing or stale artifact → issue; regenerate with `node "${CLAUDE_PLUGIN_ROOT}/scripts/build-workspace-context.mjs" --write --root .`
 - A missing gitignored per-user index → info (regenerated per machine, the normal fresh-checkout state)
+- A `workspace-context/canonical.md` still on disk → issue: it is the old place of the generated file, and it loads canonical a second time wherever CLAUDE.md imports it. The same `--write` removes it
+- A `.claude/rules/canonical.md` the builder did not write → issue: the builder never overwrites it, so canonical cannot be generated. Offer to rename that rule, then regenerate
 - Canonical body over budget after trim and stub → warning, deferred to cleanup triage
 - Trimmed or stubbed but within budget → info
 
