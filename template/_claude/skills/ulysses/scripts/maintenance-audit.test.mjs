@@ -1049,6 +1049,17 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
   assertEq(oursResult.summary.exitCode, 1, 'a file in the way exits 1');
   cleanup(ours);
 
+  // The same rule with the generated copy still at the old path, where the
+  // builder leaves it: that copy is what loads canonical, so it is not
+  // reported as a second loading, nor --write offered as its cure.
+  const oursAndOld = makeWorkspace({}, (r) => {
+    writeFileSync(rulePath(r), '# Canonical\n\nOur own rules, by hand.\n');
+    writeFileSync(oldCanonicalPath(r), EARLY_CANONICAL);
+  });
+  assertEq(bySection(await audit(oursAndOld), 'auto-files').map((f) => [f.severity, f.file]), [['issue', RULE]],
+    'only the rule in the way is reported while the old copy still loads canonical');
+  cleanup(oursAndOld);
+
   // A hand-written file at the old path.
   const written = makeWorkspace({}, (r) => {
     writeFileSync(oldCanonicalPath(r), 'Our own notes on what is canonical here.\n');

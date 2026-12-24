@@ -1209,17 +1209,19 @@ export async function runAudit({
     // Where canonical stands, as build-workspace-context.mjs --check reads it.
     // A file of the workspace's own at either path is an issue on its own
     // path, and is no catalog gone missing or drifted. A generated copy at
-    // the old path is one too: the rule is what loads canonical now, so the
-    // copy is a second loading wherever CLAUDE.md still imports it.
+    // the old path is one too: beside the rule it is a second loading
+    // wherever CLAUDE.md still imports it. Not while a file of the
+    // workspace's own holds the rule's path, though: the old copy is then
+    // what loads canonical, and the builder leaves it there.
     const placement = canonicalPlacement(absRoot);
     const ruleBlocked = placement.blocked.some((entry) => entry.path === CANONICAL_RULE_PATH);
     for (const { path, reason } of placement.blocked) {
       add('auto-files', 'issue', path, `${path} ${reason} — ${blockedCanonicalFix(path)}, then ${REBUILD}`);
     }
-    if (placement.leftover) {
+    if (placement.leftover && !ruleBlocked) {
       add('auto-files', 'issue', LEGACY_CANONICAL_PATH,
         `is the generated canonical at its old path: canonical is generated at ${CANONICAL_RULE_PATH} now, `
-        + `and wherever CLAUDE.md still imports this file it loads a second time — ${REBUILD}`);
+        + `and beside the rule this copy loads a second time wherever CLAUDE.md still imports it — ${REBUILD}`);
     }
     for (const a of artifacts) {
       const rel = toPosix(relative(absRoot, a.path));
