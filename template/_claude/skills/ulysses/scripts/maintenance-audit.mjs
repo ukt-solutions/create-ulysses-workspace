@@ -9,7 +9,8 @@
 //
 //   1. cross-reference  — skills vs the CLAUDE.md skill list (both
 //                         directions), dangling @-imports in CLAUDE.md's
-//                         import graph
+//                         import graph, and an import of the canonical the
+//                         builder has moved to a rule, which loads nothing
 //   2. frontmatter      — live workspace-context/*.md parse, reference live
 //                         branches/repos, and are not stale. Historical
 //                         material (paths the indexer's .indexignore
@@ -61,8 +62,15 @@
 //                         idle over an hour, chat-record claims (unreadable
 //                         records block removal) — also exposed as
 //                         summary.agentWorktrees for --json
-//   5. auto-files       — workspace-context catalogs current (the same
-//                         semantics as build-workspace-context.mjs --check)
+//   5. auto-files       — workspace-context catalogs current, and canonical
+//                         where the builder writes it: a rule under
+//                         .claude/rules/. A generated copy still at its old
+//                         path, workspace-context/canonical.md, is an issue:
+//                         a CLAUDE.md that still imports it loads canonical a
+//                         second time. So is a file of the workspace's own at
+//                         either path, which the builder refuses to write
+//                         over. (The same semantics as
+//                         build-workspace-context.mjs --check.)
 //   6. budget           — always-loaded context within
 //                         workspace.alwaysLoadedBudgetBytes
 //   7. freshness        — template version vs the npm registry: an outdated
@@ -91,12 +99,12 @@
 //
 // Rather than re-implementing, the checks reuse the shipped helpers:
 // context-footprint.mjs (measure/readBudget/resolveImports) for sections 1
-// and 6, build-workspace-context.mjs (regenerateAll/fingerprint) for section
-// 5, lib/freshness.mjs (refreshIfStale) for section 7, lib/team-roster.mjs
-// for section 8 and the account checks. Subprocesses run with an argv array:
-// git throughout, gh once from its config file for the account checks, and
-// the forge CLI (gh or glab) once over the network, for section 8's login
-// lookup.
+// and 6, build-workspace-context.mjs (regenerateAll/fingerprint/
+// canonicalPlacement) for section 5, lib/freshness.mjs (refreshIfStale) for
+// section 7, and lib/team-roster.mjs for section 8 and the account checks.
+// Subprocesses run with an argv array: git throughout, gh once from its
+// config file for the account checks, and the forge CLI (gh or glab) once
+// over the network, for section 8's login lookup.
 //
 // Two checks use the network, and --offline skips both. Section 7 asks the
 // npm registry, and refreshIfStale also rewrites the
@@ -140,6 +148,10 @@ import {
   gitIgnoredPaths,
   readIgnorePrefixes,
   isIgnored,
+  canonicalPlacement,
+  blockedCanonicalFix,
+  CANONICAL_RULE_PATH,
+  LEGACY_CANONICAL_PATH,
 } from './build-workspace-context.mjs';
 import { hashBytes, readBaseline } from './template-baseline.mjs';
 import { readTemplateModifications } from './template-modifications.mjs';
@@ -198,11 +210,17 @@ function toRootRelative(absRoot, value) {
   return rel.startsWith('..') ? toPosix(value) : toPosix(rel);
 }
 
+// An import of a generated catalog: section 5 is what reports it missing or
+// stale, so section 1 does not also call it a dangling reference.
 function isAutoFileRel(rel, wcDir) {
   return rel === `${wcDir}/index.md`
     || rel === `${wcDir}/canonical.md`
+    || rel === CANONICAL_RULE_PATH
     || new RegExp(`^${wcDir}/team-member/[^/]+/index\\.md$`).test(rel);
 }
+
+// How to say "run the builder" in a finding, by where a workspace reaches it.
+const REBUILD = 'run node .claude/skills/ulysses/scripts/build-workspace-context.mjs --write';
 
 /**
  * The hooks this template ships, by name — the name a workspace.json
@@ -693,6 +711,13 @@ export async function runAudit({
         add('cross-reference', 'info', 'CLAUDE.md', `@${posix} is absent — machine-local, expected on other machines`, { noFromUpdate: true });
       } else if (posix === 'CODEBASE.md') {
         add('cross-reference', 'info', 'CLAUDE.md', '@CODEBASE.md is absent — the next /workspace-update drops the include, or codebase-map.mjs --write regenerates the map');
+      } else if (posix === LEGACY_CANONICAL_PATH) {
+        // The builder writes canonical as a rule and deletes this file, so
+        // the line includes nothing. It stays a while: an update drops an
+        // include only once its target is gone, so it is the update after
+        // the one that moved the file that drops this one.
+        add('cross-reference', 'info', 'CLAUDE.md',
+          `@${posix} loads nothing — canonical is generated at ${CANONICAL_RULE_PATH} now and loads from there; the next /workspace-update offers to drop this line`);
       } else if (isAutoFileRel(posix, wcDir)) {
         continue; // section 5 owns the auto-generated artifacts
       } else {
@@ -1181,8 +1206,24 @@ export async function runAudit({
       return;
     }
     if (artifacts.length === 0) return; // a missing wcDir is section 3's finding
+    // Where canonical stands, as build-workspace-context.mjs --check reads it.
+    // A file of the workspace's own at either path is an issue on its own
+    // path, and is no catalog gone missing or drifted. A generated copy at
+    // the old path is one too: the rule is what loads canonical now, so the
+    // copy is a second loading wherever CLAUDE.md still imports it.
+    const placement = canonicalPlacement(absRoot);
+    const ruleBlocked = placement.blocked.some((entry) => entry.path === CANONICAL_RULE_PATH);
+    for (const { path, reason } of placement.blocked) {
+      add('auto-files', 'issue', path, `${path} ${reason} — ${blockedCanonicalFix(path)}, then ${REBUILD}`);
+    }
+    if (placement.leftover) {
+      add('auto-files', 'issue', LEGACY_CANONICAL_PATH,
+        `is the generated canonical at its old path: canonical is generated at ${CANONICAL_RULE_PATH} now, `
+        + `and wherever CLAUDE.md still imports this file it loads a second time — ${REBUILD}`);
+    }
     for (const a of artifacts) {
       const rel = toPosix(relative(absRoot, a.path));
+      if (rel === CANONICAL_RULE_PATH && ruleBlocked) continue;
       if (!existsSync(a.path)) {
         // Mirrors build-workspace-context --check: a gitignored artifact
         // (per-user indexes) is regenerated per machine, so its absence is
@@ -1193,23 +1234,21 @@ export async function runAudit({
         if (gitignored) {
           add('auto-files', 'info', rel, `${a.label} is absent — gitignored, regenerated on demand`);
         } else {
-          add('auto-files', 'issue', rel,
-            `${a.label} is missing — run node .claude/skills/ulysses/scripts/build-workspace-context.mjs --write`);
+          add('auto-files', 'issue', rel, `${a.label} is missing — ${REBUILD}`);
         }
         continue;
       }
       if (fingerprint(readFileSync(a.path, 'utf8')) !== fingerprint(a.content)) {
-        add('auto-files', 'issue', rel,
-          `${a.label} is stale — run node .claude/skills/ulysses/scripts/build-workspace-context.mjs --write`);
+        add('auto-files', 'issue', rel, `${a.label} is stale — ${REBUILD}`);
       }
       if (a.label === 'canonical.md') canonicalSel = a.selection;
     }
     if (canonicalSel) {
       if (canonicalSel.status === 'over-budget') {
-        add('auto-files', 'warning', `${wcDir}/canonical.md`,
+        add('auto-files', 'warning', CANONICAL_RULE_PATH,
           `canonical body exceeds its budget by ${canonicalSel.overBy} bytes after trimming and stubbing — triage via /maintenance cleanup`);
       } else if (canonicalSel.trimmedFiles.length + canonicalSel.stubbedFiles.length > 0) {
-        add('auto-files', 'info', `${wcDir}/canonical.md`,
+        add('auto-files', 'info', CANONICAL_RULE_PATH,
           `canonical fits its budget with ${canonicalSel.trimmedFiles.length} trimmed and ${canonicalSel.stubbedFiles.length} stubbed reference file(s)`);
       }
     }
