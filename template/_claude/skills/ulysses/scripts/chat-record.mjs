@@ -31,8 +31,12 @@
 //
 // --add-task / --remove-task report `action`: "added" | "updated" (the same
 // task given another base) | "unchanged" for --add-task, "removed" |
-// "unchanged" for --remove-task, which also reports a `removed` count — removing by work item without a branch takes every
-// branch of the item. --whoami prints this chat's record name by matching
+// "unchanged" for --remove-task, which also reports `removed`, the count of
+// entries it took off, and `removedTasks`, those entries as recorded. A work
+// item alone takes every branch of the item; a branch takes every entry on
+// it, whatever their work items. A removal that takes nothing still exits 0
+// — teardown is re-run after a partial failure — and says so in one line on
+// stderr. --whoami prints this chat's record name by matching
 // $CLAUDE_CODE_SESSION_ID against the records' sessionId, nothing and exit
 // 1 when there is no match: the `Chat record:` hook line can be missing
 // after context compaction, and this is the recovery path. --owner prints
@@ -215,8 +219,7 @@ function resolveChatName(root, { sessionId, registryName = null } = {}) {
 // the same triple is a no-op. /start-work is not always run exactly once. A
 // task recorded without a tracker (gh:173) carries `workItem: null` and is
 // keyed by branch + repo instead — the branch is the only identity it has —
-// so add always takes the branch, and remove by branch alone touches only
-// those tracker-less entries.
+// so add always takes the branch: it is the one dimension every entry has.
 //
 // The base is an attribute of the entry, not part of its identity (gh:313):
 // recording a task again with another base moves it there, and recording it
@@ -242,24 +245,28 @@ function addTask(root, chatName, { workItem = null, branch, repo = null, base = 
   return { record: rec, action };
 }
 
-// Removal selects by the same identity, one dimension at a time: a given
-// work item matches only its own entries (absent, only tracker-less ones),
-// while a given branch or repo narrows within whatever the work item
-// selected — an omitted branch or repo matches any. `--work-item` with
-// neither takes every branch of the item across repos; `--branch` narrows
-// the removal to that one branch.
+// Removal selects by the same identity, one dimension at a time. Without a
+// work item the branch is the selector — the one dimension every entry has —
+// and it takes every entry on it, whatever their work items (an id or null),
+// narrowed to one repo when one is given. With a work item only that item's
+// entries match, and a given branch or repo narrows within them.
+// `--work-item` with neither takes every branch of the item across repos.
+// The entries taken off come back in `removedTasks`, in record order and as
+// recorded; it is empty when nothing matched.
 function removeTask(root, chatName, { workItem = null, branch = null, repo = null } = {}) {
   if (workItem === null && !branch) throw new Error('removeTask: workItem or branch is required');
   const rec = readRecord(root, chatName);
   if (!rec) throw new Error(`removeTask: no chat record for "${chatName}"`);
-  const before = rec.tasks.length;
-  rec.tasks = rec.tasks.filter(
-    (t) => !((t.workItem ?? null) === workItem
-      && (branch === null || t.branch === branch)
-      && (repo === null || (t.repo ?? null) === repo)),
-  );
+  const selected = (t) => (workItem === null || (t.workItem ?? null) === workItem)
+    && (branch === null || t.branch === branch)
+    && (repo === null || (t.repo ?? null) === repo);
+  const removedTasks = [];
+  const kept = [];
+  for (const t of rec.tasks) (selected(t) ? removedTasks : kept).push(t);
+  rec.tasks = kept;
   writeRecord(root, rec);
-  return { record: rec, action: before - rec.tasks.length > 0 ? 'removed' : 'unchanged', removed: before - rec.tasks.length };
+  const removed = removedTasks.length;
+  return { record: rec, action: removed > 0 ? 'removed' : 'unchanged', removed, removedTasks };
 }
 
 // The record name for the chat running now. The SessionStart hook injects
@@ -392,6 +399,16 @@ function main() {
     out = addTask(args.root, args.chat, { workItem: args.workItem ?? null, branch: args.branch, repo: args.repo, base: args.base });
   } else if (args.mode === 'remove-task') {
     out = removeTask(args.root, args.chat, { workItem: args.workItem ?? null, branch: args.branch, repo: args.repo });
+    if (out.removed === 0) {
+      // Exit 0 all the same: teardown is re-run after a partial failure, and
+      // an entry that is already gone must not turn the re-run into a
+      // failure. The line is what tells a first run that its selectors were
+      // wrong. It names the selectors given, in a fixed order.
+      const given = [
+        ['--work-item', args.workItem ?? null], ['--branch', args.branch ?? null], ['--repo', args.repo ?? null],
+      ].filter(([, v]) => v !== null).map(([flag, v]) => `${flag} ${v}`).join(' ');
+      process.stderr.write(`chat-record: nothing removed: no task of chat "${args.chat}" matches ${given}\n`);
+    }
   } else out = reconcile(args.root, { sessionId: args.sessionId, name: args.name });
   process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
 }
