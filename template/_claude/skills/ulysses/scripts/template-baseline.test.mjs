@@ -363,19 +363,27 @@ console.log('# template-baseline');
     clean(root);
   }
 
-  // The .skip installed beside an active copy is what the payload's .skip is
-  // compared with: the rule is not activated then, and the in-place rule
-  // holds — the old entry stays while the .skip is the old content, whatever
-  // the active copy holds.
+  // The .skip installed beside an active copy is the workspace's to delete,
+  // and has no say in the entry: the rule is activated all the same
+  // (gh:309, test 15), and the active file is what is held against it. A
+  // kept local edit records the payload hash, the .skip beside it at the old
+  // content or at the payload's; an untouched rule that declined the update
+  // keeps the old entry, though the .skip beside it already holds the new
+  // content.
   {
-    const { root, payload } = build(`${V1}# ours\n`);
-    writeFileSync(join(root, SKIP), V1);
-    assertEq(writeBaseline(root, payload).files[SKIP], sha(V1),
-      'a .skip still installed is compared in place: the old entry stays while it holds the old content');
-    writeFileSync(join(root, SKIP), V2);
-    assertEq(writeBaseline(root, payload).files[SKIP], sha(V2),
-      'and the payload hash is recorded once the .skip is current');
-    clean(root);
+    for (const [stray, label] of [[V1, 'the old content'], [V2, 'the payload\'s content']]) {
+      const { root, payload } = build(`${V1}# ours\n`);
+      writeFileSync(join(root, SKIP), stray);
+      assertEq(writeBaseline(root, payload).files[SKIP], sha(V2),
+        `a .skip still installed beside an edited rule keeps nothing: the payload hash is recorded, the .skip at ${label}`);
+      clean(root);
+    }
+
+    const declined = build(V1);
+    writeFileSync(join(declined.root, SKIP), V2);
+    assertEq(writeBaseline(declined.root, declined.payload).files[SKIP], sha(V1),
+      'a declined update of the active rule keeps the OLD entry, the .skip beside it at the payload\'s content');
+    clean(declined.root);
   }
 
   // A .md.skip outside the rules folder is an ordinary file: only the path
