@@ -94,13 +94,13 @@ One or two sentences: what will be true for whom.
 ```
 
 - **Size** is small, medium or large. **Needed** is `yes` when the outcome depends on it, `later`, `out` or `dropped`.
-- **There is no state column.** The issue says whether a stage is open or done. The plan holds what the tracker does not: order, waits and reasons.
+- **There is no state column.** The issue says whether a stage is open or done. The plan holds what the tracker does not: order, waits and reasons. Only a stage with no issue carries its state here, as `(done 2026-03-09)` after its name.
 - **Standing decisions** are dated, one line each, and name the rule or setting that enforces them, if there is one.
 - **A program** has a plan too. It lists its lanes, with each lane's chat, in place of stages. Each lane is a plan of its own, named `{topic}-{lane}.md`, with `serves: {topic}`. A plan that belongs to nothing larger leaves `serves` out.
 
 ## Hand over or close
 
-Release the plan from the chat that holds it:
+Release the plan from the chat that holds it. When that chat is gone, another chat may release it by giving its name as `{chat}`, once the operator says so:
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --root '{launcher-root}' --clear-plan --chat '{chat}'
