@@ -14,7 +14,9 @@ import {
   configSummary,
   setupHint,
 } from './_utils.mjs';
-import { reconcile, readSessionRegistry, resolveChatName } from '../scripts/chat-record.mjs';
+import {
+  reconcile, readRecord, readSessionRegistry, resolveChatName, isPlanTopic, planPath,
+} from '../scripts/chat-record.mjs';
 import { normalizeRoster, sessionStartLines, readGitEmail, accountLine } from '../lib/team-roster.mjs';
 
 const root = getWorkspaceRoot();
@@ -69,6 +71,21 @@ if (chatId) {
     // Name the record so a skill can find its own chat's state without
     // guessing (gh:132) — /start-work's task flow keys off this line.
     lines.push(`Chat record: ${name}`);
+    // A chat that leads a plan (/lead) is pointed back to it at every start,
+    // and after a compaction most of all: a summary goes out of date, the
+    // plan does not. The topic is read from the record just reconciled, so it
+    // follows a rename; a value that is no topic adds no line.
+    const topic = readRecord(root, name)?.plan;
+    if (isPlanTopic(topic)) {
+      const path = planPath(root, topic);
+      if (existsSync(path)) {
+        const changed = input.source === 'compact' ? 'since the summary was written' : 'since you last read it';
+        lines.push(`Plan: ${path}. You lead this plan. It may have changed ${changed}. `
+          + 'Read it before acting, and invoke ulysses:lead if its rules are not in context.');
+      } else {
+        lines.push(`Plan: ${path} is missing, although this chat leads it. Tell the operator before acting on it.`);
+      }
+    }
     // After a compaction, this is the hook whose context reaches Claude
     // (gh:241). pre-compact has the summary list what was not yet captured,
     // and post-compact keeps each summary in the drawer. The line claims each
