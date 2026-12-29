@@ -23,6 +23,7 @@ const input = await readStdin();
 const config = readJSON(join(root, 'workspace.json'));
 
 const chatId = input.session_id || null;
+let chatName = null;
 const contextDir = join(root, 'workspace-context');
 const sharedDir = join(contextDir, 'shared');
 const reposDir = join(root, 'repos');
@@ -60,6 +61,7 @@ if (chatId) {
     // keeps whatever name its record already carries rather than being
     // relabeled with its raw UUID; only a truly new chat falls back to the id.
     const name = resolveChatName(root, { sessionId: chatId, registryName: me?.name });
+    chatName = name;
     const res = reconcile(root, { sessionId: chatId, name });
     if (res.renamed) {
       lines.push(`Chat renamed: ${res.renamed.from} -> ${res.renamed.to} (record and drawer moved)`);
@@ -175,6 +177,19 @@ if (repoRemotesNote) lines.push(repoRemotesNote);
 const legacySessions = listLegacySessions(root);
 if (legacySessions.length > 0) {
   lines.push(`This workspace still has ${legacySessions.length} work session(s) under the old session model — /migrate-sessions can inventory and drain them.`);
+}
+
+// What finished work left behind (gh:30): worktrees, branches, empty chat
+// records and old notes. One line when enough has piled up, at the launcher
+// only, and once a day. It is counted from local files and refs, so it costs
+// a session no network; /maintenance tidy checks each one before offering it.
+// Loaded here, like the repo remotes, so that a session starts without it.
+try {
+  const { tidyLine } = await import('../scripts/tidy.mjs');
+  const line = tidyLine(root, chatName ? { chat: chatName } : {});
+  if (line) lines.push(line);
+} catch {
+  // A reminder, not a precondition for a session.
 }
 
 // Surface team-shared workspace context (secondary)

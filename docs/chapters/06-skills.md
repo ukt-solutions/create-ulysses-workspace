@@ -32,7 +32,7 @@ Every skill has its own entry in this chapter, in four groups:
 | `/promote` | Admin | Move personal knowledge into workspace context |
 | `/context-placement` | Admin | Decide where durable content belongs, and what it costs |
 | `/release` | Admin | Cut a versioned release of one project repo |
-| `/maintenance` | Admin | Audit workspace health and clean up |
+| `/maintenance` | Admin | Audit workspace health, clean up, and tidy away what finished work left |
 | `/setup-tracker` | Admin | Configure the issue tracker |
 | `/workspace-init` | Admin | Initialize a workspace, or join one |
 | `/workspace-update` | Admin | Apply a staged template update |
@@ -158,6 +158,7 @@ Cuts a versioned release of one project repo: bumps the version, merges the bump
 6. Tags the merge commit and publishes the release. If the repo's own CI owns the release, the skill watches it rather than racing it
 7. Tears down the release worktree and reports
 8. Offers to update any release state the workspace keeps in `workspace-context/`
+9. Offers `/maintenance tidy`, when finished work has left enough behind
 
 **When to use it:** A set of changes is ready to ship as a version. [Chapter 9](09-the-release-cycle.md) covers the release lifecycle.
 
@@ -165,11 +166,15 @@ Cuts a versioned release of one project repo: bumps the version, merges the bump
 
 Audits workspace health and recommends cleanup. Run it periodically, or before `/release`.
 
-**Parameters:** `/maintenance` runs both passes. `/maintenance audit` is the read-only pass. `/maintenance cleanup` acts on what the audit found.
+**Parameters:** `/maintenance` runs all three passes. `/maintenance audit` is the read-only pass. `/maintenance cleanup` acts on what the audit found. `/maintenance tidy` only clears what finished work left behind.
 
 **The audit is scripted.** `maintenance-audit.mjs` reports eight sections: cross-references, frontmatter, workspace structure, git state, the generated context catalogs, the always-loaded budget, template freshness, and team identity. It flags what is mechanically decidable — a broken reference, a context file still marked active a week after its last update, an over-budget total with its largest contributors, a catalog that is out of date. The worktree-level checks the script does not carry are run alongside it in the audit pass.
 
 **The cleanup is judgment.** What to do about a flagged file, a stale piece of context, or two context files that contradict each other is not mechanically decidable. The cleanup pass walks through those with you and suggests merges where files overlap.
+
+**The tidy is one list and one yes.** Work that ends without `/complete-work` leaves things behind: worktrees the desktop app made for a chat, branches whose pull request has merged, empty chat records, notes in the folders of closed chats. [tidy.mjs](07-hooks-and-scripts.md#tidymjs) finds them and decides which are finished. You see that list once and approve it, whole or in part, and nothing is removed before that. A worktree's gitignored files count as content: a note that exists only there is named in the list, and copied to the chat's folder before the worktree goes. Old notes come after, each with a suggestion to promote, keep or delete it. Whatever the script is not sure of is named with the reason, and left alone.
+
+You rarely need to remember it. A session start says so when enough has piled up, and `/complete-work` and `/release` offer it at the end.
 
 ### /setup-tracker
 

@@ -95,6 +95,7 @@ The fields under `workspace`, and what they mean. An absent field behaves as its
 | `release` | Settings for `/release`. `leakPatterns` are the patterns the release audit stops on. `consumerFacing` lists paths that ship whether or not they changed. `consumerReview: false` turns the advisory read of consumer-facing prose off. |
 | `team` | The team roster, keyed by folder name under `workspace-context/team-member/`. An entry may carry `name`, `forge`, `gitEmails` and `aliases`. |
 | `versionCheck` | `ambient` sets whether a session start checks npm for a newer template, at most once a day. It is on unless the value is `false`. |
+| `tidy` | When a session start mentions what finished work left behind, and how old it has to be. `threshold` is the number of items, 10 by default. `days` is how long a worktree or a note must have gone untouched to count, 14 by default. |
 | `alwaysLoadedBudgetBytes` | Budget for everything read at launch: `CLAUDE.md`, its imports and the active rules. The template ships `65536`. A workspace without the field has no budget. |
 | `canonicalBudgetBytes` | Budget for the generated `.claude/rules/canonical.md` alone. Off unless it holds a number. |
 | `subagentInlineMaxBytes` | Locked files up to this size are inlined into a subagent's context. Larger ones become pointers. |

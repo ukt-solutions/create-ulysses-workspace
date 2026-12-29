@@ -109,6 +109,8 @@ It then brings the workspace repo's `repo-{name}` remotes in step with the clone
 
 Whether the workspace still holds sessions from the lifecycle earlier versions had is a fact about the sessions directory, not about that key, and the hook reports it as such. When the sessions directory (`workspace.workSessionsDir`, default `work-sessions/`) holds an entry whose name does not start with a dot, one line says how many work sessions still sit under the old session model, and that `/migrate-sessions` can inventory and drain them. Whatever is in that directory is work from before the task lifecycle, and an archive under `.archived/` does not count. The maintenance audit reports the same count, and `/workspace-update` takes it from there.
 
+When finished work has left enough behind, one line says how much and names the command that clears it: `Tidy: 8 worktrees, 3 branches and 2 old notes look finished. /maintenance tidy checks them and asks before removing anything.` It takes 10 items by default, and it is said once a day, to the first chat that starts at the workspace root. The count comes from [tidy.mjs](#tidymjs) and from local files and refs alone, so it is a hint: the forge is asked only when you run the tidy.
+
 It then lists the team-visible files under `workspace-context/shared/` by topic, lifecycle and last update under a `Workspace context:` heading, so the conversation starts aware of them.
 
 If there is no `workspace.json`, it says so and points at `/workspace-init` instead.
@@ -284,6 +286,28 @@ One run brings the remotes in step with `repos/`: it adds a remote for a clone t
 
 `workspace.repoRemotes: false` in `workspace.json` turns the feature off by undoing it: from then on the session-start hook removes every `repo-{name}` remote the script made or adopted, and adds none. Every other remote is left as it is. `--remove-all` does the same once, whatever `workspace.json` says.
 
+### tidy.mjs
+
+Finds what finished work left behind in the workspace repo and in each project clone, and removes what you approved. `/maintenance tidy` runs it, and session-start, `/complete-work` and `/release` ask it whether there is enough to mention.
+
+```bash
+node .claude/skills/ulysses/scripts/tidy.mjs --root .                    # the list, as JSON; changes nothing
+node .claude/skills/ulysses/scripts/tidy.mjs --root . --check            # one line when there is enough to tidy, else nothing
+node .claude/skills/ulysses/scripts/tidy.mjs --root . --apply "worktree:my-app:quiet-fox"
+```
+
+The list has two parts that can be acted on. `finished` holds what can go without losing anything:
+
+- **A worktree** under `.claude/worktrees/` with nothing uncommitted, whose commit is on the default branch or is exactly what a merged pull request held. It is not locked, no open task claims it, no running chat sits in it, and it has not been used for 14 days. Its branch goes with it.
+- **A branch**, in the clone or on the forge, when a merged pull request has that exact commit as its head and no pull request targets the branch. The default branch and a task's recorded base are never listed.
+- **A chat record** that holds nothing, of a chat that is not running and left no notes.
+
+`notes` holds the files in closed chats' folders that nobody touched for 14 days. Those are only ever suggestions, since a note is the only copy. Everything else that looks left over is under `uncertain` with its reasons, and `--apply` refuses it. When a chat record cannot be read, no worktree or branch counts as finished, because that record may claim it.
+
+Git calls a worktree clean whatever its gitignored files hold, so the script reads those itself. Each file that the clone does not hold too is named in the item's `copies`, and `--apply` copies it to the chat's folder, under `from-{worktree}/`, and checks the copy before the worktree goes. Dependency folders are skipped, and in build output only `.md` files count.
+
+`--apply` scans again before it removes anything. A branch is deleted only while it still points at the commit that was judged, and a forge branch only after asking the forge where it points now. Pull requests are read through the forge adapter, so GitHub and GitLab repos are treated alike. With `workspace.forge: false`, or when the forge cannot be reached, branches are skipped and the result says why. `workspace.tidy` in `workspace.json` changes the two numbers: `{ "threshold": 10, "days": 14 }`.
+
 ### refresh-template-banner.mjs
 
 Refreshes the template-freshness banner that [version-freshness-check](#version-freshness-check) maintains, as the last step of `/workspace-update`. The banner says which version the workspace is on, so once an update has landed it offers the very update just applied, and nothing would rewrite it before the next session start — or at all while `workspace.versionCheck.ambient` is `false`, which switches the hook off. The script runs the hook's check as an explicit operator step, whatever that setting says: the version cache is reused for 24 hours unless the installed version has moved past what it knows, and the registry is asked at most once.
@@ -298,7 +322,7 @@ The result is printed as JSON. An `outdated` result has rewritten the banner for
 
 The layers interact in a clear pattern:
 
-**Hooks detect conditions.** session-start names this chat's record and the workspace root, and counts the sessions left over from the old lifecycle. repo-write-detection detects writes that belong in a worktree.
+**Hooks detect conditions.** session-start names this chat's record and the workspace root, and counts what finished work and the old lifecycle left behind. repo-write-detection detects writes that belong in a worktree.
 
 **Skills make decisions.** When Claude receives a hook's context injection, it uses skill knowledge to decide what to do. "This workspace still has work sessions under the old session model" leads to suggesting `/migrate-sessions`. "You are about to write to the launcher" leads to doing the work in a task worktree instead.
 

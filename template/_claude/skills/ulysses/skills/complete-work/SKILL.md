@@ -140,6 +140,14 @@ Notes meant for another chat are not drawer notes. The drawer is per-chat and ma
 
    `--branch` is always passed: one issue may be open on several branches (gh:206), and without it the removal would take every branch of the item/repo — a sibling still in flight included. When the task has no `{workItem}`, drop `--work-item`: `--branch` with `--repo` then selects every entry on that branch in that repo. A removal that matches nothing exits 0 and says `nothing removed` on stderr. That is expected on a re-run, or for a task that was never recorded; otherwise the selectors are wrong and the entry is still on the record. `no chat record` (exit 2) means nothing is recorded under that chat name: check `{chat}` with `--whoami`. Worktree first because a refusal (dirty worktree, slug collision) then leaves both the worktree and its record entry in place — nothing orphaned, safe to retry. `--delete-branch` also removes the local branch: the forge's `deleteBranch` removed only the remote one, so post-merge teardown passes it to clean the local clone; this is the only step that ever passes it. Never pass `--force` without asking the user.
 
+6. **Offer to tidy, when there is enough to.** Other work may have ended without this skill, and left things behind:
+
+   ```bash
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/tidy.mjs" --root '{launcher-root}' --check
+   ```
+
+   It prints one line when enough has piled up, and nothing otherwise. With no output, say nothing about it. With a line, end the report with it and ask whether to run `/maintenance tidy` now. The task is finished either way: a no, or no answer, needs no follow-up.
+
 ## Notes
 - All repos get PRed and merged together — one approval for all, unless a repo's `mergeApproval` says `operator` (gh:202), in which case the PRs wait for the operator's merge, or every repo's says `auto`, in which case nothing is asked
 - The linked issue closes when the task merges into its base, an integration branch included: the task is done, and the integration branch's own PR carries it to the default branch

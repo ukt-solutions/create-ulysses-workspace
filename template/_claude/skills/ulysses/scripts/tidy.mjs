@@ -7,7 +7,7 @@
 //   node tidy.mjs --root <launcher-root> --check
 //   node tidy.mjs --root <launcher-root> --apply <id> [--apply <id> ...] [--chat <name>]
 //
-// The first form reads and changes nothing. It prints JSON:
+// The first form removes nothing; it only fetches origin. It prints JSON:
 //   finished   what can go: { id, ... }. Losing it loses nothing.
 //   notes      files in chat folders untouched for {days}: { id, chat, bytes,
 //              modified }. A person decides about each.
@@ -92,6 +92,11 @@ function isInside(child, parent) {
   const c = realPath(child);
   const p = realPath(parent);
   return c === p || c.startsWith(p.endsWith(sep) ? p : p + sep);
+}
+
+// The main checkout: in a linked worktree .git is a file.
+function isLauncher(root) {
+  try { return lstatSync(join(root, '.git')).isDirectory(); } catch { return false; }
 }
 
 // Everything the counts and the scan both read, none of it from the network.
@@ -232,7 +237,7 @@ export function tidyCount(root, deps = {}) {
  * the next one stays silent. `daily: false` neither reads nor writes it.
  */
 export function tidyLine(root, { daily = true, ...deps } = {}) {
-  try { if (!lstatSync(join(root, '.git')).isDirectory()) return null; } catch { return null; }
+  if (!isLauncher(root)) return null;
   const stamp = join(resolve(root), dirname(CHATS_DIR), STAMP);
   const today = new Date(deps.now ?? Date.now()).toDateString();
   if (daily) {
@@ -390,6 +395,7 @@ export async function scan(root, given = {}) {
   const deps = await realDeps(given);
   const state = readState(root, deps);
   if (!state.config) throw new Error(`cannot read ${join(state.rootDir, 'workspace.json')} — is --root the launcher?`);
+  if (!isLauncher(state.rootDir)) throw new Error(`${state.rootDir} is a worktree, or no git checkout: pass the launcher as --root`);
   const out = { days: state.days, finished: [], notes: oldNotes(state), uncertain: [], skipped: [] };
   for (const entry of state.repos) await scanRepo(state, entry, deps, out);
   out.finished.push(...emptyRecords(state));

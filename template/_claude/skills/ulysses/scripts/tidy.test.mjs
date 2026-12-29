@@ -262,6 +262,26 @@ console.log('# branches');
   check('the uncertain branch is still on the forge', git(bare, 'branch', '--list', 'next') !== '');
 }
 {
+  // The push helper is the real one here: a workspace that runs its forge
+  // operations as another identity deletes the branch as that identity too.
+  const tokenCommand = [process.execPath, '-e', 'console.log("identity-token")'];
+  const { root, app, bare } = workspace({ config: { forge: { type: 'github', writeIdentity: { tokenCommand, operations: 'all' } } } });
+  git(app, 'checkout', '-q', '-b', 'feature/theirs');
+  const sha = commit(app, 'theirs.txt');
+  git(app, 'push', '-q', '-u', 'origin', 'feature/theirs');
+  git(app, 'checkout', '-q', 'main');
+  const real = deps([pr(1, 'feature/theirs', sha)]);
+  delete real.pushEnv;
+  const fakeGit = real.gitFn;
+  let token = null;
+  real.gitFn = (cmd, args, opts) => {
+    if (args.includes('push')) token = opts.env?.GH_TOKEN ?? null;
+    return fakeGit(cmd, args, opts);
+  };
+  const r = await apply(root, ['remote:app:feature/theirs'], real);
+  check('a forge branch is deleted under the identity the workspace runs as', token === 'identity-token' && git(bare, 'branch', '--list', 'feature/theirs') === '', { token, r });
+}
+{
   const { root } = workspace({ config: { forge: false } });
   const r = await scan(root, deps([], { forgeFactory: () => { throw new Error('asked the forge'); } }));
   check('workspace.forge false: the forge is not asked, and the scan says so', /forge/.test(r.skipped.join()), r);
@@ -298,6 +318,15 @@ console.log('# chat records and notes');
   const chats = join(root, 'workspace-scratchpad/chats');
   check('apply removes what was asked for', !existsSync(join(chats, 'empty.json')) && !existsSync(join(chats, 'closed/plan.md')) && done.done.length === 2, done);
   check('and nothing else', existsSync(join(chats, 'closed/deep/research.md')) && existsSync(join(chats, 'working/plan.md')) && existsSync(join(root, 'workspace.json')) && done.refused.length === 2, done);
+}
+
+console.log('# where it runs');
+{
+  const { root } = workspace();
+  const inside = worktree(root, 'a-chat');
+  let error = null;
+  try { await scan(inside, deps()); } catch (err) { error = err.message; }
+  check('a worktree of the workspace is refused as the root', /worktree/.test(error) && /launcher/.test(error), error);
 }
 
 console.log('# the session-start line');

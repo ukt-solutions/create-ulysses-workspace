@@ -1216,5 +1216,5 @@ if (isMainModule(import.meta.url)) {
   }
 }
 
-export { run, parseArgs };
+export { run, parseArgs, pushEnvFor };
 export { parseForgeRemote, mergeModeFor, mergeApprovalFor, mergeMethodFor, perRepoForge, forgeConfigForRepo } from './merge-mode.mjs';
