@@ -54,7 +54,8 @@ carries GitLab's `detailed_merge_status` vocabulary (`not_approvable`, `ci_still
 not GitHub's — treat it as opaque rather than comparing GitHub strings. On either forge
 `prMerge` reads the PR before it sends a merge, runs the merge command at most once, and re-reads
 the PR after any failed call: a merge that landed counts, and one that cannot be confirmed throws
-`MergeUnconfirmed`. On GitLab it also disables glab's auto-merge (which queues the merge behind a
+`MergeUnconfirmed`. Pass `base`, the branch the merge was approved for: a PR that targets another
+one by then throws `BaseChanged`, and nothing is sent. On GitLab it also disables glab's auto-merge (which queues the merge behind a
 passing pipeline and still exits 0) and verifies the MR actually landed, throwing `MergeRejected`
 otherwise.
 

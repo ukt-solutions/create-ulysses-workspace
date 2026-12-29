@@ -50,6 +50,7 @@ import {
   ReleaseNotFound,
   WorkflowNotFound,
   MergeRejected,
+  BaseChanged,
   ForgeError,
   ForgeUnavailable,
   isUnavailable,
@@ -149,7 +150,8 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 
   // have its gateway answer 502, and glab's client resends the merge by
   // itself after a 5xx — so its final stderr can be the resend's 405, over an
   // MR that is merged. The merge command is therefore run at most once, and
-  // only once a view has said the MR is not merged; and after any failure
+  // only once a view has said the MR is not merged and, with `base` given,
+  // that it still targets that branch (gh:328); and after any failure
   // the MR is viewed once more before anything is reported
   // (settleUnprovenMerge). Viewed merged is success; viewed not merged, the
   // call's own error stands. When the call gave no answer the view is kept
@@ -157,7 +159,7 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 
   // `glab mr view` reads REST, so its word is current. --remove-source-branch
   // is the server's to carry out as part of the merge, and no branch is
   // deleted here.
-  async function prMerge({ id, strategy = 'merge', deleteBranch = false, repo }) {
+  async function prMerge({ id, strategy = 'merge', deleteBranch = false, base, repo }) {
     if (!id) throw new Error('prMerge: id is required');
     const { number, repo: parsedRepo } = parseMrId(id, repoFor(repo));
     const view = () => prView({ id, repo: parsedRepo });
@@ -166,6 +168,7 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 
     // Already merged — by an earlier run whose merge call got no answer —
     // so there is nothing to send.
     if (isMerged(before)) return { merged: true, url: before.url };
+    if (base && before.baseRefName !== base) throw new BaseChanged(id, { expected: base, actual: before.baseRefName });
     if (before.isDraft) {
       throw new MergeRejected(id, 'MR is a draft — mark it ready before merging');
     }
