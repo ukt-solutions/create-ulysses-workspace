@@ -37,17 +37,19 @@
 //     timestamp) is when the PR opened — a caller judging whether a
 //     "no checks yet" read is a race needs it.
 //   prList({ state = 'merged', base?, head?, search?, limit = 100, repo? })
-//     → [{ id, number, title, url, headRefName, baseRefName, mergedAt, state }]
+//     → [{ id, number, title, url, headRefName, headSha, baseRefName,
+//          mergedAt, state }]
 //     `base`/`head` filter by target/source branch (e.g. the open PR for a
-//     task branch); `search` passes through the forge's own search syntax
-//     (e.g. 'merged:>2026-01-01T00:00:00Z'), so callers can bound a window
-//     without this interface growing a date vocabulary. Two guarantees ride
-//     on that: an adapter translating `merged:>X` client-side (the GitLab
-//     adapter does — pass a full timestamp) throws on an unparseable X
-//     rather than silently listing unbounded, and when a full page means
-//     older results may exist beyond it the returned array carries a
-//     non-enumerable `truncated: true` (callers that only map the list
-//     never see it).
+//     task branch). `headSha` is the PR's last commit: it says whether a
+//     branch of that name still holds what the PR held. `search` passes
+//     through the forge's own search syntax (e.g.
+//     'merged:>2026-01-01T00:00:00Z'), so callers can bound a window without
+//     this interface growing a date vocabulary. An adapter translating
+//     `merged:>X` client-side (the GitLab adapter does — pass a full
+//     timestamp) throws on an unparseable X rather than silently listing
+//     unbounded. When the list holds as many results as `limit` asked for,
+//     more may exist, and the array carries a non-enumerable
+//     `truncated: true` (callers that only map the list never see it).
 //   prChecks({ id, repo? })
 //     → { state: 'pending' | 'success' | 'failure' | 'none', url,
 //         failing: [{ name, url }], note? }

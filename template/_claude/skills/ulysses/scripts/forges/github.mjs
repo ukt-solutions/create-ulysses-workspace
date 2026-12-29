@@ -209,23 +209,26 @@ export function createGithubAdapter(config, { spawnFn = nodeSpawnSync, sleepFn }
       'pr', 'list', '--repo', target,
       '--state', state,
       '--limit', String(limit),
-      '--json', 'number,title,url,headRefName,baseRefName,mergedAt,state',
+      '--json', 'number,title,url,headRefName,headRefOid,baseRefName,mergedAt,state',
     ];
     if (base) args.push('--base', base);
     if (head) args.push('--head', head);
     if (search) args.push('--search', search);
     const stdout = ghOrThrow(args).trim();
     const raw = stdout ? JSON.parse(stdout) : [];
-    return raw.map((p) => ({
+    const list = raw.map((p) => ({
       id: `${target}#${p.number}`,
       number: p.number,
       title: p.title,
       url: p.url,
       headRefName: p.headRefName,
+      headSha: p.headRefOid ?? null,
       baseRefName: p.baseRefName,
       mergedAt: p.mergedAt,
       state: p.state,
     }));
+    if (raw.length >= limit) Object.defineProperty(list, 'truncated', { value: true });
+    return list;
   }
 
   // The PR's CI picture, from `gh pr checks` (which categorizes each check
