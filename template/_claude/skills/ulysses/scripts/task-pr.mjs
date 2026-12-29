@@ -124,11 +124,25 @@
 // error (gh:310). It is never taken for pending, so a young PR's later
 // "none" still goes through the settle — and a PR whose prView the forge
 // could not answer, and whose age is therefore unknown, counts as touched
-// just then, so that its "none" settles too. "none" (no CI configured) and
-// "success" proceed to the merges, in file order, un-re-gated.
-// --skip-checks bypasses the gate and is recorded as checksSkipped in the
-// output — the escape hatch for CI broken in ways the PR cannot fix. Local
-// entries skip checks: there is no forge to ask.
+// just then, so that its "none" settles too. Time spent waiting out such an
+// outage does not age a PR: which PRs are young is decided before the first
+// checks read, and once any of the first or the settle reads has met an
+// outage, every PR of the task that reads "none" settles whatever its age,
+// since checks do not register while the forge is down (gh:323). "none" (no CI configured) and "success" proceed to the
+// merges, in file order, un-re-gated. --skip-checks bypasses the gate and is
+// recorded as checksSkipped in the output — the escape hatch for CI broken
+// in ways the PR cannot fix. Local entries skip checks: there is no forge to
+// ask.
+//
+// What was approved is a merge into the entry's `base`, and its merge method
+// is that base's too, so a PR merges there or not at all (gh:328). A forge
+// can move a PR to another base — GitHub retargets one whose base was merged
+// and deleted — so an unmerged PR whose live base is not the recorded one
+// stops the run with nothing merged, before the checks are read and again
+// after them, since --wait can take half an hour. The adapter holds the base
+// once more in the read it makes just before it sends the merge. An entry
+// with no base recorded was opened against the default branch, and is held to
+// that.
 //
 // Who may run those merges is mergeApproval (gh:202): any not-yet-merged
 // entry stamped "operator" — one is enough; the workspace PR may never
@@ -737,12 +751,13 @@ const SETTLE_TRIES = 2;
 //
 // The read runs over every entry at once, in phases. A first pass of
 // prChecks. Then the settle: entries that read 'none' while young — created
-// or updated within YOUNG_PR_MS — are re-read after a shared pause, twice
-// at most — a fresh 'none' can be a race rather than a verdict, and one
-// pause serves every entry that needs it. An entry whose age its prView
-// cannot tell — the forge answered without timestamps, or refused the view —
-// is taken at its word; one whose view the forge could not answer counts as
-// touched just then (mergePrs), so that its "none" settles too (gh:310).
+// or updated within YOUNG_PR_MS when the gate starts — are re-read after a
+// shared pause, twice at most — a fresh 'none' can be a race rather than a
+// verdict, and one pause serves every entry that needs it. An entry whose age
+// its prView cannot tell — the forge answered without timestamps, or refused
+// the view — is taken at its word; one whose view the forge could not answer
+// counts as touched just then (mergePrs), so that its "none" settles too
+// (gh:310).
 // Then, under --wait, the poll: each round sleeps once and re-reads every
 // entry still pending, under a deadline computed after the settle so its
 // pauses do not eat the wait budget — and when the last pending entry goes
@@ -764,47 +779,59 @@ const SETTLE_TRIES = 2;
 // end the run at once, as any other error does. The deadline is set when
 // the gate starts, so an early read cannot be retried forever, and again
 // after the settle, so that its pauses still do not eat the wait budget.
+//
+// Waiting out such an outage must not cost a PR its settle (gh:323). A PR
+// opened just before GitHub went down is minutes old when GitHub answers
+// again, and its checks have still not registered. So youth is decided
+// before the first read, and an outage met by the first pass or by a settle
+// round gives every entry both its re-reads, whatever its age. Every entry,
+// because reads run one after another: the first to meet the outage sits all
+// of it out, and its siblings then answer at once, as if nothing had been
+// wrong.
 async function preFlightChecks(ws, deps, prs, args, alreadyMerged, touchedAtById) {
   if (args.skipChecks) return;
   const entries = prs.filter((p) => modeOfEntry(p) === 'forge' && !alreadyMerged.has(p.id));
   if (entries.length === 0) return;
   const forges = new Map(entries.map((p) => [p.id, entryForge(ws, deps, p)]));
   const states = new Map();
+  const gateStart = Date.now();
+  const young = new Set(entries.map((p) => p.id).filter((id) => gateStart - (touchedAtById.get(id) ?? -Infinity) < YOUNG_PR_MS));
   const waitMin = args.waitTimeout ? Number(args.waitTimeout) : CHECK_WAIT_DEFAULT_MIN;
   let deadline = args.wait ? Date.now() + waitMin * 60000 : null;
 
   // One prChecks read, keeping the state it answers with. A read the forge
   // cannot answer keeps nothing: under --wait it is tried again after a
   // poll interval, and without --wait its error ends the run.
+  let metOutage = false;
   const read = async (p) => {
     for (;;) {
       try {
-        const state = await forges.get(p.id).prChecks({ id: p.id });
-        states.set(p.id, state);
-        return state;
+        states.set(p.id, await forges.get(p.id).prChecks({ id: p.id }));
+        return;
       } catch (err) {
         if (!args.wait || err?.code !== 'FORGE_UNAVAILABLE' || Date.now() >= deadline) throw err;
+        metOutage = true;
         await deps.sleepFn(CHECK_POLL_MS);
       }
     }
   };
-  for (const p of entries) {
-    await read(p);
-  }
-  // The settle set is fixed at this first read: a PR young enough to
-  // qualify keeps both retries even as the pauses themselves age it past
-  // the window.
-  let settling = entries.filter((p) => {
-    if (states.get(p.id).state !== 'none') return false;
-    const touched = touchedAtById.get(p.id);
-    return Number.isFinite(touched) && Date.now() - touched < YOUNG_PR_MS;
-  });
-  for (let round = 0; round < SETTLE_TRIES && settling.length > 0; round += 1) {
-    await deps.sleepFn(SETTLE_MS);
-    for (const p of settling) {
+  // How many re-reads each entry's 'none' still has to survive. A young
+  // entry keeps its tries as the pauses age it past the window. A pass that
+  // met an outage starts everyone's over, once the whole pass is through.
+  const settleTries = new Map(entries.map((p) => [p.id, young.has(p.id) ? SETTLE_TRIES : 0]));
+  const readPass = async (batch) => {
+    metOutage = false;
+    for (const p of batch) {
       await read(p);
     }
-    settling = settling.filter((p) => states.get(p.id).state === 'none');
+    if (metOutage) for (const p of entries) settleTries.set(p.id, SETTLE_TRIES);
+  };
+  const unsettled = () => entries.filter((p) => states.get(p.id).state === 'none' && settleTries.get(p.id) > 0);
+  await readPass(entries);
+  for (let settling = unsettled(); settling.length > 0; settling = unsettled()) {
+    await deps.sleepFn(SETTLE_MS);
+    for (const p of settling) settleTries.set(p.id, settleTries.get(p.id) - 1);
+    await readPass(settling);
   }
   if (args.wait) {
     deadline = Date.now() + waitMin * 60000;
@@ -840,6 +867,34 @@ async function preFlightChecks(ws, deps, prs, args, alreadyMerged, touchedAtById
   throw new Error(`CI checks are not green — nothing merged: ${lines.join('; ')}. ${hint}`);
 }
 
+// What to say about a PR that targets `actual` now although its merge was
+// approved into `base` (gh:328).
+function movedBaseText(p, base, actual) {
+  return `${p.repo}: ${p.url ?? p.id} targets ${actual ?? 'an unknown branch'} now, not ${base}, the branch its merge was approved for`;
+}
+
+// One argument of a command a person or an agent is told to run. Git allows a
+// branch name to hold characters a shell acts on, so anything but a plain
+// name is quoted.
+const shellArg = (v) => (/^[A-Za-z0-9._\/=-]+$/.test(v) ? v : `'${v.replaceAll("'", "'\\''")}'`);
+
+// And the two ways on from there. Re-running --create for the new base finds
+// the open PR and records that branch's own approval and merge method. It
+// must name every entry that is not merged yet, because its --out replaces
+// the PRs file, and none that is: --create looks for open PRs only, so it
+// would open a second one for a branch already merged. So the flags are
+// printed only when every entry's state is known, and still with a word to
+// look first, since `gh pr view` can go on saying OPEN after a merge (gh:310).
+function movedBaseAdvice(unmerged, baseNow, { unknown = [] } = {}) {
+  if (unknown.length > 0) {
+    return `Whether ${unknown.map((p) => p.repo).join(', ')} merged is not known: look at the PR on the forge, then re-run --merge first, which reads every PR again and says how to go on with the one that moved.`;
+  }
+  const flags = unmerged.map((p) => `--repo ${p.repo} --base ${shellArg(`${p.repo}=${baseNow(p)}`)}`).join(' ');
+  return 'To keep the old base, point the PR back at it and re-run --merge. To merge where the PR points now, re-run --create '
+    + 'for exactly these repos and bases, and then --merge under the approval that records. Check on the forge first that each of these PRs is still open, because '
+    + `--create opens a second one for a branch that has merged: ${flags}`;
+}
+
 async function mergePrs(args, deps) {
   const rootDir = resolve(args.root);
   const ws = readWorkspace(rootDir);
@@ -863,6 +918,25 @@ async function mergePrs(args, deps) {
   // seen. So such a PR is recorded as touched now, which puts its "none"
   // through the settle (gh:310). A view that fails any other way — the PR
   // is gone, access is refused — leaves the age unknown as before.
+  //
+  // The view also says which branch the PR targets now, and one that is not
+  // the recorded base ends the run here (gh:328). A view that failed says
+  // nothing about the base, and the fall-through above is still safe: prMerge
+  // is given the recorded base, reads the PR itself before it sends anything,
+  // and sends nothing when that read fails or names another branch.
+  const recordedBase = (p) => p.base || defaultBranchFor(rootDir, p.repo, deps.gitFn);
+  const doneBefore = (p) => (modeOfEntry(p) === 'local' ? localEntryMerged(deps.gitFn, rootDir, p) : alreadyMerged.has(p.id));
+  const refuseMovedBases = (views) => {
+    const isMerged = (p) => doneBefore(p) || views.get(p.id)?.state === 'MERGED';
+    const baseNow = (p) => views.get(p.id)?.baseRefName || recordedBase(p);
+    const moved = prs.filter((p) => modeOfEntry(p) === 'forge' && !isMerged(p) && baseNow(p) !== recordedBase(p));
+    if (moved.length === 0) return;
+    throw new Error(`this run merged nothing — ${moved.map((p) => movedBaseText(p, recordedBase(p), baseNow(p))).join('; ')}. `
+      + movedBaseAdvice(prs.filter((p) => !isMerged(p)), baseNow, {
+        unknown: prs.filter((p) => modeOfEntry(p) === 'forge' && !isMerged(p) && !views.has(p.id)),
+      }));
+  };
+  const views = new Map();
   const alreadyMerged = new Set();
   const touchedAtById = new Map();
   for (const p of prs) {
@@ -874,10 +948,12 @@ async function mergePrs(args, deps) {
       if (err?.code === 'FORGE_UNAVAILABLE') touchedAtById.set(p.id, Date.now());
       continue; // state unknown — the merge attempt below decides
     }
+    views.set(p.id, view);
     if (view?.state === 'MERGED') alreadyMerged.add(p.id);
     const stamps = [view?.createdAt, view?.updatedAt].map((s) => Date.parse(s ?? '')).filter(Number.isFinite);
     if (stamps.length > 0) touchedAtById.set(p.id, Math.max(...stamps));
   }
+  refuseMovedBases(views);
 
   // gh:202: an "operator" entry hands the merge decision to a person. One
   // anywhere governs the whole task — the workspace PR may never merge
@@ -905,6 +981,18 @@ async function mergePrs(args, deps) {
   // red one leaves nothing merged behind it (gh:201).
   await preFlightChecks(ws, deps, prs, args, alreadyMerged, touchedAtById);
 
+  // The gate can take as long as --wait allows, and a base can move
+  // meanwhile. Looking at every PR again here, before the first merge, is
+  // what keeps such a move from leaving a task merged part-way.
+  const viewsNow = new Map();
+  for (const p of prs) {
+    if (modeOfEntry(p) !== 'forge' || alreadyMerged.has(p.id)) continue;
+    try {
+      viewsNow.set(p.id, await entryForge(ws, deps, p).prView({ id: p.id }));
+    } catch { /* prMerge makes its own read, and sends nothing without it */ }
+  }
+  refuseMovedBases(viewsNow);
+
   // A writeIdentity covering the merge or the issue close mints once before
   // anything merges (gh:254): a token failure after the merges would leave
   // a finished task with its issue still open, and one between repos would
@@ -931,12 +1019,15 @@ async function mergePrs(args, deps) {
   const merged = [];
   const failures = [];
   const unconfirmed = new Set();
+  const movedTo = new Map();
   const workspaceEntry = prs.find((p) => p.repo === WORKSPACE_REPO) ?? null;
   const mergeOne = async (p) => {
     if (modeOfEntry(p) === 'local') {
       await mergeLocalEntry(deps.gitFn, rootDir, p);
     } else if (!alreadyMerged.has(p.id)) {
-      await entryForge(ws, deps, p).prMerge({ id: p.id, strategy: p.mergeMethod ?? 'squash', deleteBranch: true });
+      await entryForge(ws, deps, p).prMerge({
+        id: p.id, strategy: p.mergeMethod ?? 'squash', deleteBranch: true, base: recordedBase(p),
+      });
     }
     merged.push(p);
   };
@@ -944,7 +1035,8 @@ async function mergePrs(args, deps) {
     try {
       await mergeOne(p);
     } catch (err) {
-      failures.push(`${p.repo}: ${err.message}`);
+      if (err?.code === 'BASE_CHANGED') movedTo.set(p, err.actual ?? '<branch>');
+      failures.push(movedTo.has(p) ? movedBaseText(p, err.expected, err.actual) : `${p.repo}: ${err.message}`);
       if (err?.code === 'MERGE_UNCONFIRMED') unconfirmed.add(p);
     }
   };
@@ -954,7 +1046,10 @@ async function mergePrs(args, deps) {
   if (failures.length === 0 && workspaceEntry) await attemptMerge(workspaceEntry);
   if (failures.length > 0) {
     const named = (p) => `${p.repo}: ${p.url ?? p.branch}`;
-    const open = prs.filter((p) => !merged.includes(p) && !unconfirmed.has(p)).map(named);
+    // The workspace entry is not attempted after a failure, but it may have
+    // been merged before this run.
+    const left = prs.filter((p) => !merged.includes(p) && !doneBefore(p));
+    const open = left.filter((p) => !unconfirmed.has(p)).map(named);
     // A clause is printed only when it has an entry: "Still open:" with
     // nothing after it would say less than nothing.
     const clauses = [];
@@ -962,8 +1057,11 @@ async function mergePrs(args, deps) {
     if (unconfirmed.size > 0) {
       clauses.push(`Not confirmed: ${prs.filter((p) => unconfirmed.has(p)).map(named).join(', ')}`);
     }
+    const next = movedTo.size === 0
+      ? 'Fix the failure and re-run --merge.'
+      : movedBaseAdvice(left, (p) => movedTo.get(p) ?? recordedBase(p), { unknown: [...unconfirmed] });
     throw new Error(
-      `merge stopped (${failures.join('; ')}). ${clauses.join('. ')}. The workspace repo is never merged ahead of the project repos — fix the failure and re-run --merge.`,
+      `merge stopped (${failures.join('; ')}). ${clauses.join('. ')}. The workspace repo is never merged ahead of the project repos. ${next}`,
     );
   }
 

@@ -172,6 +172,27 @@ for (const [strategy, flag] of [['merge', '--merge'], ['squash', '--squash'], ['
   else fail(`a missing PR is PrNotFound with no merge sent, got: ${threw?.message ?? 'no throw'}`);
 }
 
+// `base` is the branch the caller was given leave to merge into. It is held
+// against the read made just before the merge, so a PR retargeted since is
+// refused with nothing sent (gh:328). A merged PR is success wherever it went.
+for (const [what, over, expected] of [
+  ['the same base', { base: { ref: 'integration/x' } }, 'merged'],
+  ['another base', { base: { ref: 'main' } }, 'BASE_CHANGED'],
+  ['no base in the answer', {}, 'BASE_CHANGED'],
+  ['another base, already merged', { base: { ref: 'main' }, state: 'closed', merged: true }, 'merged'],
+]) {
+  const spawnFn = buildSpawn({ [REST_KEY]: restState(over), 'pr merge 42 --repo foo/bar --squash': '' });
+  const forge = createForge({ type: 'github', repo: 'foo/bar' }, { spawnFn });
+  let got;
+  let message = '';
+  try { got = (await forge.prMerge({ id: 'foo/bar#42', strategy: 'squash', base: 'integration/x' })).merged && 'merged'; } catch (e) { got = e.code; message = e.message; }
+  const sent = spawnFn.calls.some((c) => c.args[1] === 'merge');
+  if (got === expected && sent === (what === 'the same base')) ok();
+  else fail(`prMerge with ${what}: ${got}, merge sent: ${sent} ${message}`);
+  if (expected === 'merged' || message.includes('integration/x')) ok();
+  else fail(`the refusal should name the expected base: ${message}`);
+}
+
 console.log('# prMerge: a merge gh did not answer is settled by reading the PR again (gh:310)');
 
 const PR_URL = 'https://github.com/foo/bar/pull/42';

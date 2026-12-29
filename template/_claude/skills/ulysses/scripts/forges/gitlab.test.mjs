@@ -239,6 +239,29 @@ for (const [strategy, flag] of [['merge', null], ['squash', '--squash'], ['rebas
   else fail(`expected MergeRejected, got: ${threw?.message ?? 'no throw'}`);
 }
 
+// `base` is the branch the caller was given leave to merge into. It is held
+// against the view made just before the merge, so an MR retargeted since is
+// refused with nothing sent (gh:328). A merged MR is success wherever it went.
+for (const [what, view, expected] of [
+  ['the same base', mergingView({ target_branch: 'integration/x' }), 'merged'],
+  ['another base', mergingView({ target_branch: 'main' }), 'BASE_CHANGED'],
+  ['another base, already merged', mrEntity({ target_branch: 'main', state: 'merged', merged_at: MERGED_AT }), 'merged'],
+]) {
+  const spawnFn = buildSpawn({
+    [`mr view 42 --repo ${PROJECT} --output json`]: view,
+    [`mr merge 42 --repo ${PROJECT} --yes --auto-merge=false --squash`]: '',
+  });
+  const forge = createForge({ type: 'gitlab', repo: PROJECT }, { spawnFn });
+  let got;
+  let message = '';
+  try { got = (await forge.prMerge({ id: `${PROJECT}!42`, strategy: 'squash', base: 'integration/x' })).merged && 'merged'; } catch (e) { got = e.code; message = e.message; }
+  const sent = spawnFn.calls.some((c) => c.args[1] === 'merge');
+  if (got === expected && sent === (what === 'the same base')) ok();
+  else fail(`prMerge with ${what}: ${got}, merge sent: ${sent} ${message}`);
+  if (expected === 'merged' || (message.includes('integration/x') && message.includes('main'))) ok();
+  else fail(`the refusal should name both bases: ${message}`);
+}
+
 console.log('# prMerge: a merge glab did not answer is settled by viewing the MR again (gh:310)');
 
 const VIEW_KEY = `mr view 42 --repo ${PROJECT} --output json`;
