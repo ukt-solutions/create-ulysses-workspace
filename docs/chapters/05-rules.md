@@ -12,7 +12,7 @@ A rule is a markdown file that gives Claude standing instructions. Unlike skills
 
 Rules live in `.claude/rules/` and are tracked in git. Every `.md` file in this directory is loaded on every turn — unless it declares `paths:` frontmatter, which defers loading until a matching file is touched (see "Path-Scoped Rules" below). This means the team shares the same behavioral constraints, and changes to rules are versioned and reviewable like any other code change.
 
-The template ships seventeen rules: eight active, one of which is path-scoped, and nine optional.
+The template ships seventeen rules: eight active, one of which is path-scoped, and nine optional. One more file in the folder is not a rule anyone writes: `canonical.md` is generated from `workspace-context/shared/locked/` ([Chapter 3](03-workspace-context.md)), so edit the files there, and do not give a rule of your own that name.
 
 ## Active Rules
 
@@ -66,7 +66,7 @@ The workspace uses a three-state file convention for activation control:
 | `.md.skip` | Available | Present in the workspace but not loaded. Drop `.skip` to activate |
 | `local-only-*.md` | Personal | Active on your machine, gitignored, not shared |
 
-To activate an optional rule, rename it: `scope-guard.md.skip` becomes `scope-guard.md`. An activated rule stays the template's: `/workspace-update` leaves it active and never reinstates the `.skip` file, and it delivers the template's later changes to the active file as it would to any other — batched while you haven't edited the rule, merged three-way when you have and the template changed it too ([Chapter 10](10-installation-and-upgrades.md#how-locally-edited-files-are-merged)). To deactivate an active rule for your local environment without affecting the team, rename it to add `.skip`. To add a personal rule that only you use, create a `local-only-` prefixed file.
+To activate an optional rule, rename it: `scope-guard.md.skip` becomes `scope-guard.md`. An activated rule stays the template's: `/workspace-update` leaves it active and never reinstates the `.skip` file, and it delivers the template's later changes to the active file as it would to any other — batched while you haven't edited the rule, merged three-way when you have and the template changed it too ([Chapter 10](10-installation-and-upgrades.md#how-locally-edited-files-are-merged)). A `.skip` left beside the `.md` — a copy where a rename was meant — loads nothing: the `.md` is the rule that runs, and `/workspace-update` still treats the rule as active, never updates that copy, and offers to delete it. To deactivate an active rule for your local environment without affecting the team, rename it to add `.skip`. To add a personal rule that only you use, create a `local-only-` prefixed file.
 
 This convention applies universally across the workspace — not just to rules but also to shared context files. It is the same mechanism everywhere: the file extension controls visibility, the `local-only-` prefix controls sharing.
 

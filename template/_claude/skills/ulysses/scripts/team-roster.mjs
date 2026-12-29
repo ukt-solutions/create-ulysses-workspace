@@ -74,6 +74,7 @@ import {
   readForgeLogin,
 } from '../lib/team-roster.mjs';
 import { renderClaudeLocal, ensurePerUserIndex } from './generate-claude-local.mjs';
+import { CANONICAL_RULE_PATH } from '../lib/canonical-rule.mjs';
 import { wantsHelp, printUsage } from '../lib/usage.mjs';
 
 function isMainModule(metaUrl) {
@@ -432,8 +433,15 @@ export function planAliasMerge(ctx, alias, { spawnFn = nodeSpawnSync } = {}) {
   }
 
   // Hand-written references to the old folder elsewhere in the tree. The
-  // generated catalogs are rebuilt, so they are not listed.
-  const generated = new Set([`${ctx.wcDir}/index.md`, `${ctx.wcDir}/canonical.md`]);
+  // generated catalogs are rebuilt after the move, so they are not listed:
+  // the shared index, the canonical rule — which repeats, word for word, a
+  // locked file that names the alias folder — and the old canonical a
+  // workspace has yet to move. Each per-user index is filtered by shape.
+  const generated = new Set([
+    `${ctx.wcDir}/index.md`,
+    `${ctx.wcDir}/canonical.md`,
+    CANONICAL_RULE_PATH,
+  ]);
   const refs = gitLines(ctx.absRoot, ['grep', '-z', '-l', '-F', '-e', `team-member/${alias}/`, '--'], spawnFn) || [];
   plan.references = refs
     .filter((p) => !p.startsWith(`${from}/`) && !generated.has(p) && !/\/team-member\/[^/]+\/index\.md$/.test(p));

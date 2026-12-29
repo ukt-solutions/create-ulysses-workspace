@@ -75,6 +75,8 @@ function makeWorkspace(opts = {}, mutate = null) {
     join(root, 'workspace-context', 'shared', 'locked', 'truth.md'),
     '---\ndescription: A locked truth.\npriority: critical\n---\nTruths are true.\n',
   );
+  // CLAUDE.md as the template writes it: no canonical include, because
+  // canonical is a rule and loads on its own (gh:315).
   writeFileSync(
     join(root, 'CLAUDE.md'),
     '## Workspace: fixture\n\n'
@@ -82,7 +84,6 @@ function makeWorkspace(opts = {}, mutate = null) {
       + '- `/demo` — demonstrate\n\n'
       + '## Config\n'
       + '@workspace.json\n'
-      + '@workspace-context/canonical.md\n'
       + '@workspace-context/index.md\n',
   );
   writeFileSync(
@@ -104,13 +105,32 @@ function makeWorkspace(opts = {}, mutate = null) {
   return root;
 }
 
-/** Regenerate index.md/canonical.md the way --write does, so section 5 is clean. */
+/** Regenerate the catalogs the way --write does — the shared index, the canonical rule, each per-user index — so section 5 is clean. */
 function writeCatalogs(root) {
   for (const a of regenerateAll(root)) {
     mkdirSync(dirname(a.path), { recursive: true });
     writeFileSync(a.path, a.content);
   }
 }
+
+// Where the builder writes canonical (gh:315), and where it wrote it before.
+const RULE = '.claude/rules/canonical.md';
+const OLD_CANONICAL = 'workspace-context/canonical.md';
+const rulePath = (root) => join(root, ...RULE.split('/'));
+const oldCanonicalPath = (root) => join(root, ...OLD_CANONICAL.split('/'));
+
+/** Edit the generated rule in place: it keeps its header, so it reads as stale, not as the workspace's own. */
+function staleCanonical(root) {
+  writeFileSync(rulePath(root), `${readFileSync(rulePath(root), 'utf8')}A hand edit.\n`);
+}
+
+// The old canonical, as the builder wrote it before it was a rule.
+const EARLY_CANONICAL = [
+  '---', 'type: canonical', '---', '',
+  '# workspace-context — canonical truths', '',
+  '> Auto-generated concatenation of `shared/locked/*.md`. Hand edits will be overwritten — update source files instead.', '',
+  '## truth', '', 'Truths are true.', '',
+].join('\n');
 
 function cleanup(root) {
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -182,6 +202,70 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
     'missing local-only import is info, not issue');
   assertEq(result.summary.exitCode, 1, 'cross-reference issues exit 1');
   cleanup(root);
+}
+
+// 2b. section 1 — the old canonical include (gh:315). The builder deletes
+//     workspace-context/canonical.md when it writes the rule, and an update
+//     drops the include only once the file is gone. So for one update the
+//     line dangles: an info on CLAUDE.md, which says where canonical loads
+//     from now and who drops the line. While the file is still there the
+//     import resolves, and the copy is section 5's finding alone. The catalog
+//     imports stay section 5's to report, the rule's path included.
+{
+  const withImport = (r) => {
+    writeFileSync(
+      join(r, 'CLAUDE.md'),
+      '## Workspace: fixture\n\n'
+        + '## Skills\n'
+        + '- `/demo` — demonstrate\n\n'
+        + '## Config\n'
+        + '@workspace.json\n'
+        + `@${OLD_CANONICAL}\n`
+        + '@workspace-context/index.md\n',
+    );
+    writeCatalogs(r);
+  };
+  const DANGLING = `@${OLD_CANONICAL} loads nothing — canonical is generated at ${RULE} now and loads from there; the next /workspace-update offers to drop this line`;
+
+  // Dangling: the file is gone, the line is still there.
+  const root = makeWorkspace({}, withImport);
+  const result = await audit(root);
+  assertEq(bySection(result, 'cross-reference').map((f) => [f.severity, f.file, f.message]), [['info', 'CLAUDE.md', DANGLING]],
+    'a dangling old canonical include is one info on CLAUDE.md');
+  assertEq(result.summary.exitCode, 0, 'and it exits 0: nothing is broken');
+  const marked = await audit(root, { changed: ['CLAUDE.md'] });
+  assertEq(bySection(marked, 'cross-reference').map((f) => f.fromUpdate), [true],
+    'it is marked from this update: the update that moved the file leaves the line');
+  cleanup(root);
+
+  // The old file still there: the import resolves, and section 5 owns the copy.
+  const left = makeWorkspace({}, (r) => {
+    withImport(r);
+    writeFileSync(oldCanonicalPath(r), EARLY_CANONICAL);
+  });
+  const leftResult = await audit(left);
+  assertEq(bySection(leftResult, 'cross-reference'), [], 'nothing in section 1 names the old include while its file is there');
+  assertEq(bySection(leftResult, 'auto-files').map((f) => [f.severity, f.file]), [['issue', OLD_CANONICAL]],
+    'section 5 reports the copy once');
+  cleanup(left);
+
+  // Clean: a CLAUDE.md without the line.
+  const clean = makeWorkspace();
+  assertEq(bySection(await audit(clean), 'cross-reference'), [], 'a CLAUDE.md without the old include reports nothing in section 1');
+  cleanup(clean);
+
+  // The catalog imports stay section 5's: a missing one is no dangling reference here.
+  for (const [line, rel] of [['@workspace-context/index.md', 'workspace-context/index.md'], [`@${RULE}`, RULE]]) {
+    const missing = makeWorkspace({}, (r) => {
+      writeFileSync(join(r, 'CLAUDE.md'), `## Workspace: fixture\n\n## Skills\n- \`/demo\` — demonstrate\n\n${line}\n`);
+      rmSync(join(r, ...rel.split('/')));
+    });
+    const missingResult = await audit(missing);
+    assertEq(bySection(missingResult, 'cross-reference'), [], `${line} absent is no finding in section 1`);
+    assertTrue(bySection(missingResult, 'auto-files').some((f) => f.file === rel && f.message.includes('missing')),
+      `${line} absent is reported missing in section 5`);
+    cleanup(missing);
+  }
 }
 
 // 3. section 2 — frontmatter integrity across the mechanical checks
@@ -863,16 +947,18 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
   cleanup(bare);
 }
 
-// 6. section 5 — auto-file drift
+// 6. section 5 — auto-file drift. Canonical is the rule at
+//    .claude/rules/canonical.md (gh:315): one edited by hand keeps its
+//    header, so it is stale, as the file under workspace-context/ once was.
 {
   const root = makeWorkspace({}, (r) => {
-    writeFileSync(join(r, 'workspace-context', 'canonical.md'), 'hand edited\n');
+    staleCanonical(r);
     rmSync(join(r, 'workspace-context', 'index.md'));
   });
   const result = await audit(root);
   const af = bySection(result, 'auto-files');
-  assertTrue(af.some((f) => f.severity === 'issue' && f.file === 'workspace-context/canonical.md' && f.message.includes('stale')),
-    'stale canonical.md is an issue');
+  assertTrue(af.some((f) => f.severity === 'issue' && f.file === RULE && f.message.includes('stale')),
+    'stale canonical.md is an issue, on the rule');
   assertTrue(af.some((f) => f.severity === 'issue' && f.file === 'workspace-context/index.md' && f.message.includes('missing')),
     'missing index.md is an issue');
   assertEq(result.summary.exitCode, 1, 'auto-file drift exits 1');
@@ -913,11 +999,121 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
   });
   const result = await audit(root);
   const af = bySection(result, 'auto-files');
-  assertTrue(af.some((f) => f.severity === 'warning' && f.file === 'workspace-context/canonical.md' && f.message.includes('exceeds')),
-    'over-budget canonical is a warning');
+  assertTrue(af.some((f) => f.severity === 'warning' && f.file === RULE && f.message.includes('exceeds')),
+    'over-budget canonical is a warning, on the rule');
   assertEq(result.summary.canonical.status, 'over-budget', 'summary carries the canonical status');
   assertEq(result.summary.exitCode, 0, 'over-budget canonical alone exits 0');
   cleanup(root);
+}
+
+// 6b. section 5 — where canonical stands (gh:315). The builder writes
+//     canonical as a rule and deletes the copy it once left under
+//     workspace-context/. A generated copy still there is an issue: the rule
+//     is what loads canonical now, so the copy is a second loading wherever
+//     CLAUDE.md still imports it. A file of the workspace's own at either
+//     path is an issue on its own path, and is never also reported missing or
+//     stale. Each has its clean counterpart.
+{
+  // A generated copy at the old path: the finding says where canonical is
+  // generated now, what the copy costs, and what moves it on.
+  const root = makeWorkspace({}, (r) => {
+    writeFileSync(oldCanonicalPath(r), EARLY_CANONICAL);
+  });
+  const result = await audit(root);
+  const leftover = bySection(result, 'auto-files').filter((f) => f.file === OLD_CANONICAL);
+  assertEq(leftover.length, 1, 'one finding on the old path');
+  assertEq(leftover.map((f) => f.severity), ['issue'], 'and an issue: canonical would load twice');
+  const leftoverText = leftover.map((f) => f.message).join('\n');
+  for (const part of [RULE, 'loads a second time', 'build-workspace-context.mjs --write']) {
+    assertTrue(leftoverText.includes(part), `the finding says "${part}"`);
+  }
+  assertEq(result.summary.exitCode, 1, 'a leftover copy exits 1');
+  cleanup(root);
+
+  // Clean: no copy at the old path, nothing in the way, the rule current.
+  const clean = makeWorkspace();
+  assertEq(bySection(await audit(clean), 'auto-files'), [], 'a workspace on the rule alone has nothing to report in section 5');
+  cleanup(clean);
+
+  // A rule of the workspace's own at the rule's path.
+  const ours = makeWorkspace({}, (r) => {
+    writeFileSync(rulePath(r), '# Canonical\n\nOur own rules, by hand.\n');
+  });
+  const oursResult = await audit(ours);
+  const inTheWay = bySection(oursResult, 'auto-files');
+  assertEq(inTheWay.map((f) => [f.severity, f.file]), [['issue', RULE]],
+    'one issue on the rule path — and nothing calls the rule missing or stale');
+  const inTheWayText = inTheWay.map((f) => f.message).join('\n');
+  for (const part of ['the workspace\u0027s own file', 'rename it', 'build-workspace-context.mjs --write']) {
+    assertTrue(inTheWayText.includes(part), `the finding says "${part}"`);
+  }
+  assertEq(oursResult.summary.exitCode, 1, 'a file in the way exits 1');
+  cleanup(ours);
+
+  // The same rule with the generated copy still at the old path, where the
+  // builder leaves it: that copy is what loads canonical, so it is not
+  // reported as a second loading, nor --write offered as its cure.
+  const oursAndOld = makeWorkspace({}, (r) => {
+    writeFileSync(rulePath(r), '# Canonical\n\nOur own rules, by hand.\n');
+    writeFileSync(oldCanonicalPath(r), EARLY_CANONICAL);
+  });
+  assertEq(bySection(await audit(oursAndOld), 'auto-files').map((f) => [f.severity, f.file]), [['issue', RULE]],
+    'only the rule in the way is reported while the old copy still loads canonical');
+  cleanup(oursAndOld);
+
+  // A hand-written file at the old path.
+  const written = makeWorkspace({}, (r) => {
+    writeFileSync(oldCanonicalPath(r), 'Our own notes on what is canonical here.\n');
+  });
+  const writtenResult = await audit(written);
+  const handWritten = bySection(writtenResult, 'auto-files');
+  assertEq(handWritten.map((f) => [f.severity, f.file]), [['issue', OLD_CANONICAL]],
+    'one issue on the old path; the current rule is left out of it');
+  const handWrittenText = handWritten.map((f) => f.message).join('\n');
+  for (const part of ['hand-written file', 'move it, or delete it', 'build-workspace-context.mjs --write']) {
+    assertTrue(handWrittenText.includes(part), `the finding says "${part}"`);
+  }
+  assertEq(writtenResult.summary.exitCode, 1, 'and it exits 1');
+  cleanup(written);
+}
+
+// 6c. The budget findings name the rule (gh:315), each with a clean
+//     counterpart: the info when canonical fits its budget only by trimming
+//     or stubbing reference files, and nothing at all when the budget is off
+//     or met in full.
+{
+  const withBudget = async (budgetBytes, files) => {
+    const root = makeWorkspace({}, (r) => {
+      const config = JSON.parse(readFileSync(join(r, 'workspace.json'), 'utf8'));
+      config.workspace.canonicalBudgetBytes = budgetBytes;
+      writeFileSync(join(r, 'workspace.json'), JSON.stringify(config, null, 2) + '\n');
+      for (const [name, text] of Object.entries(files)) {
+        writeFileSync(join(r, 'workspace-context', 'shared', 'locked', name), text);
+      }
+      writeCatalogs(r);
+    });
+    const result = await audit(root);
+    cleanup(root);
+    return result;
+  };
+  const TRIMMABLE = [
+    '---', 'description: A reference.', 'priority: reference', '---', '',
+    'Keep this summary.', '',
+    '<!-- canonical:trim -->', 'X'.repeat(2000), '<!-- canonical:end-trim -->', '',
+  ].join('\n');
+
+  const trimmed = await withBudget(1000, { 'reference.md': TRIMMABLE });
+  assertEq(trimmed.summary.canonical.status, 'trimmed', 'the fixture fits its budget by trimming');
+  assertEq(bySection(trimmed, 'auto-files').map((f) => [f.severity, f.file, f.message]), [[
+    'info', RULE, 'canonical fits its budget with 1 trimmed and 0 stubbed reference file(s)',
+  ]], 'one info on the rule says how canonical fits');
+  assertEq(trimmed.summary.exitCode, 0, 'and it exits 0');
+
+  for (const budget of [null, 40960]) {
+    const met = await withBudget(budget, { 'reference.md': TRIMMABLE });
+    assertEq(met.summary.canonical.status, 'ok', `budget ${budget}: canonical ships in full`);
+    assertEq(bySection(met, 'auto-files'), [], `budget ${budget}: no budget finding`);
+  }
 }
 
 // 7. section 6 — always-loaded budget
@@ -1149,9 +1345,9 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
 }
 {
   const root = makeWorkspace({}, (r) => {
-    writeFileSync(join(r, 'workspace-context', 'canonical.md'), 'hand edited\n');
+    staleCanonical(r);
   });
-  const result = await audit(root, { changed: ['workspace-context/canonical.md'] });
+  const result = await audit(root, { changed: [RULE] });
   const text = renderReport(result);
   assertTrue(text.includes('is stale'), 'report renders the stale finding');
   assertTrue(text.includes('(from this update)'), 'report marks fromUpdate findings');
@@ -1168,10 +1364,10 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
 }
 {
   const root = makeWorkspace({}, (r) => {
-    writeFileSync(join(r, 'workspace-context', 'canonical.md'), 'hand edited\n');
+    staleCanonical(r);
   });
   const listFile = join(root, 'changed.txt');
-  writeFileSync(listFile, 'workspace-context/canonical.md\nCLAUDE.md\n');
+  writeFileSync(listFile, `${RULE}\nCLAUDE.md\n`);
   const r = spawnSync(
     process.execPath,
     [join(here, 'maintenance-audit.mjs'), '--root', root, '--offline', '--json', '--changed', listFile],
@@ -1285,7 +1481,7 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
 //     and hooks/_utils.mjs the audit imports, so copy those alongside it.
 {
   const root = makeWorkspace({}, (r) => {
-    writeFileSync(join(r, 'workspace-context', 'canonical.md'), 'hand edited\n');
+    staleCanonical(r);
   });
   const payloadClaude = join(root, '.workspace-update', '.claude');
   const nestedScripts = join(payloadClaude, 'scripts');
@@ -1295,7 +1491,7 @@ assertEq(toPosix(win32.join('.claude', 'skills', 'workspace-update')), '.claude/
     writeFileSync(join(nestedScripts, f), readFileSync(join(here, f), 'utf8'));
   }
   mkdirSync(join(payloadClaude, 'lib'), { recursive: true });
-  for (const f of ['freshness.mjs', 'registry-check.mjs', 'require-node.mjs', 'session-frontmatter.mjs', 'team-roster.mjs', 'usage.mjs']) {
+  for (const f of ['canonical-rule.mjs', 'freshness.mjs', 'registry-check.mjs', 'require-node.mjs', 'session-frontmatter.mjs', 'team-roster.mjs', 'usage.mjs']) {
     writeFileSync(join(payloadClaude, 'lib', f), readFileSync(join(here, '..', 'lib', f), 'utf8'));
   }
   mkdirSync(join(payloadClaude, 'hooks'), { recursive: true });
@@ -2282,7 +2478,7 @@ function teamWorkspace(team = TEAM) {
     writeFileSync(join(copy, 'scripts', f), readFileSync(join(here, f), 'utf8'));
   }
   mkdirSync(join(copy, 'lib'), { recursive: true });
-  for (const f of ['freshness.mjs', 'registry-check.mjs', 'require-node.mjs', 'session-frontmatter.mjs', 'team-roster.mjs', 'usage.mjs']) {
+  for (const f of ['canonical-rule.mjs', 'freshness.mjs', 'registry-check.mjs', 'require-node.mjs', 'session-frontmatter.mjs', 'team-roster.mjs', 'usage.mjs']) {
     writeFileSync(join(copy, 'lib', f), readFileSync(join(here, '..', 'lib', f), 'utf8'));
   }
   mkdirSync(join(copy, 'hooks'), { recursive: true });
@@ -2292,6 +2488,55 @@ function teamWorkspace(team = TEAM) {
   assertTrue(fn.stdout.includes(UNKNOWN('no-such-hook')), `a function hook list is read: the unknown name is still reported (stderr: ${fn.stderr.slice(0, 200)})`);
   assertTrue(!fn.stdout.includes(UNKNOWN('some-function-hook')), 'a disabledHooks entry naming a function hook is not reported');
   cleanup(fnRoot);
+}
+
+// 22b. section 3 — a rule the workspace holds under both names, its .md
+//     active and a .skip beside it (gh:309): activated by a copy instead of
+//     a rename, or left so by an earlier update. The .md is the rule that
+//     loads and the .skip does nothing, so nothing is broken — one info line
+//     per pair, on the .skip, and the exit code stays 0. Either file alone is
+//     what it always was, an active rule or an optional one, and reports
+//     nothing.
+{
+  const pairs = (result) => bySection(result, 'structure').filter((f) => f.message.includes('sits beside the active'));
+  const STRAY = (name) => `sits beside the active rules/${name}.md — the .md is the rule that loads and this .skip does nothing; delete it if it is not wanted`;
+  const withRules = (names) => makeWorkspace({}, (r) => {
+    for (const name of names) writeFileSync(join(r, '.claude', 'rules', name), 'A rule.\n');
+  });
+
+  // One pair, beside a .skip nobody activated.
+  const one = withRules(['paired.md', 'paired.md.skip', 'dormant.md.skip']);
+  const result = await audit(one);
+  assertEq(pairs(result).map((f) => [f.section, f.severity, f.file, f.message]), [
+    ['structure', 'info', '.claude/rules/paired.md.skip', STRAY('paired')],
+  ], 'rulePairReported: a rule under both names is one info line on the .skip, and a .skip with no active rule reports nothing');
+  assertEq(result.summary.exitCode, 0, 'a pair is info — the exit code stays 0');
+  assertEq(result.summary.issues, 0, 'and it is never counted as an issue');
+  assertTrue(renderReport(result).includes(STRAY('paired')), 'the human report carries the line');
+  cleanup(one);
+
+  // Several pairs are several lines, by rule name.
+  const several = withRules(['zeta.md', 'zeta.md.skip', 'alpha.md', 'alpha.md.skip']);
+  assertEq(pairs(await audit(several)).map((f) => f.file), ['.claude/rules/alpha.md.skip', '.claude/rules/zeta.md.skip'],
+    'every pair is its own line, in name order');
+  cleanup(several);
+
+  // Either alone: an active rule (the fixture's keep.md is one), a .skip
+  // nobody activated, and names that are no pair at all.
+  for (const names of [[], ['dormant.md.skip'], ['standalone.md'], ['notes.md', 'notes.md.skip.txt'], ['other.md.skip.txt']]) {
+    const root = withRules(names);
+    assertEq(pairs(await audit(root)), [], `rules ${JSON.stringify(names)} report no pair`);
+    cleanup(root);
+  }
+
+  // A .md.skip outside the rules folder has no active twin: under skills/
+  // it is a file of the skill's, not a rule waiting beside one.
+  const elsewhere = makeWorkspace({}, (r) => {
+    writeFileSync(join(r, '.claude', 'skills', 'demo', 'notes.md'), 'notes\n');
+    writeFileSync(join(r, '.claude', 'skills', 'demo', 'notes.md.skip'), 'notes\n');
+  });
+  assertEq(pairs(await audit(elsewhere)), [], 'a .md beside a .md.skip under skills/ is no pair');
+  cleanup(elsewhere);
 }
 
 // 8a. no roster → no findings, one ✓ line that says the checks are off

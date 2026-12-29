@@ -151,7 +151,7 @@ console.log('# classify-update');
     readFileSync(join(here, 'template-modifications.mjs'), 'utf8'),
   );
   mkdirSync(join(payload, '.claude', 'lib'), { recursive: true });
-  for (const f of ['session-frontmatter.mjs', 'registry-check.mjs', 'require-node.mjs', 'usage.mjs']) {
+  for (const f of ['canonical-rule.mjs', 'session-frontmatter.mjs', 'registry-check.mjs', 'require-node.mjs', 'usage.mjs']) {
     writeFileSync(
       join(payload, '.claude', 'lib', f),
       readFileSync(join(here, '..', 'lib', f), 'utf8'),
@@ -171,6 +171,7 @@ console.log('# classify-update');
   assertEq(
     parsed.new,
     [
+      '.claude/lib/canonical-rule.mjs',
       '.claude/lib/registry-check.mjs',
       '.claude/lib/require-node.mjs',
       '.claude/lib/session-frontmatter.mjs',
@@ -751,6 +752,373 @@ console.log('# classify-update');
   }
 }
 
+// 6h. An active rule with its .skip still installed beside it (gh:309) — a
+//     copy where a rename was meant, or a .skip an earlier update put back.
+//     The active file is the one the workspace runs, so the rule is an
+//     activated entry and its kind is the active file's, whatever the .skip
+//     holds. Judged in place instead, the .skip took the update, the active
+//     rule was left out of every list, and nobody was told. The .skip is in
+//     no other list; the entry carries `skipAlsoInstalled: true` and
+//     `skipEdited` — whether deleting the .skip would lose bytes that exist
+//     nowhere else: in the payload's .skip, in the baseline's entry for the
+//     .skip path, or in the active file.
+//
+//     Which baseline entry may be believed is activatedRuleBase's to say,
+//     and for a pair it says less. The baselines 1.0.0-rc.10 and rc.11 wrote
+//     carry the mark, but their writer kept a pair's .skip entry against the
+//     .skip beside the rule, never the rule: an update that took the .skip
+//     from v1 to v2 recorded v2 while the active file stayed at v1. So the
+//     .skip entry counts only while the active file is exactly what it
+//     records — the match itself proves the file an untouched template copy.
+//     Under any other active file the rule is `differs` once it differs from
+//     the payload, never `localOnly`, which would file a missed update away,
+//     and there is nothing to merge it against.
+{
+  const sha = (text) => createHash('sha256').update(text).digest('hex');
+  const SKIP = '.claude/rules/optional.md.skip';
+  const ACTIVE = '.claude/rules/optional.md';
+  const V1 = '# optional v1\n';
+  const V2 = '# optional v1\n# a line the template added for v2\n';
+  const V3 = '# optional v1\n# a line the template added for v2\n# another, for v3\n';
+  const OURS = '# optional v1\n# a line of ours\n';
+  const OURS_IN_SKIP = '# optional v1\n# a line of ours, in the .skip\n';
+
+  // A workspace holding the rule under both names — `active` and `stray` —
+  // with a payload shipping `shipped` as the .skip. Its baseline records v1
+  // for the .skip unless `baseline` says otherwise (null for none), and
+  // carries the mark of one that tracks activated rules (6d) unless `tracked`
+  // says otherwise.
+  const setupPair = ({ active, stray, shipped = V2, baseline = { [SKIP]: sha(V1) }, tracked = true }) => {
+    const root = setupWorkspace();
+    const payload = setupPayload(root);
+    mkdirSync(join(payload, '.claude', 'rules'), { recursive: true });
+    mkdirSync(join(root, '.claude', 'rules'), { recursive: true });
+    writeFileSync(join(payload, SKIP), shipped);
+    writeFileSync(join(root, ACTIVE), active);
+    writeFileSync(join(root, SKIP), stray);
+    if (baseline !== null) {
+      writeFileSync(join(root, '.claude', '.template-baseline.json'), JSON.stringify({
+        templateVersion: '0.22.0',
+        ...(tracked ? { activatedRules: 'tracked' } : {}),
+        files: baseline,
+      }) + '\n');
+    }
+    return root;
+  };
+  const clean = (root) => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  const pathOf = (entry) => (typeof entry === 'string' ? entry : entry.file);
+  const inPlainLists = (result) => ['new', 'identical', 'updated', 'differs', 'localOnly', 'deletedLocally', 'removed']
+    .filter((list) => result[list].some((entry) => [SKIP, ACTIVE].includes(pathOf(entry))));
+  // The rule is one activated entry of the given kind with the two fields a
+  // pair carries, and neither of its names is in a plain list.
+  const assertPair = (result, kind, skipEdited, msg) => {
+    assertEq(result.activated,
+      [{ skip: SKIP, active: ACTIVE, kind, skipAlsoInstalled: true, skipEdited }], msg);
+    assertEq(inPlainLists(result), [], `${msg} — neither of the rule's names is in a plain list`);
+  };
+
+  // Untouched since the baseline, and the template moved on: the batch kind,
+  // as it is for a file in place. The .skip beside it holds the old content
+  // — or the payload's, as an update that rewrote only the inactive copy left
+  // it — and is in no other list: neither updated nor identical.
+  {
+    const stale = setupPair({ active: V1, stray: V1 });
+    assertPair(classifyUpdate({ root: stale }), 'updated', false,
+      'activatedPair: an untouched active rule is updated, with the old .skip beside it');
+    clean(stale);
+
+    const rewritten = setupPair({ active: V1, stray: V2 });
+    assertPair(classifyUpdate({ root: rewritten }), 'updated', false,
+      'activatedPair: and with a .skip an earlier update already rewrote');
+    clean(rewritten);
+  }
+
+  // Edited here, and changed in the template too: differs, the kind that is
+  // asked about.
+  {
+    const root = setupPair({ active: OURS, stray: V1 });
+    assertPair(classifyUpdate({ root }), 'differs', false,
+      'activatedPair: an edit meeting a template change is differs');
+    clean(root);
+  }
+
+  // Behind what the marked baseline records. The .skip beside the rule was
+  // taken to v2 and the entry with it, while the active file stayed at v1.
+  // Believed, that entry would make the missed update a local edit never
+  // asked about — the payload is v2 — and with the payload on v3 it would
+  // pass for the merge's ancestor, and the missed update for a deliberate
+  // revert. It is not believed: the rule is differs either way, and nothing
+  // merges it.
+  {
+    const behind = setupPair({ active: V1, stray: V2, baseline: { [SKIP]: sha(V2) } });
+    assertPair(classifyUpdate({ root: behind }), 'differs', false,
+      'activatedPair: a rule behind what the marked baseline records reads differs, not localOnly');
+    clean(behind);
+
+    const further = setupPair({ active: V1, stray: V2, shipped: V3, baseline: { [SKIP]: sha(V2) } });
+    assertPair(classifyUpdate({ root: further }), 'differs', false,
+      'activatedPair: and so it reads with the payload on v3');
+    mkdirSync(join(further, '.workspace-update', '.template-base', '.claude', 'rules'), { recursive: true });
+    writeFileSync(join(further, '.workspace-update', '.template-base', SKIP), V2);
+    const merge = mergeTemplateFiles({ root: further });
+    assertEq([merge.noBase, merge.merged, merge.conflicted], [[ACTIVE], [], []],
+      'activatedPair: though a base is staged and hashes to the entry, it is no ancestor');
+    clean(further);
+  }
+
+  // A .skip edited here: `skipEdited` says so, and the kind stays the active
+  // file's. Only the template's own copies vouch for a .skip's bytes — the
+  // payload's .skip and the baseline's entry — and the active file is no
+  // witness that they are kept: it may hold the same edit today and the
+  // template's version once the update is applied, which leaves the .skip
+  // the only copy of the edit.
+  {
+    const untouched = setupPair({ active: V1, stray: OURS_IN_SKIP });
+    assertPair(classifyUpdate({ root: untouched }), 'updated', true,
+      'activatedPair: an edited .skip is reported, and the kind is still the active file\'s');
+    clean(untouched);
+
+    const edited = setupPair({ active: OURS, stray: OURS_IN_SKIP });
+    assertPair(classifyUpdate({ root: edited }), 'differs', true,
+      'activatedPair: with an edited .skip beside an edited rule');
+    clean(edited);
+
+    // Active and stray holding the same edit, the baseline v1, the payload
+    // v2 — and the active rule then taking the template's version.
+    const shared = setupPair({ active: OURS, stray: OURS });
+    assertPair(classifyUpdate({ root: shared }), 'differs', true,
+      'activatedPair: a .skip holding the same edit as the active rule is edited — the active file is no copy that keeps it');
+    writeFileSync(join(shared, ACTIVE), V2);
+    assertEq(classifyUpdate({ root: shared }).activated[0],
+      { skip: SKIP, active: ACTIVE, kind: 'identical', skipAlsoInstalled: true, skipEdited: true },
+      'activatedPair: once the active rule takes the template\'s version, the .skip is the only copy of the edit and still reads edited');
+    clean(shared);
+  }
+
+  // Equal to the payload: identical, whatever the baseline says. The .skip
+  // beside it still holds the older content the baseline records.
+  {
+    const root = setupPair({ active: V2, stray: V1 });
+    assertPair(classifyUpdate({ root }), 'identical', false,
+      'activatedPair: an active rule equal to the payload .skip is identical, with the old .skip beside it');
+    clean(root);
+  }
+
+  // Without a baseline — or without an entry for the rule — there is nothing
+  // to go by, as for any file: differs unless the content is equal.
+  // `skipEdited` then compares the .skip with the payload's and the active
+  // file alone, and a .skip at content nothing records is an edit to lose,
+  // for all the entry can tell.
+  {
+    const noBaseline = setupPair({ active: OURS, stray: V1, baseline: null });
+    assertPair(classifyUpdate({ root: noBaseline }), 'differs', true,
+      'activatedPair: with no baseline the rule is differs, and a .skip nothing vouches for reads edited');
+    clean(noBaseline);
+
+    const noEntry = setupPair({ active: OURS, stray: V1, baseline: { '.claudeignore': sha('scratch/\n') } });
+    assertPair(classifyUpdate({ root: noEntry }), 'differs', true,
+      'activatedPair: and with no entry for the rule');
+    clean(noEntry);
+
+    const equal = setupPair({ active: V2, stray: OURS_IN_SKIP, baseline: null });
+    assertPair(classifyUpdate({ root: equal }), 'identical', true,
+      'activatedPair: an equal rule is identical without a baseline, and names an edited .skip');
+    clean(equal);
+  }
+
+  // A baseline that is not believed about an activated rule — one written
+  // before the mark, or a reconstructed one (6f) — is not believed about a
+  // pair either: its .skip entry does not make an untouched rule `updated`.
+  {
+    const older = setupPair({ active: V1, stray: V1, tracked: false });
+    assertPair(classifyUpdate({ root: older }), 'differs', false,
+      'activatedPair: an unmarked baseline\'s .skip entry does not make an untouched rule updated');
+    clean(older);
+
+    const reconstructed = setupPair({ active: V1, stray: V1, baseline: null });
+    writeFileSync(join(reconstructed, '.workspace-update', '.template-baseline.reconstructed.json'),
+      JSON.stringify({ templateVersion: '0.22.0', reconstructed: true, activatedRules: 'tracked', files: { [SKIP]: sha(V1) } }) + '\n');
+    assertPair(classifyUpdate({ root: reconstructed }), 'differs', false,
+      'activatedPair: nor does a reconstructed baseline\'s');
+    clean(reconstructed);
+  }
+
+  // One name alone is what it was: a rule with no .skip beside it is an
+  // activated entry of the old shape, and a .skip with no active rule is an
+  // ordinary file.
+  {
+    const onlyActive = setupPair({ active: V1, stray: V1 });
+    rmSync(join(onlyActive, SKIP), { force: true });
+    assertEq(classifyUpdate({ root: onlyActive }).activated, [{ skip: SKIP, active: ACTIVE, kind: 'updated' }],
+      'activatedPair: without a .skip beside it the rule is an activated entry with no pair fields');
+    clean(onlyActive);
+
+    const onlySkip = setupPair({ active: V1, stray: V1 });
+    rmSync(join(onlySkip, ACTIVE), { force: true });
+    const inPlace = classifyUpdate({ root: onlySkip });
+    assertEq(inPlace.activated, [], 'activatedPair: a .skip with no active rule is no activated entry');
+    assertEq(inPlace.updated, [SKIP], 'activatedPair: and is an ordinary updated file');
+    clean(onlySkip);
+  }
+
+  // The registry speaks for each file by its own key. With no .skip beside
+  // the rule, a reason registered under the .skip name stands in for the
+  // active rule's (6b). With one there is no fallback: `reason` is the active
+  // path's, a reason registered for the .skip path is `skipReason`, and
+  // neither borrows the other's — a reason written about the .skip would
+  // otherwise be shown on the active rule, or shown there as live in the
+  // same run that offered to drop it as stale. `staleModifications` compares
+  // each key with its own file: the active path with the payload's .skip,
+  // the .skip path with the stray.
+  {
+    const registry = (root, modifications) => writeFileSync(
+      join(root, '.claude', 'template-modifications.json'),
+      JSON.stringify({ modifications }) + '\n',
+    );
+    const EDITED = { skip: SKIP, active: ACTIVE, kind: 'differs', skipAlsoInstalled: true, skipEdited: true };
+    const RULE_REASON = 'our take on the rule';
+    const SKIP_REASON = 'a note about the stray';
+
+    // Under each name: each reason rides its own file, and both are live.
+    {
+      const root = setupPair({ active: OURS, stray: OURS_IN_SKIP });
+      registry(root, { 'rules/optional.md': RULE_REASON, 'rules/optional.md.skip': SKIP_REASON });
+      const result = classifyUpdate({ root });
+      assertEq(result.activated, [{ ...EDITED, reason: RULE_REASON, skipReason: SKIP_REASON }],
+        'activatedPairReason: a pair with a reason under each name carries each on its own file');
+      assertEq(result.staleModifications, [],
+        'activatedPairReason: and neither is stale while its file differs from the template');
+      clean(root);
+    }
+
+    // Only under the .skip name: the stray's alone, and the active rule
+    // shows none of it.
+    {
+      const root = setupPair({ active: OURS, stray: OURS_IN_SKIP });
+      registry(root, { 'rules/optional.md.skip': SKIP_REASON });
+      assertEq(classifyUpdate({ root }).activated, [{ ...EDITED, skipReason: SKIP_REASON }],
+        'activatedPairReason: a reason registered only for the .skip path is skipReason, and the active rule carries no reason');
+      clean(root);
+    }
+
+    // Only under the active name: the rule's, with no skipReason beside it.
+    {
+      const root = setupPair({ active: OURS, stray: OURS_IN_SKIP });
+      registry(root, { 'rules/optional.md': RULE_REASON });
+      assertEq(classifyUpdate({ root }).activated, [{ ...EDITED, reason: RULE_REASON }],
+        'activatedPairReason: a reason registered only for the active path is the rule\'s, and no skipReason appears');
+      clean(root);
+    }
+
+    // Staleness is each key's own. A stray already at the payload's .skip
+    // has lost the edit its reason describes, while the active rule keeps
+    // its own: the one entry is offered for removal, and the other is not
+    // shown as the active rule's reason in the same run.
+    {
+      const root = setupPair({ active: OURS, stray: V2 });
+      registry(root, { 'rules/optional.md': RULE_REASON, 'rules/optional.md.skip': SKIP_REASON });
+      const result = classifyUpdate({ root });
+      assertEq(result.activated,
+        [{ skip: SKIP, active: ACTIVE, kind: 'differs', skipAlsoInstalled: true, skipEdited: false, reason: RULE_REASON, skipReason: SKIP_REASON }],
+        'activatedPairReason: a stray at the template\'s content is not edited, and each reason stays with its file');
+      assertEq(result.staleModifications, [{ file: SKIP, reason: SKIP_REASON }],
+        'activatedPairReason: only the .skip key is stale — the active rule still differs from the template');
+      clean(root);
+    }
+
+    // With no .skip beside the rule the fallback is what it was: a reason
+    // registered under the .skip name speaks for the active rule, and is
+    // never stale — the file it names is not installed.
+    {
+      const root = setupPair({ active: OURS, stray: V1 });
+      rmSync(join(root, SKIP), { force: true });
+      registry(root, { 'rules/optional.md.skip': SKIP_REASON });
+      const result = classifyUpdate({ root });
+      assertEq(result.activated, [{ skip: SKIP, active: ACTIVE, kind: 'differs', reason: SKIP_REASON }],
+        'activatedPairReason: a lone active rule still falls back to the reason registered under the .skip name');
+      assertEq(result.staleModifications, [], 'activatedPairReason: and that key is not stale with no .skip installed to compare');
+      clean(root);
+    }
+  }
+
+  // The payload no longer ships the rule: both files are removals, as any two
+  // installed files the template dropped are, and nothing is activated.
+  for (const [label, baseline] of [['a marked', { [SKIP]: sha(V1) }], ['no', null]]) {
+    const root = setupPair({ active: V1, stray: V1, baseline });
+    rmSync(join(root, '.workspace-update', SKIP), { force: true });
+    const result = classifyUpdate({ root });
+    assertEq(result.removed, [ACTIVE, SKIP],
+      `activatedPair: with no .skip in the payload both files are plain removals (${label} baseline)`);
+    assertEq([result.activated, inPlainLists(result).filter((list) => list !== 'removed')], [[], []],
+      `activatedPair: and nothing else is reported of the rule (${label} baseline)`);
+    clean(root);
+  }
+
+  // Through the commands the skill runs: the baseline an update writes holds
+  // the ACTIVE file against the entry, never the .skip beside it. Declined,
+  // the old entry stays and the change is offered again — once the .skip is
+  // deleted, by the rule of any activated rule; applied, the new hash is
+  // recorded and the rule reads identical.
+  {
+    const root = setupPair({ active: V1, stray: V2 });
+    const payload = join(root, '.workspace-update');
+    const entry = () => classifyUpdate({ root }).activated[0];
+    const recorded = () => JSON.parse(readFileSync(join(root, '.claude', '.template-baseline.json'), 'utf8')).files[SKIP];
+    const writeBaseline = () => spawnSync(
+      process.execPath,
+      [join(here, 'classify-update.mjs'), '--root', root, '--payload', payload, '--write-baseline'],
+      { cwd: tmpdir(), encoding: 'utf8' },
+    );
+
+    assertEq(entry()?.kind, 'updated', 'activatedPairDeclined: the change presents as updated before the baseline rewrite');
+    const declined = writeBaseline();
+    assertEq(declined.status, 0, `activatedPairDeclined: --write-baseline exits 0 (stderr: ${declined.stderr.trim().slice(0, 200)})`);
+    assertEq(recorded(), sha(V1),
+      'activatedPairDeclined: declined, the OLD entry stays — the .skip beside the rule already holds the payload\'s content');
+    assertEq(entry(), { skip: SKIP, active: ACTIVE, kind: 'updated', skipAlsoInstalled: true, skipEdited: false },
+      'activatedPairDeclined: an unapplied update still presents as updated after the baseline rewrite');
+    rmSync(join(root, SKIP), { force: true });
+    assertEq(entry(), { skip: SKIP, active: ACTIVE, kind: 'updated' },
+      'activatedPairDeclined: the .skip deleted, the rule reads updated by the rule of any activated one');
+
+    writeFileSync(join(root, ACTIVE), V2);
+    const applied = writeBaseline();
+    assertEq(applied.status, 0, `activatedPairDeclined: a second --write-baseline exits 0 (stderr: ${applied.stderr.trim().slice(0, 200)})`);
+    assertEq([recorded(), entry()?.kind], [sha(V2), 'identical'],
+      'activatedPairDeclined: applied, the new hash is recorded and the rule reads identical');
+    clean(root);
+  }
+
+  // An update applied to the active rule while the .skip beside it stays
+  // behind. The baseline written records what the rule now holds, so the next
+  // change is a plain update once more: held against the .skip, it would keep
+  // the old entry, and the next update would take a rule the operator just
+  // updated for one edited here.
+  {
+    const root = setupPair({ active: V1, stray: V1 });
+    const payload = join(root, '.workspace-update');
+    const recorded = () => JSON.parse(readFileSync(join(root, '.claude', '.template-baseline.json'), 'utf8')).files[SKIP];
+    assertEq(classifyUpdate({ root }).activated[0]?.kind, 'updated',
+      'activatedPairApplied: the change presents as updated before the baseline rewrite');
+
+    writeFileSync(join(root, ACTIVE), V2);
+    const written = spawnSync(
+      process.execPath,
+      [join(here, 'classify-update.mjs'), '--root', root, '--payload', payload, '--write-baseline'],
+      { cwd: tmpdir(), encoding: 'utf8' },
+    );
+    assertEq(written.status, 0, `activatedPairApplied: --write-baseline exits 0 (stderr: ${written.stderr.trim().slice(0, 200)})`);
+    assertEq(recorded(), sha(V2),
+      'activatedPairApplied: the baseline records the content applied to the active rule, not the .skip\'s');
+
+    rmSync(join(root, SKIP), { force: true });
+    writeFileSync(join(payload, SKIP), V3);
+    assertEq(classifyUpdate({ root }).activated, [{ skip: SKIP, active: ACTIVE, kind: 'updated' }],
+      'activatedPairApplied: the .skip deleted, the next template change is a plain update');
+    clean(root);
+  }
+}
+
 // 7. removed: installed files with no payload counterpart, minus what the
 //    workspace owns (tests, localFiles, gitignored paths, worktrees).
 {
@@ -933,6 +1301,125 @@ console.log('# classify-update');
     '.claude/rules/optional.md',
   ], 'the .skip baseline twin proves the template shipped an activated rule; unrecorded files stay userOwned');
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+// 7g. The canonical rule (gh:315). build-workspace-context.mjs writes
+//     .claude/rules/canonical.md into each workspace, and the template never
+//     ships it, so the removed-files walk is the only place a list could hold
+//     it. A generated one is in no list at all — nothing for an update to
+//     install, remove or ask about — with a baseline or without. One of the
+//     workspace's own at that path is its own file like any other: userOwned
+//     where a baseline can say the template never shipped it, a plain removal
+//     where nothing can, and no removal once it is claimed in localFiles.
+{
+  const sha = (s) => createHash('sha256').update(s).digest('hex');
+  const RULE = '.claude/rules/canonical.md';
+  // What the builder wrote before canonical was a rule: the header without
+  // the folder, and the `generated:` stamp its first versions carried.
+  const EARLY = [
+    '---', 'type: canonical', 'generated: 2026-04-27T00:00:00.000Z', '---', '',
+    '# workspace-context — canonical truths', '',
+    '> Auto-generated concatenation of `shared/locked/*.md`. Hand edits will be overwritten — update source files instead.', '',
+    '## truth', '', 'Truths are true.', '',
+  ].join('\n');
+  const OURS = '# Canonical\n\nOur own rules, by hand.\n';
+  const setupRule = (content, { baseline = true, localFiles = null } = {}) => {
+    const root = setupWorkspace();
+    setupPayload(root);
+    mkdirSync(join(root, '.claude', 'rules'), { recursive: true });
+    if (content !== null) writeFileSync(join(root, ...RULE.split('/')), content);
+    if (baseline) {
+      writeFileSync(join(root, '.claude', '.template-baseline.json'), JSON.stringify({
+        templateVersion: '1.0.0-rc.11',
+        files: { '.claudeignore': sha('scratch/\n') },
+      }) + '\n');
+    }
+    if (localFiles !== null) {
+      writeFileSync(join(root, '.claude', 'template-modifications.json'), JSON.stringify({ localFiles }) + '\n');
+    }
+    return root;
+  };
+  const clean = (root) => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  // The whole classification, as the skill reads it.
+  const mentionedIn = (result) => JSON.stringify(result).includes(RULE);
+
+  // What the builder writes now is known by its header, wherever it is read:
+  // this is the builder's own output, not a copy of it.
+  const built = setupRule(null);
+  mkdirSync(join(built, 'workspace-context', 'shared', 'locked'), { recursive: true });
+  writeFileSync(join(built, 'workspace-context', 'shared', 'locked', 'truth.md'), '---\ndescription: Truth.\n---\n\nTruths are true.\n');
+  const wrote = spawnSync(process.execPath, [join(here, 'build-workspace-context.mjs'), '--write', '--root', built], { encoding: 'utf8' });
+  assertEq(wrote.status, 0, `the builder writes the rule (stderr: ${wrote.stderr.slice(0, 200)})`);
+  assertTrue(existsSync(join(built, ...RULE.split('/'))), 'and it sits at .claude/rules/canonical.md');
+  assertTrue(!mentionedIn(classifyUpdate({ root: built })),
+    'a generated canonical rule is in no list, with a baseline: not removed, not userOwned, nothing');
+  clean(built);
+
+  const earlyRoot = setupRule(EARLY, { baseline: false });
+  assertTrue(!mentionedIn(classifyUpdate({ root: earlyRoot })),
+    'nor without a baseline, where every other unshipped file is a plain removal');
+  clean(earlyRoot);
+
+  const blankRoot = setupRule('  \n', { baseline: false });
+  assertTrue(!mentionedIn(classifyUpdate({ root: blankRoot })), 'a blank file at the rule path is the builder\u0027s, and in no list');
+  clean(blankRoot);
+
+  // One of the workspace's own: reported exactly as any unshipped file is.
+  const oursRoot = setupRule(OURS);
+  assertEq(classifyUpdate({ root: oursRoot }).removed, [{ file: RULE, userOwned: true }],
+    'a rule of the workspace\u0027s own at that path stays userOwned');
+  clean(oursRoot);
+
+  const plainRoot = setupRule(OURS, { baseline: false });
+  assertEq(classifyUpdate({ root: plainRoot }).removed, [RULE], 'and stays a plain removal without a baseline');
+  clean(plainRoot);
+
+  const claimedRoot = setupRule(OURS, { localFiles: ['rules/canonical.md'] });
+  const claimed = classifyUpdate({ root: claimedRoot });
+  assertEq(claimed.removed, [], 'and is no removal at all once claimed in the registry\u0027s localFiles');
+  assertTrue(!mentionedIn(claimed), 'in no other list either');
+  clean(claimedRoot);
+
+  // --write-baseline records the payload's files and nothing else, so the
+  // generated rule gains no entry — not even one carried over from a
+  // baseline that held it.
+  const upgrading = setupRule(EARLY);
+  writeFileSync(join(upgrading, '.claude', '.template-baseline.json'), JSON.stringify({
+    templateVersion: '1.0.0-rc.11',
+    files: { [RULE]: sha(EARLY), '.claude/hooks/session-start.mjs': sha('// template v1\n') },
+  }) + '\n');
+  writeFileSync(join(upgrading, '.workspace-update', '.manifest.json'), JSON.stringify({ templateVersion: '1.1.0' }) + '\n');
+  writeFileSync(join(upgrading, '.workspace-update', '.claude', 'hooks', 'session-start.mjs'), '// template v2\n');
+  const rewritten = spawnSync(
+    process.execPath,
+    [join(here, 'classify-update.mjs'), '--root', upgrading, '--payload', join(upgrading, '.workspace-update'), '--write-baseline'],
+    { cwd: tmpdir(), encoding: 'utf8' },
+  );
+  assertEq(rewritten.status, 0, `--write-baseline exits 0 (stderr: ${rewritten.stderr.slice(0, 200)})`);
+  const baseline = JSON.parse(readFileSync(join(upgrading, '.claude', '.template-baseline.json'), 'utf8'));
+  assertEq(baseline.templateVersion, '1.1.0', 'the baseline moved on to the payload');
+  assertEq(Object.keys(baseline.files), ['.claude/hooks/session-start.mjs'],
+    '--write-baseline records the generated rule not at all, and drops an entry an earlier baseline held for it');
+  clean(upgrading);
+
+  // A symbolic link at the rule path is the workspace's own, wherever it points.
+  const linked = setupRule(null);
+  const elsewhere = join(linked, 'elsewhere.md');
+  writeFileSync(elsewhere, EARLY);
+  let madeLink = true;
+  try {
+    symlinkSync(elsewhere, join(linked, ...RULE.split('/')), 'file');
+  } catch (err) {
+    // Creating a file symlink needs a privilege Windows sessions lack.
+    if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EINVAL', 'ENOSYS', 'UNKNOWN'].includes(err.code)) throw err;
+    madeLink = false;
+    console.log('  (skip: a file symlink needs privileges on Windows)');
+  }
+  if (madeLink) {
+    assertEq(classifyUpdate({ root: linked }).removed, [{ file: RULE, userOwned: true }],
+      'a link to a generated canonical is the workspace\u0027s own file, and stays userOwned');
+  }
+  clean(linked);
 }
 
 // 8. three-way classification with a baseline: a file the template changed
@@ -2255,6 +2742,251 @@ console.log('# classify-update');
   rmSync(bare, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
+
+// 11b. The old canonical include (gh:315). Canonical is generated as a rule
+//      at .claude/rules/canonical.md and loads from there. A CLAUDE.md that
+//      still imports workspace-context/canonical.md loses the line only once
+//      that file is gone: until then the import is what loads canonical in
+//      the workspace, and the merge judges the file by its presence alone.
+{
+  const IMPORT = '@workspace-context/canonical.md';
+  const OLD = 'workspace-context/canonical.md';
+  // The old file as the builder last wrote it beside the indexes.
+  const EARLY = [
+    '---', 'type: canonical', '---', '',
+    '# workspace-context — canonical truths', '',
+    '> Auto-generated concatenation of `shared/locked/*.md`. Hand edits will be overwritten — update source files instead.', '',
+    '## truth', '', 'Truths are true.', '',
+  ].join('\n');
+  const CURRENT = '## Workspace: acme\n\n## Team Knowledge\n@workspace-context/canonical.md\n@workspace-context/index.md\n\n## Skills\n- `/acme-deploy` — ours\n';
+  const TEMPLATE = '## Workspace: {{project-name}}\n\n## Team Knowledge\n@workspace-context/index.md\n';
+  const setupMerging = ({ old = null, current = CURRENT, template = TEMPLATE } = {}) => {
+    const root = setupWorkspace();
+    const payload = setupPayload(root);
+    writeFileSync(join(payload, 'CLAUDE.md.tmpl'), template);
+    writeFileSync(join(root, 'workspace.json'), JSON.stringify({ workspace: { name: 'acme' } }) + '\n');
+    writeFileSync(join(root, 'CLAUDE.md'), current);
+    mkdirSync(join(root, 'workspace-context'), { recursive: true });
+    writeFileSync(join(root, 'workspace-context', 'index.md'), '# index\n');
+    if (old !== null) writeFileSync(join(root, ...OLD.split('/')), old);
+    return { root, payload };
+  };
+  const merge = (root, payload) => {
+    const r = spawnSync(
+      process.execPath,
+      [join(here, 'classify-update.mjs'), '--root', root, '--payload', payload, '--merge-claude-md'],
+      { cwd: tmpdir(), encoding: 'utf8' },
+    );
+    assertEq(r.status, 0, `--merge-claude-md exits 0 (stderr: ${r.stderr.slice(0, 200)})`);
+    return JSON.parse(r.stdout);
+  };
+  const clean = (root) => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+  // While the old file is there, the line stays: it is what loads canonical.
+  const kept = setupMerging({ old: EARLY });
+  const first = merge(kept.root, kept.payload);
+  assertEq([first.droppedIncludes, first.missingIncludes], [[], []],
+    'with workspace-context/canonical.md still on disk the include is neither dropped nor reported missing');
+  assertEq(first.claudeMd.split('\n').filter((line) => line === IMPORT), [IMPORT], 'and stands in the merged text, once');
+  assertTrue(first.claudeMd.includes('@workspace-context/index.md') && first.claudeMd.includes('- `/acme-deploy` — ours'),
+    'the include the template still ships and the workspace\u0027s own line are kept around it');
+
+  // Once it is gone, the line includes nothing: it is dropped and named.
+  rmSync(join(kept.root, ...OLD.split('/')));
+  const second = merge(kept.root, kept.payload);
+  assertEq(second.droppedIncludes, [OLD], 'with the old file gone the include is dropped and named');
+  assertTrue(!second.claudeMd.includes(IMPORT), 'and the merged text no longer carries it');
+  assertEq(second.missingIncludes, [], 'dropped, it is never reported as a missing include');
+  assertTrue(second.claudeMd.includes('@workspace-context/index.md') && second.claudeMd.includes('- `/acme-deploy` — ours'),
+    'the lines around it survive the drop');
+
+  // A second merge over the first one\u0027s result drops nothing and changes nothing.
+  writeFileSync(join(kept.root, 'CLAUDE.md'), second.claudeMd);
+  const again = merge(kept.root, kept.payload);
+  assertEq([again.droppedIncludes, again.droppedLines, again.missingIncludes], [[], [], []], 'a second merge drops nothing');
+  assertEq(again.claudeMd, second.claudeMd, 'and returns the text unchanged');
+  clean(kept.root);
+
+  // Only once this payload no longer ships it: an older payload\u0027s template
+  // still carries the line, so it merges like any template line — and, its
+  // target being absent, it reports as a missing include.
+  const older = setupMerging({ template: CURRENT.replace('acme', '{{project-name}}').replace('\n\n## Skills\n- `/acme-deploy` — ours\n', '') });
+  const fromOlder = merge(older.root, older.payload);
+  assertEq([fromOlder.droppedIncludes, fromOlder.missingIncludes], [[], [OLD]],
+    'an include this payload still ships is never dropped, only reported missing');
+  assertTrue(fromOlder.claudeMd.includes(IMPORT), 'and stays in the merged text');
+  clean(older.root);
+
+  // The file\u0027s presence is all the merge reads: a hand-written one keeps
+  // its import too. That file is the workspace\u0027s own, and the builder says so.
+  const handwritten = setupMerging({ old: 'Our own notes on what is canonical here.\n' });
+  const keptToo = merge(handwritten.root, handwritten.payload);
+  assertEq(keptToo.droppedIncludes, [], 'a hand-written file at the old path keeps its import as well');
+  clean(handwritten.root);
+
+  // Under CRLF the drop leaves the file\u0027s line endings alone.
+  const crlfCurrent = CURRENT.replace(/\n/g, '\r\n');
+  const crlfGone = setupMerging({ current: crlfCurrent });
+  const dropped = merge(crlfGone.root, crlfGone.payload);
+  assertEq(dropped.droppedIncludes, [OLD], 'CRLF retires the include once the old file is gone');
+  assertTrue(!dropped.claudeMd.includes(IMPORT) && !/[^\r]\n/.test(dropped.claudeMd), 'and the result stays CRLF throughout');
+  clean(crlfGone.root);
+  const crlfThere = setupMerging({ current: crlfCurrent, old: EARLY.replace(/\n/g, '\r\n') });
+  const held = merge(crlfThere.root, crlfThere.payload);
+  assertEq([held.droppedIncludes, held.missingIncludes], [[], []], 'and keeps it while a CRLF copy of the old file is there');
+  assertTrue(held.claudeMd.includes(`${IMPORT}\r\n`), 'in its place, CRLF and all');
+  clean(crlfThere.root);
+}
+
+// 11c. Canonical loads exactly once at every point of an update (gh:315).
+//      A workspace holds the old canonical, a CLAUDE.md importing it and a
+//      baseline. The update installs files, merges CLAUDE.md, writes the
+//      baseline and runs the builder — in whatever order the operator\u0027s
+//      answers allow, with any step declined or skipped. After every step,
+//      however it went, canonical is loaded by exactly one of two things: the
+//      old file through its import, or the rule at .claude/rules/canonical.md.
+{
+  const sha = (s) => createHash('sha256').update(s).digest('hex');
+  const RULE = '.claude/rules/canonical.md';
+  const OLD = 'workspace-context/canonical.md';
+  const IMPORT = `@${OLD}`;
+  // The old canonical as the last version wrote it.
+  const EARLY = [
+    '---', 'type: canonical', '---', '',
+    '# workspace-context — canonical truths', '',
+    '> Auto-generated concatenation of `shared/locked/*.md`. Hand edits will be overwritten — update source files instead.', '',
+    '## truth', '', 'Truths are true.', '',
+  ].join('\n');
+  const hasImport = (root) => readFileSync(join(root, 'CLAUDE.md'), 'utf8').split(/\r?\n/).some((line) => line.trim() === IMPORT);
+  const loads = (root) =>
+    (existsSync(join(root, ...OLD.split('/'))) && hasImport(root) ? 1 : 0)
+    + (existsSync(join(root, ...RULE.split('/'))) ? 1 : 0);
+
+  // A workspace mid-way between two template versions: the old canonical, the
+  // CLAUDE.md that imports it, a baseline, and a staged payload with a new
+  // plugin file and the template without the canonical include.
+  const upgrading = () => {
+    const root = setupWorkspace();
+    const payload = setupPayload(root);
+    mkdirSync(join(root, 'workspace-context', 'shared', 'locked'), { recursive: true });
+    writeFileSync(join(root, 'workspace-context', 'shared', 'locked', 'truth.md'), '---\ndescription: Truth.\n---\n\nTruths are true.\n');
+    writeFileSync(join(root, ...OLD.split('/')), EARLY);
+    writeFileSync(join(root, 'workspace-context', 'index.md'), 'stale index\n');
+    writeFileSync(join(root, 'workspace.json'), JSON.stringify({ workspace: { name: 'acme' } }) + '\n');
+    writeFileSync(join(root, 'CLAUDE.md'), `## Workspace: acme\n\n## Team Knowledge\n${IMPORT}\n@workspace-context/index.md\n`);
+    writeFileSync(join(root, '.claude', 'skills', 'kept', 'SKILL.md'), '# Same\n');
+    writeFileSync(join(root, '.claude', '.template-baseline.json'), JSON.stringify({
+      templateVersion: '1.0.0-rc.11',
+      files: { '.claude/skills/kept/SKILL.md': sha('# Same\n') },
+    }) + '\n');
+    writeFileSync(join(payload, '.manifest.json'), JSON.stringify({ templateVersion: '1.1.0', action: 'upgrade' }) + '\n');
+    writeFileSync(join(payload, '.claude', 'skills', 'kept', 'SKILL.md'), '# Same\n');
+    mkdirSync(join(payload, '.claude', 'skills', 'ulysses', 'scripts'), { recursive: true });
+    writeFileSync(join(payload, '.claude', 'skills', 'ulysses', 'scripts', 'new.mjs'), '// new\n');
+    writeFileSync(join(payload, 'CLAUDE.md.tmpl'), '## Workspace: {{project-name}}\n\n## Team Knowledge\n@workspace-context/index.md\n');
+    return { root, payload };
+  };
+
+  // One step of the update, as the skill runs it. Each returns what it did.
+  const cli = (script, args) => {
+    const r = spawnSync(process.execPath, [join(here, script), ...args], { cwd: tmpdir(), encoding: 'utf8' });
+    return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+  };
+  const steps = {
+    // The batch `new` files land where the payload has them.
+    install: ({ root, payload }) => {
+      for (const rel of classifyUpdate({ root }).new) {
+        mkdirSync(dirname(join(root, rel)), { recursive: true });
+        cpSync(join(payload, rel), join(root, rel));
+      }
+      return 'new files installed';
+    },
+    // The operator approves the merged CLAUDE.md.
+    merge: (ws) => {
+      const r = cli('classify-update.mjs', ['--root', ws.root, '--payload', ws.payload, '--merge-claude-md']);
+      assertEq(r.status, 0, `--merge-claude-md exits 0 (stderr: ${r.stderr.slice(0, 200)})`);
+      writeFileSync(join(ws.root, 'CLAUDE.md'), JSON.parse(r.stdout).claudeMd);
+      return JSON.parse(r.stdout).droppedIncludes.length > 0
+        ? `CLAUDE.md merged, ${IMPORT} dropped`
+        : 'CLAUDE.md merged, its canonical include kept';
+    },
+    baseline: (ws) => {
+      const r = cli('classify-update.mjs', ['--root', ws.root, '--payload', ws.payload, '--write-baseline']);
+      assertEq(r.status, 0, `--write-baseline exits 0 (stderr: ${r.stderr.slice(0, 200)})`);
+      return 'baseline written';
+    },
+    // /workspace-update's post-update rebuild of the catalogs.
+    build: (ws) => {
+      const r = cli('build-workspace-context.mjs', ['--write', '--root', ws.root]);
+      assertEq(r.status, 0, `--write exits 0 (stderr: ${r.stderr.slice(0, 200)})`);
+      return JSON.parse(r.stdout).removed ? 'catalogs rebuilt, the old canonical removed' : 'catalogs rebuilt';
+    },
+    // What the operator did instead of a step.
+    declined: (_ws, what) => `${what} declined`,
+    skipped: (_ws, _what) => 'nothing',
+  };
+  // Walk one update from the starting workspace, asserting after every step
+  // and naming each in the failure message.
+  const walk = (label, sequence) => {
+    const ws = upgrading();
+    const trail = [];
+    const check = (after) => assertEq(loads(ws.root), 1,
+      `${label}: canonical loads exactly once after ${after} [${trail.join(' → ')}]`);
+    check('the update begins');
+    for (const [name, ...rest] of sequence) {
+      const did = steps[name](ws, ...rest);
+      trail.push(did);
+      check(trail[trail.length - 1]);
+    }
+    // A count of one is also what a workspace gets that never moved at all,
+    // so a walk that ends with the rebuild says where canonical ended: on
+    // the rule, with the old file gone.
+    if (sequence[sequence.length - 1][0] === 'build') {
+      assertEq(
+        [existsSync(join(ws.root, ...OLD.split('/'))), existsSync(join(ws.root, ...RULE.split('/')))],
+        [false, true],
+        `${label}: the rebuild leaves the rule in place and the old file gone [${trail.join(' → ')}]`,
+      );
+    }
+    rmSync(ws.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  };
+
+  // The four ways an update goes.
+  walk('builder before the merge', [['install'], ['build'], ['merge'], ['baseline'], ['build']]);
+  walk('the merge before the builder', [['install'], ['merge'], ['baseline'], ['build']]);
+  walk('the merge declined', [['install'], ['build'], ['declined', 'the merge'], ['baseline'], ['build']]);
+  walk('the builder step skipped', [['install'], ['merge'], ['baseline'], ['skipped', 'the builder'], ['build']]);
+
+  // What each ends in, read once more than as a count. With the merge before
+  // the builder the old file was still there to keep the include, so the line
+  // outlives its file: it loads nothing, and the next update drops it.
+  const dangling = upgrading();
+  for (const name of ['install', 'merge', 'baseline', 'build']) steps[name](dangling);
+  assertTrue(hasImport(dangling.root), 'after an update that merged before it rebuilt, CLAUDE.md still carries the old include');
+  assertEq(loads(dangling.root), 1, 'which loads nothing: canonical comes from the rule alone');
+  const next = cli('classify-update.mjs', ['--root', dangling.root, '--payload', dangling.payload, '--merge-claude-md']);
+  assertEq(JSON.parse(next.stdout).droppedIncludes, [OLD], 'and the next update drops the line, naming it');
+  rmSync(dangling.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+  // Skipped, the rebuild leaves the old file and its import in place: the
+  // workspace stays on the canonical it had until the builder runs.
+  const postponed = upgrading();
+  steps.install(postponed);
+  steps.merge(postponed);
+  steps.baseline(postponed);
+  assertTrue(existsSync(join(postponed.root, ...OLD.split('/'))) && hasImport(postponed.root),
+    'an update that never ran the builder still loads canonical from the old file');
+  assertEq(loads(postponed.root), 1, 'once, through its import');
+  rmSync(postponed.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+  // And every order of the two steps that move canonical, each taken or not,
+  // with the rebuild running last as a later update would run it. The
+  // baseline step is left out here: it touches none of the three paths.
+  for (const order of [[], ['merge'], ['build'], ['merge', 'build'], ['build', 'merge']]) {
+    walk(`every order: install → ${order.join(' → ') || 'nothing'} → build`,
+      [['install'], ...order.map((name) => [name]), ['build']]);
+  }
+}
 
 // 16. CLI --prune-empty — the folders a deletion left empty. /workspace-update
 //     deletes a removed file and then runs this on its path: from the file's

@@ -66,13 +66,15 @@ Notes meant for another chat are not drawer notes. The drawer is per-chat and ma
    node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --root '{launcher-root}' --add-task --chat '{chat}' --work-item '{workItem}' --branch '{branch}' --repo "."
    ```
 
-   Omit `--work-item` from the record line when the task has none — without a work item the entry is keyed by repo + branch. Edit the out-of-date files in `{workspace-worktree}`, rebuild the indexes when any is under `workspace-context/`, and commit them there as an ordinary `docs:` or `chore:` commit. Then copy each chosen drawer item to `{workspace-worktree}/workspace-context/shared/{item}` or `{workspace-worktree}/workspace-context/team-member/{user}/{item}` — ask which level; `shared/locked/` only if explicitly requested — keeping the filename and making sure the file carries a `description:` frontmatter (add one if the drawer item has none). Never write under `{launcher-root}/workspace-context/` at the launcher. Rebuild the indexes and commit once, and only when something is staged:
+   Omit `--work-item` from the record line when the task has none — without a work item the entry is keyed by repo + branch. Edit the out-of-date files in `{workspace-worktree}`, and commit them there as an ordinary `docs:` or `chore:` commit. When any is under `workspace-context/`, rebuild the catalogs before that commit and stage them with it, using the first two commands of the block below: the canonical truths are generated into `.claude/rules/canonical.md`, outside the folder you edited. Then copy each chosen drawer item to `{workspace-worktree}/workspace-context/shared/{item}` or `{workspace-worktree}/workspace-context/team-member/{user}/{item}` — ask which level; `shared/locked/` only if explicitly requested — keeping the filename and making sure the file carries a `description:` frontmatter (add one if the drawer item has none). Never write under `{launcher-root}/workspace-context/` at the launcher. Rebuild the indexes and commit once, and only when something is staged:
 
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/build-workspace-context.mjs" --write --root '{workspace-worktree}'
-   git -C '{workspace-worktree}' add workspace-context/
+   git -C '{workspace-worktree}' add workspace-context/ .claude/rules/canonical.md
    git -C '{workspace-worktree}' diff --cached --quiet || git -C '{workspace-worktree}' commit -m 'context: promote durable thinking for {branch}'
    ```
+
+   If the builder prints `"status": "blocked"`, stop before staging: a file it did not write sits where the canonical truths are generated, and its message says which one and what to do. Settle that with the operator, then run the block again.
 
    The drawer is per-chat, so it survives task teardown — but it is machine-local and backed up nowhere, and this review, with the work fresh in mind, is the moment to decide what graduates. Items left behind are not lost, only unreviewed.
 
@@ -136,7 +138,7 @@ Notes meant for another chat are not drawer notes. The drawer is per-chat and ma
    node "${CLAUDE_PLUGIN_ROOT}/scripts/chat-record.mjs" --root '{launcher-root}' --remove-task --chat '{chat}' --work-item '{workItem}' --branch '{branch}' --repo '{repo}'
    ```
 
-   `--branch` is always passed: one issue may be open on several branches (gh:206), and without it the removal would take every branch of the item/repo — a sibling still in flight included. When the task has no `{workItem}`, drop `--work-item` — the entry is then keyed by repo + branch, which `--branch` selects on its own. Worktree first because a refusal (dirty worktree, slug collision) then leaves both the worktree and its record entry in place — nothing orphaned, safe to retry. `--delete-branch` also removes the local branch: the forge's `deleteBranch` removed only the remote one, so post-merge teardown passes it to clean the local clone; this is the only step that ever passes it. Never pass `--force` without asking the user.
+   `--branch` is always passed: one issue may be open on several branches (gh:206), and without it the removal would take every branch of the item/repo — a sibling still in flight included. When the task has no `{workItem}`, drop `--work-item`: `--branch` with `--repo` then selects every entry on that branch in that repo. A removal that matches nothing exits 0 and says `nothing removed` on stderr. That is expected on a re-run, or for a task that was never recorded; otherwise the selectors are wrong and the entry is still on the record. `no chat record` (exit 2) means nothing is recorded under that chat name: check `{chat}` with `--whoami`. Worktree first because a refusal (dirty worktree, slug collision) then leaves both the worktree and its record entry in place — nothing orphaned, safe to retry. `--delete-branch` also removes the local branch: the forge's `deleteBranch` removed only the remote one, so post-merge teardown passes it to clean the local clone; this is the only step that ever passes it. Never pass `--force` without asking the user.
 
 ## Notes
 - All repos get PRed and merged together — one approval for all, unless a repo's `mergeApproval` says `operator` (gh:202), in which case the PRs wait for the operator's merge, or every repo's says `auto`, in which case nothing is asked
