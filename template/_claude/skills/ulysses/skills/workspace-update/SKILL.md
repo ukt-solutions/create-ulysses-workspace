@@ -5,7 +5,7 @@ description: Apply a staged template update to an initialized workspace. The CLI
 
 # Workspace Update
 
-Apply a staged template update to an initialized workspace. The CLI (`npx @ulysses-ai/create-workspace@beta --upgrade`) stages the payload in `.workspace-update/`. This skill reads and applies it, then verifies the result with the scripted maintenance audit — one audit, at the end, when there is something to verify (gh:180).
+Apply a staged template update to an initialized workspace. The CLI (`npx @ulysses-ai/create-workspace@latest --upgrade`) stages the payload in `.workspace-update/`. This skill reads and applies it, then verifies the result with the scripted maintenance audit — one audit, at the end, when there is something to verify (gh:180).
 
 ## Prerequisites
 
@@ -17,8 +17,8 @@ Apply a staged template update to an initialized workspace. The CLI (`npx @ulyss
   git log --all --format=%H -S'"initialized": true' -- workspace.json
   ```
   If there are hits, name the branch holding the newest commit (`git branch --all --contains {sha}`) and report: "This workspace was initialized on branch `{branch}`, but that branch was never merged. Merge it first (`git merge '{branch}'`), then re-run /workspace-update." Only if there are no hits, report: "Workspace not initialized. Run /workspace-init first."
-- `.workspace-update/` payload directory must exist (staged by `npx @ulysses-ai/create-workspace@beta --upgrade`)
-- If no `.workspace-update/` payload exists, report: "No update payload found. Run `npx @ulysses-ai/create-workspace@beta --upgrade` to stage the template."
+- `.workspace-update/` payload directory must exist (staged by `npx @ulysses-ai/create-workspace@latest --upgrade`)
+- If no `.workspace-update/` payload exists, report: "No update payload found. Run `npx @ulysses-ai/create-workspace@latest --upgrade` to stage the template."
 - Read `.workspace-update/.manifest.json` for `fromVersion`, `templateVersion` (the target version), and `action`
 - If `action` is `"init"`, report: "This payload is for initial setup. Run /workspace-init instead."
 
@@ -379,7 +379,7 @@ Sessions left over from the old session model are work from before the task life
 
 ## Notes
 
-- The CLI (`npx @ulysses-ai/create-workspace@beta --upgrade`) stages the payload; installs the current copy of this skill before the operator runs it — into `.claude/skills/ulysses/skills/workspace-update/` in a workspace that has the plugin, and into `.claude/skills/workspace-update/` in one that does not yet, so `/workspace-update` runs the new procedure either way (a locally customised SKILL.md is backed up as `SKILL.md.local-backup` first); stages a reconstructed baseline inside the payload as `.template-baseline.reconstructed.json` when the workspace has none; and stages the installed version's template files as `.template-base/` (the merge base `differs` files are merged against) whenever that tarball could be fetched — the launcher itself gets no new untracked files, and Step 7 restores the launcher's skill copy before the merge, rebuilds the per-user catalogs the pull may delete, and removes the update worktree with its branch
+- The CLI (`npx @ulysses-ai/create-workspace@latest --upgrade`) stages the payload; installs the current copy of this skill before the operator runs it — into `.claude/skills/ulysses/skills/workspace-update/` in a workspace that has the plugin, and into `.claude/skills/workspace-update/` in one that does not yet, so `/workspace-update` runs the new procedure either way (a locally customised SKILL.md is backed up as `SKILL.md.local-backup` first); stages a reconstructed baseline inside the payload as `.template-baseline.reconstructed.json` when the workspace has none; and stages the installed version's template files as `.template-base/` (the merge base `differs` files are merged against) whenever that tarball could be fetched — the launcher itself gets no new untracked files, and Step 7 restores the launcher's skill copy before the merge, rebuilds the per-user catalogs the pull may delete, and removes the update worktree with its branch
 - This skill never uses the plugin-root variable. On a workspace that has no plugin yet it runs from the bootstrap copy, where nothing is substituted, so every script call names the payload's copy while the payload exists
 - From 0.30 the template's machinery is the Ulysses plugin at `.claude/skills/ulysses/`, and the update that takes a workspace there is a move, not a reinstall: each file is classified against the copy the workspace already holds, so unedited files move silently, locally edited ones keep their edits, and only a file edited on both sides is asked about. Skills and scripts of the workspace's own never move. Old hook registrations are retired because the plugin registers the same hooks, hooks the workspace had switched off are recorded in `workspace.disabledHooks`, and the registry's keys follow their files. The update is finished when the baseline is rewritten — only the offer to delete unused `.skip` copies beside active rules (Step 4) follows — and re-running it after an interruption picks up where it stopped, since neither apply mode repeats work it has already done
 - Never overwrites without asking — `new` and `updated` files are batched behind one confirmation; `differs` files are three-way merged against the staged base when there is one (clean merges batch behind one confirmation, conflicts are resolved one file at a time with the operator's yes, files without a base fall back to the per-file ask); `config` files (`.mcp.json`, `.claude/settings.json`) are merged key by key (array-valued keys union-merged) and never copied wholesale; `localOnly` files are never asked about (local edits to files the template didn't touch)
@@ -388,6 +388,6 @@ Sessions left over from the old session model are work from before the task life
 - The template baseline (`.claude/.template-baseline.json`) is what separates `updated`, `differs`, and `localOnly`: entries hold the payload hash of the last-shipped content (unapplied updates keep the older entry), so a deliberately kept local edit stays visible across updates while an untouched file never prompts
 - The launcher's default branch takes a template-update commit only when the workspace repo has no `origin`; with an `origin`, the update lands through a task worktree, a branch, and a PR/MR — the default branch is never pushed directly
 - Can be run multiple times safely (idempotent) — if `.workspace-update/` doesn't exist, it reports no payload and exits
-- Initial setup is handled by `npx @ulysses-ai/create-workspace@beta --init` + `/workspace-init` — this skill is for subsequent updates only
+- Initial setup is handled by `npx @ulysses-ai/create-workspace@latest --init` + `/workspace-init` — this skill is for subsequent updates only
 - The `.sh` to `.mjs` hook migration is a one-time transition for workspaces created before hooks moved to JavaScript
 - The post-update audit is read-only and non-blocking — it surfaces issues, labels the ones this update caused, and never prevents the update itself

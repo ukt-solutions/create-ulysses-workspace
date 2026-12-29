@@ -34,11 +34,11 @@ A repo's `CHANGELOG.md`, if it has one, is historical — this skill does not wr
 
 Versions are assigned at release time from what shipped, not planned in advance. The number tracks the template — what lands in a workspace — so a release is judged by what `--upgrade` and `/workspace-update` put an existing workspace through:
 
-- **Patch** (0.x.**Y**): fixes that leave the documented contract as it is, plus documentation and wording corrections.
-- **Minor** (0.**X**.0): something new — a skill, rule, hook, optional `workspace.json` field or CLI flag — or a change that ships with a migration `/workspace-update` runs itself.
+- **Patch** (x.y.**Z**): fixes that leave the documented contract as it is, plus documentation and wording corrections.
+- **Minor** (x.**Y**.0): something new — a skill, rule, hook, optional `workspace.json` field or CLI flag — or a change that ships with a migration `/workspace-update` runs itself.
 - **Major** (**X**.0.0): an existing workspace needs a manual step, or something on the contract changes behaviour — a skill, rule, hook or field is removed or renamed, the layout moves, the minimum Node version goes up.
 
-Before 1.0.0 a breaking change is a minor bump, because a `0.x` version does not claim stability yet. [VERSIONING.md](../../VERSIONING.md) defines the contract these refer to, when a migration counts as automatic, the dist-tags each release ships under, and what 1.0 does not promise.
+A project of yours that is still on `0.x` can ship a breaking change as a minor bump, because such a version does not claim stability yet. [VERSIONING.md](../../VERSIONING.md) defines the contract these refer to, when a migration counts as automatic, the dist-tags each release ships under, and what 1.0 does not promise.
 
 ---
 

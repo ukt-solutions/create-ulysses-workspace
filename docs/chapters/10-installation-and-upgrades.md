@@ -9,14 +9,14 @@ A workspace starts with a scaffold command and evolves with template upgrades. T
 To create a new workspace:
 
 ```bash
-npx @ulysses-ai/create-workspace@beta --init my-workspace
+npx @ulysses-ai/create-workspace@latest --init my-workspace
 ```
 
 The CLI installs the Ulysses plugin at `.claude/skills/ulysses/` as one unit — its manifest, all fifteen skills, the four agents, the nine hooks and their registration, the script files and the shared library helpers — together with CLAUDE.md (generated from template), workspace.json, the `workspace-context/` directory, and the ignore files. The plugin goes in whole because that is what makes it a plugin, and because `/workspace-init` is one of its skills: nothing can run before it is there. What the workspace decides for itself — the rules, and `.claude/settings.json` — is left to `/workspace-init`, which asks before each file. The `repos/` and `workspace-scratchpad/` directories are lazy-created when they first need to hold something.
 
 `--init` writes files and does nothing else. It does not create a git repository, which is what lets it turn an existing project directory into a workspace. In a fresh directory, run `git init` yourself before `/workspace-init`: that skill does all of its work on a branch, so it needs a repository to branch in.
 
-Until 1.0.0, install with `@beta`: it always names the newest pre-release, a release candidate included. `latest` is not maintained, and a bare `npx @ulysses-ai/create-workspace` may run an older beta.
+`@latest` names the newest stable release. It is written out because a bare `npx @ulysses-ai/create-workspace` may run an older copy from npx's cache.
 
 One detail of the template's layout is invisible in the installed workspace: the package stores `_gitignore`, `_claude/`, and `_mcp.json` under these inert names because Claude Code treats `.claude/` directories and `.mcp.json` files as protected paths that headless workers cannot edit — the live names inside `template/` would block automated maintenance of the template itself. Both `--init` and `--upgrade` write the live names out where the installed skills expect them, and the staged `.workspace-update/` payload always carries `.claude/` and `.mcp.json` under their live names, keeping the layout that older workspaces' already-installed skills read.
 
@@ -24,7 +24,7 @@ If you omit the directory name, the current directory is used — this supports 
 
 ```bash
 cd my-existing-project
-npx @ulysses-ai/create-workspace@beta --init
+npx @ulysses-ai/create-workspace@latest --init
 ```
 
 If a CLAUDE.md already exists, it is backed up to `CLAUDE.md.bak` and replaced with the workspace version. The old content is preserved for `/workspace-init` to extract useful preferences and conventions from.
@@ -57,7 +57,7 @@ my-workspace/
 
 What is left of the template — the rules, `settings.json` and `.mcp.json` — lives in `.workspace-update/` and is installed interactively by `/workspace-init`. The plugin is never offered file by file: it is already whole, and comparing it against the template, file by file, is what `/workspace-update` does later. `repos/` is created when the first repo is cloned and `workspace-scratchpad/` when the first hook or script needs to write to it. Nothing creates `work-sessions/` any more: only the session lifecycle of earlier versions wrote there.
 
-The interactive scaffolder, `npm create @ulysses-ai/workspace@beta`, installs the whole template up front, the plugin and the rules alike, so `/workspace-init` finds nothing left to install from the payload.
+The interactive scaffolder, `npm create @ulysses-ai/workspace@latest`, installs the whole template up front, the plugin and the rules alike, so `/workspace-init` finds nothing left to install from the payload.
 
 ## The Ulysses Plugin
 
@@ -190,17 +190,17 @@ workspace.json tracks which template version the workspace was created from:
 
 This field is set during scaffolding and updated during upgrades. It lets the system know what version of the rules, skills, hooks, and scripts the workspace currently has.
 
-What a version number promises is defined in [VERSIONING.md](../../VERSIONING.md). In short: a patch leaves the documented contract as it is, a minor adds something or ships a migration, and a major changes the contract. Until 1.0.0 a breaking change rides on a minor bump instead of a major, so read the release notes rather than relying on the number.
+What a version number promises is defined in [VERSIONING.md](../../VERSIONING.md). In short: a patch leaves the documented contract as it is, a minor adds something or ships a migration, and a major changes the contract. Before 1.0.0 a breaking change rode on a minor bump instead of a major, so when you upgrade from a `0.x` template, read the release notes rather than relying on the number.
 
 ## Upgrading
 
 When a new template version is available, upgrade with the CLI:
 
 ```bash
-npx @ulysses-ai/create-workspace@beta --upgrade
+npx @ulysses-ai/create-workspace@latest --upgrade
 ```
 
-`@beta` matters: until 1.0.0 `latest` is not maintained and may point to an older beta, which is what a bare `npx @ulysses-ai/create-workspace` installs. When the session-start banner or a `/maintenance` audit finding names a version, install that one exactly — `npx @ulysses-ai/create-workspace@<version> --upgrade`.
+Write `@latest` out: a bare `npx @ulysses-ai/create-workspace` may run an older copy from npx's cache. When the session-start banner or a `/maintenance` audit finding names a version, install that one exactly — `npx @ulysses-ai/create-workspace@<version> --upgrade`.
 
 The upgrade does not apply changes directly. Instead, it stages a payload:
 
@@ -215,7 +215,7 @@ A Claude Code session that was already open when the CLI ran still holds the ski
 
 ### Refusing downgrades
 
-`--upgrade` stages the template of the CLI version that runs it. When that template is older than the workspace's, staging it would hand `/workspace-update` a downgrade, so the CLI refuses instead: it names both versions and the command to run instead, exits non-zero, and writes nothing — no payload, so the workspace-update-check hook has nothing to pick up. This is the state a bare `npx @ulysses-ai/create-workspace` leaves you in while `latest` sits behind `beta`: the older CLI, run on a newer workspace.
+`--upgrade` stages the template of the CLI version that runs it. When that template is older than the workspace's, staging it would hand `/workspace-update` a downgrade, so the CLI refuses instead: it names both versions and the command to run instead, exits non-zero, and writes nothing — no payload, so the workspace-update-check hook has nothing to pick up. It happens when `npx` runs an older copy from its cache, or when a workspace on a pre-release is upgraded with a `latest` that is still behind it.
 
 ```bash
 npx @ulysses-ai/create-workspace@<version> --upgrade
@@ -363,7 +363,7 @@ Custom rules, custom skills, and custom agents are not affected by upgrades. The
 
 ## Key Takeaways
 
-- `npx @ulysses-ai/create-workspace@beta --init` scaffolds a workspace with the Ulysses plugin installed as one unit. The rules and settings are staged for interactive installation.
+- `npx @ulysses-ai/create-workspace@latest --init` scaffolds a workspace with the Ulysses plugin installed as one unit. The rules and settings are staged for interactive installation.
 - The plugin sits at `.claude/skills/ulysses/`. It loads from a folder trusted in its own right — a trusted parent folder is not enough — on Claude Code 2.1.331 or later, once a session has started after it was installed.
 - `/workspace-init` handles first-time configuration — cloning repos, installing the rules and settings, extracting team knowledge, activating rules, formalizing worktrees, setting user identity.
 - Template versioning tracks which version of the template the workspace has.

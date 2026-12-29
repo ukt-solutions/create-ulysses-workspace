@@ -11,7 +11,7 @@
 
 > Rules, skills, and hooks that steer Claude Code through real work. Tracked tasks from issue to pull request, multi-repo with versioning, shared context that survives chat boundaries.
 
-> **Beta.** Pre-1.0 releases ship under the `@beta` dist-tag — install with `@beta`, as every command below does. Release candidates for 1.0.0 ship under `@rc`, and `@beta` is moved up to each one, so it always installs the newest pre-release. `latest` is not maintained until 1.0.0 and may point to an older beta, so use `@beta` for now. Breaking changes are still allowed before 1.0.0 and ride on minor bumps, so read a release's notes before upgrading — [VERSIONING.md](https://github.com/ukt-solutions/create-ulysses-workspace/blob/main/VERSIONING.md) defines what counts as one. Beta testers welcome — please [open an issue](https://github.com/ukt-solutions/create-ulysses-workspace/issues) if anything's confusing.
+> **Upgrading from a pre-1.0 release?** Install with `@latest`, as every command below does. The `@beta` and `@rc` tags are for pre-releases. [VERSIONING.md](https://github.com/ukt-solutions/create-ulysses-workspace/blob/main/VERSIONING.md) defines what a version number promises, and the [release notes](https://github.com/ukt-solutions/create-ulysses-workspace/releases) say what changed. If anything is confusing, please [open an issue](https://github.com/ukt-solutions/create-ulysses-workspace/issues).
 
 Requires Node 20.9 or later. Ulysses runs as a Claude Code plugin and needs Claude Code 2.1.331 or later to load.
 
@@ -19,16 +19,16 @@ Requires Node 20.9 or later. Ulysses runs as a Claude Code plugin and needs Clau
 
 ```bash
 # npm
-npm create @ulysses-ai/workspace@beta
+npm create @ulysses-ai/workspace@latest
 
 # yarn
-yarn create @ulysses-ai/workspace@beta
+yarn create @ulysses-ai/workspace@latest
 
 # pnpm
-pnpm create @ulysses-ai/workspace@beta
+pnpm create @ulysses-ai/workspace@latest
 
 # bun
-bun create @ulysses-ai/workspace@beta
+bun create @ulysses-ai/workspace@latest
 ```
 
 Then:
@@ -46,7 +46,7 @@ Already have a project directory? Run `--init` from inside it with no target arg
 
 ```bash
 cd my-existing-project
-npx @ulysses-ai/create-workspace@beta --init
+npx @ulysses-ai/create-workspace@latest --init
 ```
 
 `--init` treats the current directory as the workspace root and adds the workspace around what is already there. An existing `.gitignore` gains the template's entries. An existing `.mcp.json` is kept, and `/workspace-init` offers to add the template's servers to it. An existing `CLAUDE.md` is backed up to `CLAUDE.md.bak` and replaced with the workspace template, so your old content is preserved for `/workspace-init` to extract from.
@@ -61,7 +61,7 @@ When a new template version ships, upgrade in place:
 
 ```bash
 cd my-workspace
-npx @ulysses-ai/create-workspace@beta --upgrade
+npx @ulysses-ai/create-workspace@latest --upgrade
 ```
 
 This stages the new template payload to `.workspace-update/` without changing anything yet. Open Claude Code and run `/workspace-update` — the skill applies each change interactively (asks how to resolve any file you've customized) and verifies the result with a scripted maintenance audit.
@@ -145,12 +145,12 @@ An entry is a hook's name, which is its script's file name without `.mjs`. Becau
 
 | Command | What it does |
 | --- | --- |
-| `npm create @ulysses-ai/workspace@beta` | Interactive scaffolder (recommended) |
-| `npx @ulysses-ai/create-workspace@beta --init [dir]` | Non-interactive fresh install (pass dir directly) |
-| `npx @ulysses-ai/create-workspace@beta --upgrade [dir]` | Apply template updates to an existing workspace |
-| `npx @ulysses-ai/create-workspace@beta --upgrade [dir] --allow-downgrade` | Stage an update from an older template; without the flag, `--upgrade` refuses a downgrade |
-| `npx @ulysses-ai/create-workspace@beta --help` | Print usage and exit |
-| `npx @ulysses-ai/create-workspace@beta --version` | Print the CLI version and exit |
+| `npm create @ulysses-ai/workspace@latest` | Interactive scaffolder (recommended) |
+| `npx @ulysses-ai/create-workspace@latest --init [dir]` | Non-interactive fresh install (pass dir directly) |
+| `npx @ulysses-ai/create-workspace@latest --upgrade [dir]` | Apply template updates to an existing workspace |
+| `npx @ulysses-ai/create-workspace@latest --upgrade [dir] --allow-downgrade` | Stage an update from an older template; without the flag, `--upgrade` refuses a downgrade |
+| `npx @ulysses-ai/create-workspace@latest --help` | Print usage and exit |
+| `npx @ulysses-ai/create-workspace@latest --version` | Print the CLI version and exit |
 
 Any other option is rejected with usage and a non-zero exit, so a mistyped flag never starts the interactive scaffolder.
 
@@ -186,11 +186,11 @@ What counts as a breaking change, and what the version number does and does not 
 
 ## Status
 
-In release candidacy for 1.0.0. The workspace this template is developed in runs on it, and a few workspaces outside it have run real work on the release candidates; more beta testers are welcome. Conventions and CLI flags are not stable yet: breaking changes are still allowed before 1.0.0 and ride on minor bumps, as [VERSIONING.md](https://github.com/ukt-solutions/create-ulysses-workspace/blob/main/VERSIONING.md) defines. v1.0 will mark a stability commitment.
+Stable since 1.0.0. The workspace configuration, the commands and the CLI flags that [VERSIONING.md](https://github.com/ukt-solutions/create-ulysses-workspace/blob/main/VERSIONING.md) lists change in a breaking way only in a major version. The workspace this template is developed in runs on it, and so do a few others.
 
 ## Feedback
 
-Beta testers, early adopters, and anyone curious — feedback of any shape is genuinely wanted.
+Feedback of any shape is genuinely wanted.
 
 - **Bugs, rough edges, "this didn't do what I expected"** → [open an issue](https://github.com/ukt-solutions/create-ulysses-workspace/issues/new)
 - **Design questions, "why does it work this way?", ideas for new skills or rules** → [start a discussion](https://github.com/ukt-solutions/create-ulysses-workspace/discussions)

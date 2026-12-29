@@ -87,7 +87,7 @@ The workspace configuration file declares which repos belong to the workspace an
 {
   "workspace": {
     "name": "my-workspace",
-    "templateVersion": "0.28.0-beta.0",
+    "templateVersion": "1.0.0",
     "versionCheck": { "ambient": true },
     "scratchpadDir": "workspace-scratchpad",
     "workspaceContextDir": "workspace-context",
