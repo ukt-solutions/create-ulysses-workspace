@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SessionStart hook — refresh the template freshness banner if cache is stale.
-// Gated on workspace.versionCheck.ambient (default true; will flip to false at v1.0).
+// Runs unless workspace.versionCheck.ambient is false.
 // Always silent: surfaces only via the local-only-template-freshness.md banner,
 // which CLAUDE.md includes via @ syntax. Never blocks session start.
 import { getWorkspaceRoot, isHookDisabled, readJSON, respond } from './_utils.mjs';
@@ -12,8 +12,8 @@ const root = getWorkspaceRoot();
 if (isHookDisabled(root, 'version-freshness-check')) process.exit(0);
 const config = readJSON(`${root}/workspace.json`);
 
-// Default lifecycle: ambient=true during beta, missing-block fallback flips
-// to false at v1.0 by editing this default.
+// On when the setting is absent: this banner is the only thing that tells a
+// workspace a newer template exists. VERSIONING.md documents the default.
 const AMBIENT_DEFAULT = true;
 const ambient = config?.workspace?.versionCheck?.ambient ?? AMBIENT_DEFAULT;
 

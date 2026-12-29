@@ -58,8 +58,8 @@ async function main() {
   if (migrateFlag) {
     console.error('  --migrate is deprecated. Use --init (fresh install) or --upgrade (template update).');
     console.error('');
-    console.error('  Fresh install:    npx @ulysses-ai/create-workspace@beta --init [target-dir]');
-    console.error('  Template update:  npx @ulysses-ai/create-workspace@beta --upgrade [target-dir]');
+    console.error('  Fresh install:    npx @ulysses-ai/create-workspace@latest --init [target-dir]');
+    console.error('  Template update:  npx @ulysses-ai/create-workspace@latest --upgrade [target-dir]');
     console.error('');
     process.exit(1);
   }

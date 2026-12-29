@@ -23,12 +23,22 @@
 // had activated it, and recorded the payload's hash, so the entry is that of
 // the last payload while the active file may hold content from several
 // updates back. Such an entry is believed only under the mark
-// (activatedRuleBase, below). A reconstructed baseline is never believed
-// about one either, mark or no mark: it is the installed version's template,
-// but a workspace that had no baseline never had its activated rules updated
-// by the updates before it, so the rule may hold an older version than that.
-// The first update that rewrites an unbelieved baseline writes a marked one,
-// so the doubt lasts one update.
+// (activatedRuleBase, below). Under it a rule is believed while the
+// workspace holds it under its active name alone, its writer having held the
+// active file against the entry. One state nothing on disk can show is the
+// known limit of the mark: the marked baselines 1.0.0-rc.10 and rc.11 wrote
+// kept the entry of a rule with a .skip still beside it against that .skip,
+// so a pair of theirs whose .skip was deleted by hand before the next update
+// now sits alone under an entry that may describe the .skip that was, and is
+// believed. A pair whose .skip is still there is not taken at its entry's
+// word: there it counts only while the active file is exactly what it
+// records. A reconstructed baseline is never believed about one either,
+// mark or no mark: it is the installed version's template, but a workspace
+// that had no baseline never had its activated rules updated by the updates
+// before it, so the rule may hold an older version than that. The first
+// update that rewrites an unbelieved baseline writes a marked one, so the
+// doubt lasts one update — for a pair, as long as the stray stays beside the
+// rule.
 //
 // Written by `--init` scaffolding (lib/init.mjs), by /workspace-init once the
 // remaining components are installed, and at the end of every /workspace-update
@@ -52,9 +62,9 @@
 // exception too, in a baseline that tracks them (`activatedRules`, below):
 // the workspace holds it under its active name, `.md`, while the baseline
 // records the payload's `.md.skip`, so it is the active file that is held
-// against the .skip entry. The invariant that matters either way: a file the
-// user never touched (workspace == baseline) is never reported as a local
-// edit.
+// against the .skip entry — never a .skip installed beside it. The
+// invariant that matters either way: a file the user never touched
+// (workspace == baseline) is never reported as a local edit.
 //
 // All hashes are CRLF-normalized for text files (see hashBytes): a Windows
 // autocrlf checkout stores CRLF where the payload carries LF, and byte-exact
@@ -266,11 +276,22 @@ function activatedRulePath(rel) {
  * baseline has no entry there. Or null, when nothing in this baseline can
  * be trusted to be that ancestor's record.
  *
+ * `pair` is passed only when the .skip is installed beside the active file.
+ * It carries { activeHash }, the active file's hash, and it narrows the
+ * first rule below. The baselines 1.0.0-rc.10 and rc.11 wrote carry the mark
+ * but kept such a pair's .skip entry against the .skip, never the active
+ * file: an update could take the .skip from v1 to v2 and record v2 with the
+ * active file still at v1. So the entry counts only while the active file is
+ * exactly what it records — the match itself proves the file an untouched
+ * template copy. Believed otherwise, it would call a fix the workspace
+ * missed a local edit of its own, or pass for the ancestor of a merge that
+ * keeps the miss (gh:309).
+ *
  * Which entry it is, in order:
- *   - the .skip entry, under the mark (`activatedRules: "tracked"`). Such a
- *     baseline's writer held the active file against the entry, so it is
- *     what the template last shipped here — or what the workspace still
- *     holds, if it declined;
+ *   - the .skip entry, under the mark (`activatedRules: "tracked"`) — and,
+ *     for a pair, only on that match. Such a baseline's writer held the
+ *     active file against the entry, so it is what the template last shipped
+ *     here — or what the workspace still holds, if it declined;
  *   - failing that, the entry for the active path itself. That is the record
  *     of a version that shipped the rule as a mandatory .md, before demoting
  *     it to an optional .skip, and an in-place entry is trustworthy in any
@@ -278,18 +299,22 @@ function activatedRulePath(rel) {
  *   - a marked baseline with neither has nothing recorded for the rule, and
  *     says so — the .skip path, with no hash — for the caller to treat as no
  *     entry, as it would a file the baseline does not know;
- *   - an unmarked baseline with no in-place entry can vouch for nothing:
- *     null. Its .skip entry is the hash of the last payload, not of the
- *     active file. Taken for an ancestor, it would call a fix the workspace
+ *   - nothing else can vouch for the rule: null. An unmarked baseline's
+ *     .skip entry is the hash of the last payload, not of the active file,
+ *     and a marked one's says nothing of a pair's active file it does not
+ *     match. Taken for an ancestor, either would call a fix the workspace
  *     missed an edit of its own to keep — or, while the template leaves the
  *     rule alone, a local edit never to ask about (gh:306).
  */
-export function activatedRuleBase(baseline, skip, active) {
+export function activatedRuleBase(baseline, skip, active, pair = null) {
   const tracked = baseline?.activatedRules === ACTIVATED_RULES_TRACKED;
   const files = baseline?.files ?? {};
-  if (tracked && typeof files[skip] === 'string') return { path: skip, hash: files[skip] };
+  const skipEntry = typeof files[skip] === 'string' ? files[skip] : undefined;
+  if (tracked && skipEntry !== undefined && (pair === null || pair.activeHash === skipEntry)) {
+    return { path: skip, hash: skipEntry };
+  }
   if (typeof files[active] === 'string') return { path: active, hash: files[active] };
-  if (tracked) return { path: skip, hash: undefined };
+  if (tracked && skipEntry === undefined) return { path: skip, hash: undefined };
   return null;
 }
 
@@ -315,13 +340,17 @@ export function activatedRuleBase(baseline, skip, active) {
  * and the previous baseline knows it by whichever entry activatedRuleBase
  * trusts for it — its .skip entry in a baseline that carries the mark, or
  * the in-place entry a demoted rule left at the active path, which counts
- * in any baseline. From a baseline that vouches for neither nothing is
- * carried: its .skip entry was recorded without a look at the active file,
- * so a hash match with it is no evidence of a declined update. A file
- * installed nowhere is not compared, as any other missing file is not. The
- * previous baseline defaults to <root>/.claude/.template-baseline.json; pass
- * opts.previous to override (the worktree flow reads the payload's
- * reconstructed baseline when the root has none of its own).
+ * in any baseline. It is the active file that is held against that entry, a
+ * .skip installed beside it or not; a .skip is compared in place only where
+ * no active file is. From a baseline that vouches for none of the rule's
+ * entries nothing is carried: its .skip entry was recorded without a look at
+ * the active file, so a hash match with it is no evidence of a declined
+ * update — and neither is one with a pair's entry the active file does not
+ * match. A file installed nowhere is not compared, as any other missing file
+ * is not. The previous baseline defaults to
+ * <root>/.claude/.template-baseline.json; pass opts.previous to override
+ * (the worktree flow reads the payload's reconstructed baseline when the
+ * root has none of its own).
  */
 export function writeBaseline(root, sourceDir, opts = {}) {
   const absRoot = resolve(root);
@@ -339,11 +368,16 @@ export function writeBaseline(root, sourceDir, opts = {}) {
       let oldHash = previous.files[rel] ?? previous.files[legacyPath(rel) ?? rel];
       let heldAt = rel;
       const active = activatedRulePath(rel);
-      if (active !== null && !existsSync(join(absRoot, rel))) {
+      const activeFile = active === null ? null : join(absRoot, active);
+      if (activeFile !== null && existsSync(activeFile)) {
         // From a baseline that vouches for none of the rule's entries — one
-        // written before the mark — nothing is carried: a hash match with
-        // its .skip entry is no evidence of a declined update.
-        const ruleBase = activatedRuleBase(previous, rel, active);
+        // written before the mark, or whose .skip entry a pair's active file
+        // does not match — nothing is carried: a hash match with that entry
+        // is no evidence of a declined update.
+        const pair = existsSync(join(absRoot, rel))
+          ? { activeHash: hashBytes(readFileSync(activeFile)) }
+          : null;
+        const ruleBase = activatedRuleBase(previous, rel, active, pair);
         if (ruleBase === null) continue;
         oldHash = ruleBase.hash;
         heldAt = active;

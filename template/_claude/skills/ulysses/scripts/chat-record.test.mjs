@@ -8,7 +8,7 @@
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readdirSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   recordPath, drawerPath, emptyRecord, readRecord, writeRecord,
@@ -27,6 +27,13 @@ function assertEq(a, e, msg) {
 }
 function throws(fn, msg) {
   try { fn(); failed += 1; console.error(`  FAIL: ${msg} (did not throw)`); } catch { passed += 1; }
+}
+function throwsSaying(fn, text, msg) {
+  try {
+    fn(); failed += 1; console.error(`  FAIL: ${msg} (did not throw)`);
+  } catch (err) {
+    assert(String(err.message).includes(text), `${msg} (said: ${err.message})`);
+  }
 }
 const root = () => mkdtempSync(join(tmpdir(), 'chat-record-'));
 const clean = (r) => rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -263,7 +270,8 @@ console.log('# tasks without a tracker: workItem null, keyed by branch + repo');
     assertEq(readRecord(r, 'nowork').tasks.length, 2, 'a second branch in the same repo is a separate task');
 
     // Branch-only removal needs no repo — the branch names the task in any
-    // repo — and never touches a tracked entry on the same branch.
+    // repo — and takes a tracked entry on the branch as readily as a
+    // tracker-less one: the branch is the one thing every entry has.
     addTask(r, 'nowork', { workItem: 'gh:5', branch: 'feature/other', repo: 'app' });
     const rm = removeTask(r, 'nowork', { branch: 'feature/local' });
     assertEq(rm.action, 'removed', 'remove works without a work item, by branch');
@@ -272,15 +280,192 @@ console.log('# tasks without a tracker: workItem null, keyed by branch + repo');
       [{ workItem: null, branch: 'feature/other', repo: 'app' }, { workItem: 'gh:5', branch: 'feature/other', repo: 'app' }],
       'only the matching branch removed',
     );
-    const guarded = removeTask(r, 'nowork', { branch: 'feature/other' });
-    assertEq(guarded.removed, 1, 'the tracker-less entry on the branch is removed');
+    const both = removeTask(r, 'nowork', { branch: 'feature/other' });
+    assertEq(both.removed, 2, 'the tracker-less entry and the tracked one on the branch are both removed');
     assertEq(
-      readRecord(r, 'nowork').tasks,
-      [{ workItem: 'gh:5', branch: 'feature/other', repo: 'app' }],
-      'a tracked entry on the same branch survives a branch-only removal',
+      both.removedTasks,
+      [{ workItem: null, branch: 'feature/other', repo: 'app' }, { workItem: 'gh:5', branch: 'feature/other', repo: 'app' }],
+      'removedTasks names both, in record order',
     );
+    assertEq(readRecord(r, 'nowork').tasks, [], 'no entry on the branch survives a branch-only removal');
 
     throws(() => removeTask(r, 'nowork', {}), 'removeTask needs a work item or a branch');
+  } finally { clean(r); }
+}
+
+console.log('# remove by branch alone takes an entry that has a work item');
+{
+  const r = root();
+  try {
+    reconcile(r, { sessionId: 'sid-b1', name: 'worker' });
+    const task = { workItem: 'gh:7', branch: 'feature/x', repo: 'app' };
+    addTask(r, 'worker', task);
+    const res = removeTask(r, 'worker', { branch: 'feature/x' });
+    assertEq(res.action, 'removed', 'a branch alone removes an entry that has a work item');
+    assertEq(res.removed, 1, 'one entry removed');
+    assertEq(res.removedTasks, [task], 'removedTasks carries the entry as it was recorded');
+    assertEq(readRecord(r, 'worker').tasks, [], 'nothing of it stays on the record');
+  } finally { clean(r); }
+}
+
+console.log('# remove by branch alone takes every entry on the branch, and only those');
+{
+  const r = root();
+  try {
+    reconcile(r, { sessionId: 'sid-b2', name: 'worker' });
+    const onBranch = [
+      { workItem: 'gh:7', branch: 'feature/x', repo: 'app' },
+      { workItem: 'gh:7', branch: 'feature/x', repo: 'api' },
+      { workItem: 'gh:8', branch: 'feature/x', repo: 'app' },
+      { workItem: null, branch: 'feature/x', repo: 'app' },
+    ];
+    const offBranch = [
+      { workItem: 'gh:7', branch: 'feature/y', repo: 'app' },
+      { workItem: null, branch: 'feature/y', repo: 'api' },
+    ];
+    // Alternated, so that record order is not the order of either answer.
+    for (const t of [onBranch[0], offBranch[0], onBranch[1], offBranch[1], onBranch[2], onBranch[3]]) {
+      addTask(r, 'worker', t);
+    }
+
+    const res = removeTask(r, 'worker', { branch: 'feature/x' });
+    assertEq(res.action, 'removed', 'removal by branch reports action "removed"');
+    assertEq(res.removed, 4, 'every entry on the branch goes, across repos and work items');
+    assertEq(res.removedTasks, onBranch, 'removedTasks lists exactly what went, in record order');
+    assertEq(readRecord(r, 'worker').tasks, offBranch, 'the entries on other branches stay');
+    assertEq(res.record.tasks, offBranch, 'the returned record agrees with the disk');
+  } finally { clean(r); }
+}
+
+console.log('# remove by branch and repo takes only that repo\'s entries');
+{
+  const r = root();
+  try {
+    reconcile(r, { sessionId: 'sid-b3', name: 'worker' });
+    const inApi = [
+      { workItem: 'gh:9', branch: 'feature/x', repo: 'api' },
+      { workItem: null, branch: 'feature/x', repo: 'api' },
+    ];
+    const elsewhere = [
+      { workItem: 'gh:9', branch: 'feature/x', repo: 'app' },
+      { workItem: null, branch: 'feature/x', repo: '.' },
+    ];
+    for (const t of [inApi[0], elsewhere[0], inApi[1], elsewhere[1]]) addTask(r, 'worker', t);
+
+    const res = removeTask(r, 'worker', { branch: 'feature/x', repo: 'api' });
+    assertEq(res.action, 'removed', 'removal by branch and repo reports action "removed"');
+    assertEq(res.removed, 2, 'the branch\'s entries in that repo are removed');
+    assertEq(res.removedTasks, inApi, 'removedTasks lists exactly those');
+    assertEq(readRecord(r, 'worker').tasks, elsewhere, 'the same branch in other repos stays');
+  } finally { clean(r); }
+}
+
+console.log('# a given work item still selects only its own entries');
+{
+  const r = root();
+  try {
+    reconcile(r, { sessionId: 'sid-b4', name: 'worker' });
+    const gh1 = [
+      { workItem: 'gh:1', branch: 'feature/x', repo: 'app' },
+      { workItem: 'gh:1', branch: 'feature/x', repo: 'api' },
+      { workItem: 'gh:1', branch: 'feature/y', repo: 'app' },
+    ];
+    const others = [
+      { workItem: 'gh:2', branch: 'feature/x', repo: 'app' },
+      { workItem: null, branch: 'feature/x', repo: 'app' },
+    ];
+    for (const t of [gh1[0], others[0], gh1[1], others[1], gh1[2]]) addTask(r, 'worker', t);
+
+    const narrowed = removeTask(r, 'worker', { workItem: 'gh:1', branch: 'feature/x' });
+    assertEq(narrowed.removedTasks, [gh1[0], gh1[1]], 'a work item and a branch take that item\'s entries on that branch');
+    assertEq(
+      readRecord(r, 'worker').tasks,
+      [others[0], others[1], gh1[2]],
+      'another work item\'s entry on the same branch stays',
+    );
+
+    const every = removeTask(r, 'worker', { workItem: 'gh:2' });
+    assertEq(every.removedTasks, [others[0]], 'a work item alone takes that item\'s entries');
+    assertEq(readRecord(r, 'worker').tasks, [others[1], gh1[2]], 'the other entries on the same branch stay');
+
+    // A blank work item is given, not absent: it matches nothing, and never
+    // falls through to the branch.
+    const blank = removeTask(r, 'worker', { workItem: '', branch: 'feature/x' });
+    assertEq([blank.action, blank.removed, blank.removedTasks], ['unchanged', 0, []], 'a blank work item removes nothing');
+    assertEq(readRecord(r, 'worker').tasks, [others[1], gh1[2]], 'the tracker-less entry on the branch stays');
+  } finally { clean(r); }
+}
+
+console.log('# removedTasks carries each entry as recorded, its base included');
+{
+  const r = root();
+  try {
+    reconcile(r, { sessionId: 'sid-b5', name: 'worker' });
+    const task = { workItem: 'gh:42', branch: 'feature/x', repo: 'app' };
+    addTask(r, 'worker', { ...task, base: 'origin/integration/w' });
+    addTask(r, 'worker', { ...task, workItem: null, base: 'integration/w' });
+    const res = removeTask(r, 'worker', { branch: 'feature/x' });
+    assertEq(res.removedTasks, [
+      { ...task, base: 'integration/w' },
+      { ...task, workItem: null, base: 'integration/w' },
+    ], 'each taken entry comes back whole');
+  } finally { clean(r); }
+}
+
+console.log('# --remove-task CLI: a removal is silent; one that removes nothing says so on stderr');
+{
+  const r = root();
+  try {
+    reconcile(r, { sessionId: 'sid-b6', name: 'worker' });
+    addTask(r, 'worker', { workItem: 'gh:70', branch: 'feature/x', repo: 'app' });
+    addTask(r, 'worker', { workItem: 'gh:70', branch: 'feature/y', repo: 'app' });
+    const script = fileURLToPath(new URL('./chat-record.mjs', import.meta.url));
+    const remove = (...selector) => spawnSync(process.execPath,
+      [script, '--root', r, '--remove-task', '--chat', 'worker', ...selector], { encoding: 'utf8' });
+    // A stdout that is not JSON shows up as itself in the assertion.
+    const json = (run) => { try { return JSON.parse(run.stdout); } catch { return run.stdout; } };
+
+    const first = remove('--branch', 'feature/x', '--repo', 'app');
+    assertEq(first.status, 0, 'a removal by branch exits 0');
+    assertEq(first.stderr, '', 'a removal prints nothing on stderr');
+    assertEq([json(first).action, json(first).removed, json(first).removedTasks],
+      ['removed', 1, [{ workItem: 'gh:70', branch: 'feature/x', repo: 'app' }]], 'stdout is the JSON of the removal');
+    assertEq(readRecord(r, 'worker').tasks,
+      [{ workItem: 'gh:70', branch: 'feature/y', repo: 'app' }], 'the entry is off the record on disk');
+
+    const again = remove('--branch', 'feature/x', '--repo', 'app');
+    assertEq(again.status, 0, 'the same call again still exits 0');
+    assertEq(again.stderr,
+      'chat-record: nothing removed: no task of chat "worker" matches --branch "feature/x" --repo "app"\n',
+      'a call that removes nothing names its selectors on stderr');
+    assertEq(json(again), {
+      record: readRecord(r, 'worker'), action: 'unchanged', removed: 0, removedTasks: [],
+    }, 'and prints the unchanged result as JSON');
+
+    // Only the selectors given, always in the order --work-item, --branch,
+    // --repo, whatever order the flags had on the command line.
+    assertEq(remove('--repo', 'app', '--branch', 'feature/x', '--work-item', 'gh:70').stderr,
+      'chat-record: nothing removed: no task of chat "worker" matches --work-item "gh:70" --branch "feature/x" --repo "app"\n',
+      'every selector, in that order');
+    assertEq(remove('--work-item', 'gh:999').stderr,
+      'chat-record: nothing removed: no task of chat "worker" matches --work-item "gh:999"\n',
+      'a work item alone');
+    const blank = remove('--work-item', '', '--branch', 'feature/y');
+    assertEq([blank.status, json(blank).action, blank.stderr],
+      [0, 'unchanged', 'chat-record: nothing removed: no task of chat "worker" matches --work-item "" --branch "feature/y"\n'],
+      'a blank --work-item is given, not absent: it removes nothing, and the quotes show it is blank');
+
+    // A selector flag with no value would read as "not given" and widen the
+    // removal to every work item on the branch. It is refused first.
+    addTask(r, 'worker', { workItem: 'gh:71', branch: 'feature/y', repo: 'app' });
+    const refused = remove('--branch', 'feature/y', '--repo', 'app', '--work-item');
+    assertEq([refused.status, refused.stdout, refused.stderr],
+      [2, '', 'chat-record: --remove-task: --work-item needs a value\n'],
+      'a selector flag with no value exits 2 and names the flag');
+    assertEq(readRecord(r, 'worker').tasks, [
+      { workItem: 'gh:70', branch: 'feature/y', repo: 'app' },
+      { workItem: 'gh:71', branch: 'feature/y', repo: 'app' },
+    ], 'and the record on disk is untouched');
   } finally { clean(r); }
 }
 
@@ -352,6 +537,22 @@ console.log('# parseArgs validation');
   throws(() => parseArgs(['node', 's', '--add-task', '--chat', 'c']), '--add-task needs a branch');
   throws(() => parseArgs(['node', 's', '--remove-task']), '--remove-task needs chat and a selector');
   throws(() => parseArgs(['node', 's', '--remove-task', '--chat', 'c']), '--remove-task needs work-item or branch');
+  // A selector flag given with no value is refused by name. Each case is
+  // otherwise a valid call, so the missing value is its only fault: read as
+  // "not given" it would widen the removal.
+  throwsSaying(() => parseArgs(['node', 's', '--remove-task', '--chat', 'c', '--branch', 'b', '--work-item']),
+    '--work-item needs a value', 'a --work-item with no value is refused');
+  throwsSaying(() => parseArgs(['node', 's', '--remove-task', '--chat', 'c', '--work-item', 'gh:1', '--branch']),
+    '--branch needs a value', 'a --branch with no value is refused');
+  throwsSaying(() => parseArgs(['node', 's', '--remove-task', '--chat', 'c', '--branch', 'b', '--repo']),
+    '--repo needs a value', 'a --repo with no value is refused');
+  const empty = parseArgs(['node', 's', '--remove-task', '--chat', 'c', '--work-item', '', '--branch', 'b', '--repo', '']);
+  assertEq([empty.workItem, empty.branch, empty.repo], ['', 'b', ''], 'an empty string is still a value');
+  assertEq(
+    parseArgs(['node', 's', '--remove-task', '--chat', 'c', '--work-item', 'gh:1', '--branch', '']).branch,
+    '',
+    'an empty --branch beside a work item is still a value',
+  );
   const noTracker = parseArgs(['node', 's', '--add-task', '--chat', 'c', '--branch', 'feature/x', '--repo', 'app']);
   assertEq([noTracker.mode, noTracker.chat, noTracker.branch, noTracker.repo, noTracker.workItem],
     ['add-task', 'c', 'feature/x', 'app', null], '--work-item is optional on --add-task');

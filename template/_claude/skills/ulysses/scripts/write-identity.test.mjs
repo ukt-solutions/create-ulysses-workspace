@@ -325,19 +325,35 @@ console.log('# under operations "all" a failed mint caches nothing: the next cal
   assert(spawn.minted() === 2, 'the failed mint left nothing to reuse');
 }
 
+// The PR as `gh api repos/foo/bar/pulls/N` prints it: unmerged, with its
+// head branch on this repository. prMerge reads it before it sends a merge
+// (gh:310), so a merge test answers that read too.
+const pullUnmerged = (number, ref = 'h') => JSON.stringify({
+  number, merged: false, head: { ref, repo: { full_name: 'foo/bar' } },
+});
+
 console.log('# an explicit list still mints a token per call');
 {
   const spawn = fakeSpawn({ responses: {
     'gh pr create': 'https://github.com/foo/bar/pull/7\n',
+    'gh api repos/foo/bar/pulls/7': pullUnmerged(7),
     'gh pr merge': '',
   } });
   const forge = createForge({ type: 'github', repo: 'foo/bar', writeIdentity: { tokenCommand: TOKEN_CMD, operations: ['prCreate', 'prMerge'] } },
     { spawnFn: spawn });
   await forge.prCreate({ title: 't', head: 'h', base: 'main' });
-  await forge.prMerge({ id: 'foo/bar#7', strategy: 'squash' });
-  const create = writes(spawn, 'gh').find((c) => c.args[1] === 'create');
-  const merge = writes(spawn, 'gh').find((c) => c.args[1] === 'merge');
+  const merged = await forge.prMerge({ id: 'foo/bar#7', strategy: 'squash' });
+  assert(merged.merged === true, 'the PR was read unmerged, and the merge went through');
+  const gh = writes(spawn, 'gh');
+  const create = gh.find((c) => c.args[1] === 'create');
+  const merge = gh.find((c) => c.args[1] === 'merge');
   assert(spawn.minted() === 2 && create.env?.GH_TOKEN === 'tok-1' && merge.env?.GH_TOKEN === 'tok-2', 'each listed call mints a token of its own');
+  // The read that prMerge makes before it sends the merge belongs to that
+  // one listed call: it runs on the merge's own token — never as the person,
+  // who may have no access — and mints nothing extra.
+  const read = gh.find((c) => c.args[0] === 'api' && c.args[1] === 'repos/foo/bar/pulls/7');
+  assert(read && read.env?.GH_TOKEN === 'tok-2' && gh.indexOf(read) < gh.indexOf(merge),
+    'the read before the merge runs under the merge\'s token, and before it');
 }
 
 console.log('# malformed writeIdentity stops the adapter outright');
@@ -505,15 +521,19 @@ console.log('# a listed prMerge runs under the identity, an unlisted prCreate do
     'gh pr create': 'https://github.com/foo/bar/pull/4\n',
     'gh pr merge': '',
     'gh pr view': JSON.stringify({ number: 4, url: 'u', state: 'MERGED' }),
+    'gh api repos/foo/bar/pulls/4': pullUnmerged(4),
   } });
   const forge = createForge({ type: 'github', repo: 'foo/bar', writeIdentity: { tokenCommand: TOKEN_CMD, operations: ['prMerge'] } },
     { spawnFn: spawn });
   await forge.prCreate({ title: 't', head: 'h', base: 'main' });
-  await forge.prMerge({ id: 'foo/bar#4', strategy: 'squash' }).catch(() => {});
+  // Nothing is caught here: the merge has to be sent and to go through for
+  // what this test reads off it to mean anything.
+  const merged = await forge.prMerge({ id: 'foo/bar#4', strategy: 'squash' });
+  assert(merged.merged === true, 'the PR was read unmerged, and the merge went through');
   const gh = writes(spawn, 'gh');
   assert(noToken(gh.find((c) => c.args[1] === 'create')), 'prCreate, unlisted here, runs as the person');
-  const merge = gh.find((c) => c.args[1] === 'merge');
-  assert(merge && merge.env?.GH_TOKEN?.startsWith('tok-'), 'prMerge carries the token');
+  const merges = gh.filter((c) => c.args[1] === 'merge');
+  assert(merges.length === 1 && merges[0].env?.GH_TOKEN === 'tok-1', 'prMerge was sent exactly once, and carries the token');
 }
 
 console.log('# GitLab tracker: comment carries GITLAB_TOKEN');

@@ -367,7 +367,7 @@ phases:
     inputs:
       independent: research-rate-limiting-strategies.md
       against:
-        - workspace-context/canonical.md
+        - .claude/rules/canonical.md
         - repos/api-gateway/
     gate: review
     integration:

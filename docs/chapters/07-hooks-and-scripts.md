@@ -127,7 +127,7 @@ This is how `/start-work` and `/complete-work` find the chat's record and the la
 
 **Fires:** When Claude Code launches a subagent (a separate Claude instance for a subtask).
 
-**Does:** Injects the workspace's canonical truths — the files in `workspace-context/shared/locked/` — into the subagent's context. Subagents start without the conversation's history. Most of them load CLAUDE.md, and the canonical truths with it, but the built-in Explore and Plan subagents skip it. The hook covers those: every subagent receives the team's canonical truths without anyone remembering to pass them on.
+**Does:** Injects the workspace's canonical truths — the files in `workspace-context/shared/locked/` — into the subagent's context. Subagents start without the conversation's history. Most of them load CLAUDE.md and the rules, and the canonical truths with them, but the built-in Explore and Plan subagents skip both. The hook covers those: every subagent receives the team's canonical truths without anyone remembering to pass them on.
 
 Not every file is pasted in whole. A locked file is inlined, with its frontmatter stripped, when it is at most `workspace.subagentInlineMaxBytes` (8 KB from the template). A longer one becomes a one-line pointer giving the file's name, description and size, for the subagent to read if its task touches it. Gitignored files and `local-only-*` files are never included. If the inlined files together exceed `workspace.subagentContextMaxBytes` (32 KB), the largest are turned into pointers first, until the total fits.
 
@@ -226,11 +226,12 @@ node .claude/skills/ulysses/scripts/task-worktree.mjs --root . --remove --repo "
 
 ### chat-record.mjs
 
-Reads and updates the chat record at `workspace-scratchpad/chats/{chat}.json`: the tasks a chat has open, each with its work item, branch and repo, and its base when it merges somewhere other than the default branch. `--add-task` and `--remove-task` change that list, `--add-task --base` records or changes the base, `--whoami` recovers the chat's own name, and `--owner` names the chat that owns a work item's open task.
+Reads and updates the chat record at `workspace-scratchpad/chats/{chat}.json`: the tasks a chat has open, each with its work item, branch and repo, and its base when it merges somewhere other than the default branch. `--add-task` and `--remove-task` change that list, `--add-task --base` records or changes the base, `--whoami` recovers the chat's own name, and `--owner` names the chat that owns a work item's open task. `--remove-task` takes the entries that match every selector it is given, and needs a work item or a branch: a work item alone takes every branch of that item, a branch alone takes every entry on that branch whatever its work item, and `--repo` keeps either to one repo. A call that matches nothing still exits 0 and prints its result with `"action": "unchanged"`, and writes one line to stderr naming the selectors that matched nothing.
 
 ```bash
 node .claude/skills/ulysses/scripts/chat-record.mjs --root . --add-task --chat "fix-login" --work-item "gh:42" --branch "bugfix/fix-auth" --repo "my-app"
 node .claude/skills/ulysses/scripts/chat-record.mjs --root . --add-task --chat "fix-login" --work-item "gh:42" --branch "bugfix/fix-auth" --repo "my-app" --base "integration/wave-3"
+node .claude/skills/ulysses/scripts/chat-record.mjs --root . --remove-task --chat "fix-login" --branch "bugfix/fix-auth" --repo "my-app"
 node .claude/skills/ulysses/scripts/chat-record.mjs --root . --owner "gh:42"
 ```
 

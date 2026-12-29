@@ -271,6 +271,25 @@ function splitWorkspace() {
   cleanup(root);
 }
 
+// The generated canonical rule is a catalog, not a hand-written reference
+// (gh:315): a locked file may name the alias folder, and the rule repeats the
+// line word for word. The builder rewrites the rule after the move.
+{
+  const root = splitWorkspace();
+  put(root, '.claude/rules/canonical.md', [
+    '---', 'type: canonical', '---', '',
+    '# workspace-context — canonical truths', '',
+    '> Auto-generated concatenation of `workspace-context/shared/locked/*.md`. Hand edits will be overwritten — update source files instead.', '',
+    '## conventions', '', 'Drafts sit under team-member/alexw/ until they are merged.', '',
+  ].join('\n'));
+  git(root, 'add', '-A');
+  git(root, 'commit', '-q', '-m', 'canonical');
+  const { out } = run(['--merge-alias', 'alexw', '--root', root], { spawnFn: fakeSpawn() });
+  assertEq(out.references, ['workspace-context/shared/notes.md'],
+    'the generated canonical rule is no hand-written reference, though it names the alias folder');
+  cleanup(root);
+}
+
 {
   const root = splitWorkspace();
   put(root, `${TM}/alex/braindump_y.md`, 'clash\n');

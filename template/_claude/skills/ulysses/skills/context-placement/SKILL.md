@@ -175,8 +175,9 @@ updated: 2026-04-25
 One generator produces all three artifacts in a single pass:
 
 - `workspace-context/index.md` — catalog of `shared/` (locked first), imported by `CLAUDE.md`.
-- `workspace-context/canonical.md` — verbatim concatenation of `shared/locked/*.md`, also
-  imported by `CLAUDE.md`.
+- `.claude/rules/canonical.md` — verbatim concatenation of `shared/locked/*.md`. It loads as
+  a rule, so it also reaches sessions started below the workspace root, where imports from
+  the root are skipped.
 - `workspace-context/team-member/{user}/index.md` — per-user catalog, imported by each
   user's gitignored `CLAUDE.local.md`.
 

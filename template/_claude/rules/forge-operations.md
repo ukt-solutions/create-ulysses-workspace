@@ -20,8 +20,9 @@ exact calls they make, so in practice you rarely need to look.
 
 Switching code hosts becomes a `workspace.json` field plus one adapter file instead of a
 sweep across every caller. Failure modes share typed errors — `PrNotFound`, `MergeRejected`,
-`WorkflowNotFound`, `ReleaseNotFound` — instead of every callsite parsing stderr. And the
-adapter takes an injectable `spawnFn`, so tests mock subprocesses rather than running them.
+`WorkflowNotFound`, `ReleaseNotFound`, and `ForgeUnavailable` and `MergeUnconfirmed` for a
+forge that could not answer — instead of every callsite parsing stderr. And the adapter takes
+an injectable `spawnFn`, so tests mock subprocesses rather than running them.
 
 ## Configuration
 
@@ -50,9 +51,12 @@ map onto pipelines: `workflowRunFind` ignores the workflow name (one pipeline pe
 `workflowRunWatch` polls instead of streaming, treating a `manual` job as still running —
 approving it resumes the pipeline. `reviewDecision` is always empty, and `mergeStateStatus`
 carries GitLab's `detailed_merge_status` vocabulary (`not_approvable`, `ci_still_running`, …),
-not GitHub's — treat it as opaque rather than comparing GitHub strings. `prMerge` disables
-glab's auto-merge (which queues the merge behind a passing pipeline and still exits 0) and
-verifies the MR actually landed, throwing `MergeRejected` otherwise.
+not GitHub's — treat it as opaque rather than comparing GitHub strings. On either forge
+`prMerge` reads the PR before it sends a merge, runs the merge command at most once, and re-reads
+the PR after any failed call: a merge that landed counts, and one that cannot be confirmed throws
+`MergeUnconfirmed`. On GitLab it also disables glab's auto-merge (which queues the merge behind a
+passing pipeline and still exits 0) and verifies the MR actually landed, throwing `MergeRejected`
+otherwise.
 
 ### Writing under another identity
 
