@@ -9,7 +9,7 @@ You are setting up a workspace for your team. Maybe it is two developers, maybe 
 Create the workspace, then make it a git repository:
 
 ```bash
-npx @ulysses-ai/create-workspace@beta --init team-workspace
+npx @ulysses-ai/create-workspace@latest --init team-workspace
 cd team-workspace
 git init
 ```

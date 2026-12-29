@@ -46,8 +46,9 @@ function unknownResult({ current, checkedAt, bannerPath }) {
  * based on a comparison of workspace.templateVersion to the npm dist-tag
  * matching its release channel (see pickComparisonVersion). The banner an
  * `outdated` result writes names that version in its command as well: a
- * bare `npx @ulysses-ai/create-workspace` installs `latest`, which is not
- * maintained before 1.0.0 and can be older than the version just named.
+ * bare `npx @ulysses-ai/create-workspace` can run an older copy from npx's
+ * cache, and `latest` can be behind the version just named when the
+ * workspace is on a pre-release.
  *
  * The banner also says which version the workspace is on, and that much
  * needs no registry. When there is nothing to compare against — no cache

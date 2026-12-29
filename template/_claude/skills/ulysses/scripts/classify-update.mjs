@@ -764,7 +764,7 @@ export function classifyUpdate({ root, payload, baseline: baselineArg = null }) 
   const absRoot = resolve(root);
   const absPayload = resolve(payload ?? join(absRoot, '.workspace-update'));
   if (!existsSync(absPayload)) {
-    throw new Error(`No payload found at ${absPayload} — run npx @ulysses-ai/create-workspace@beta --upgrade first`);
+    throw new Error(`No payload found at ${absPayload} — run npx @ulysses-ai/create-workspace@latest --upgrade first`);
   }
 
   const payloadFiles = [...walkFiles(absPayload)].filter(isClassified);

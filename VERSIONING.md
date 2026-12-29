@@ -93,12 +93,11 @@ The fields under `workspace`, and what they mean. An absent field behaves as its
 | `disabledHooks` | The Ulysses hooks the workspace switches off, by name, as in `["bash-output-advisory"]`. One entry covers every event that hook is registered on. Absent, or anything but an array, disables nothing. |
 | `release` | Settings for `/release`. `leakPatterns` are the patterns the release audit stops on. `consumerFacing` lists paths that ship whether or not they changed. `consumerReview: false` turns the advisory read of consumer-facing prose off. |
 | `team` | The team roster, keyed by folder name under `workspace-context/team-member/`. An entry may carry `name`, `forge`, `gitEmails` and `aliases`. |
-| `versionCheck` | `ambient` sets whether a session start checks npm for a newer template. It is `true` by default today. A comment in the hook that reads it says the default will flip to `false` at v1.0, so 1.0.0 is planned to change it. That is recorded here so the current default is not read as a promise. |
+| `versionCheck` | `ambient` sets whether a session start checks npm for a newer template, at most once a day. It is on unless the value is `false`. |
 | `alwaysLoadedBudgetBytes` | Budget for everything read at launch: `CLAUDE.md`, its imports and the active rules. The template ships `65536`. A workspace without the field has no budget. |
 | `canonicalBudgetBytes` | Budget for the generated `.claude/rules/canonical.md` alone. Off unless it holds a number. |
 | `subagentInlineMaxBytes` | Locked files up to this size are inlined into a subagent's context. Larger ones become pointers. |
 | `subagentContextMaxBytes` | The ceiling on what a subagent receives in all. Past it, the largest inlined files become pointers, largest first. |
-| `greeting` | Shipped by the template and read by nothing, so it has no effect. It may be removed before 1.0.0. |
 | `scratchpadDir`, `workspaceContextDir` | Where the scratchpad and workspace context live: `workspace-scratchpad` and `workspace-context` by default. |
 | `workSessionsDir` | No longer shipped. It named the sessions directory of the session lifecycle, `work-sessions` by default, and is still read by the one thing that counts leftover sessions, so an older workspace's own value keeps pointing there. |
 
@@ -180,9 +179,9 @@ The update runs two idempotent migrators on every update. One-shot migrators for
 
 Fixes that leave the contract as documented, and corrections to documentation and wording.
 
-## Before 1.0
+## Releases before 1.0.0
 
-Before 1.0.0 a breaking change rides on a minor bump (`0.X.0`), not a major, so that the version number does not imply a stability that does not exist yet. The Major list still describes what such a release does to a workspace. Because the number will not carry the warning, the warning goes in the release notes, which are generated from merged PR titles, so a PR that makes a pre-1.0 breaking change has to say so in its title. After 1.0.0 the rules above apply as written.
+In the `0.x` releases a breaking change rode on a minor bump (`0.X.0`), not a major, so that the version number did not imply a stability that did not exist yet. Someone upgrading from one of them should read the release notes of every version in between instead of relying on the number. From 1.0.0 the rules above apply as written.
 
 ## Pre-releases and dist-tags
 
@@ -191,18 +190,18 @@ The publish workflow maps the git tag to an npm dist-tag with [`scripts/dist-tag
 | Tag | Dist-tag | Notes |
 |---|---|---|
 | `vX.Y.Z` | `latest` | stable |
-| `vX.Y.Z-beta.N` | `beta` | where all pre-1.0 releases ship |
+| `vX.Y.Z-beta.N` | `beta` | early builds of a coming version |
 | `vX.Y.Z-rc.N` | `rc` | release candidates for a stable version |
 | `vX.Y.Z-canary.N` | `canary` | no defined use in this project yet |
 | `vX.Y.Z-next.N` | `next` | no defined use in this project yet |
 
 Any other suffix fails the publish before anything is published. `-alpha.1` is rejected, and so is `-rc` with no number. The leading `v` is optional, no number may have a leading zero, and the tag has to match `version` in `package.json`.
 
-`latest` is what a bare `npx @ulysses-ai/create-workspace` installs. Until 1.0.0, `latest` is not maintained and may point to an older beta, so install with `@beta`. An installed workspace reads its channel from its own version (`1.0.0-rc.2` is on `rc`) and checks for a newer template against its own channel's dist-tag and `latest`, taking the higher of the two. That is why each pre-release publishes under its own identifier.
+`latest` is what a bare `npx @ulysses-ai/create-workspace` installs, and it always names the newest stable release. An installed workspace reads its channel from its own version (`1.0.0-rc.2` is on `rc`) and checks for a newer template against its own channel's dist-tag and `latest`, taking the higher of the two. That is why each pre-release publishes under its own identifier, and why a workspace on a pre-release is offered the stable version once it is out.
 
-The path to 1.0 is betas, then `1.0.0-rc.N` under `rc`, then `1.0.0` on `latest`. Each rc is also given the `beta` tag by hand after it publishes, so `beta` always names the newest pre-release: the install hints say `@beta` until 1.0.0, and a beta workspace's freshness check sees the rc as the newer template.
+The install hints say `@latest` instead of leaving the tag out, because `npx` can otherwise run an older copy from its cache. `latest` was not maintained before 1.0.0, so hints written by those releases say `@beta`.
 
-## Deprecation (after 1.0)
+## Deprecation
 
 Something on the contract that is going to be removed is deprecated first. It keeps working, and a minor release announces that it will go. It is removed only in the next major. The announcement is the release notes of that minor release. They are the GitHub release the publish workflow generates from merged PR titles, so the PR that deprecates something has to name the deprecation in its title.
 
