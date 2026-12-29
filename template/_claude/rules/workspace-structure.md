@@ -12,7 +12,7 @@ All paths are relative to the workspace root. Work has one lifecycle: **task** �
 | `workspace-context/` | Team knowledge: `shared/` (ephemerals), `shared/locked/` (canonical truths), `team-member/{user}/` (per-user) | Yes |
 | `workspace-context/index.md`, `.claude/rules/canonical.md` | Auto-generated catalogs (`canonical.md` = verbatim `shared/locked/`, placed among the rules so that it loads below the root too; `.indexignore` excludes paths) — regenerate with `build-workspace-context.mjs`, never hand-edit | Yes |
 | `workspace-context/team-member/{user}/index.md` | The per-user slice of that catalog — gitignored: generated per machine, so a tracked copy would conflict across users; the personal files beside it stay tracked | No |
-| `workspace-scratchpad/` | Machine-local, regenerable: session log, hook debug output, chat records `chats/{chat}.json`, chat drawers `chats/{chat}/` (designs, plans, braindumps, research in progress) | No |
+| `workspace-scratchpad/` | Machine-local, regenerable: session log, hook debug output, chat records `chats/{chat}.json`, chat drawers `chats/{chat}/` (designs, plans, braindumps, research in progress), the plans chats lead `plans/{topic}.md` (`/lead`) | No |
 | `CLAUDE.md`, `CLAUDE.local.md`, `.claude/` | Launcher prompt (imports `index.md`); per-user prompt; `rules/`, `settings.json`, and the workspace's own skills under `skills/` | All but `CLAUDE.local.md`, `settings.local.json`, and `.claude/worktrees/` |
 | `.claude/skills/ulysses/` | The Ulysses plugin (`.claude-plugin/plugin.json`) — the template's machinery: `skills/`, `agents/`, `hooks/` with their `hooks.json` registration, `scripts/`, `lib/` and `recipes/`. Skills resolve by bare name (`/start-work`); the Skill tool and dispatches use the namespaced form (`ulysses:researcher`) | Yes |
 
@@ -35,7 +35,7 @@ Both are Node.js scripts — cross-platform, no shell dependency.
 
 ## Spec and Plan Locations — MANDATORY OVERRIDE
 
-**Specs, plans, and goal artifacts MUST be written to the chat drawer `workspace-scratchpad/chats/{chat}/`, not to `docs/superpowers/` or any other location.** They are `design-{topic}.md`, `plan-{topic}.md`, `goal-{topic}.md`, plus goal-native `research-*.md`/`crossref-*.md` siblings: machine-local, and `/complete-work` promotes what deserves to survive into `workspace-context/`.
+**Specs, plans, and goal artifacts MUST be written to the chat drawer `workspace-scratchpad/chats/{chat}/`, not to `docs/superpowers/` or any other location.** They are `design-{topic}.md`, `plan-{topic}.md`, `goal-{topic}.md`, plus goal-native `research-*.md`/`crossref-*.md` siblings: machine-local, and `/complete-work` promotes what deserves to survive into `workspace-context/`. One exception: the plan a chat leads with `/lead` goes to `workspace-scratchpad/plans/{topic}.md`, because it outlives the chat's name and can pass to another chat.
 
 This overrides external skills' default paths (e.g., Superpowers' `docs/superpowers/specs/`) — those skills defer to user preferences, and this rule IS that override. Never create `docs/superpowers/` directories. Version an existing artifact: `design-{topic}-v2.md`.
 
@@ -57,7 +57,7 @@ Local-only drafts add a `local-only-` prefix to stay gitignored until promoted.
 - The workspace root stays on its default branch — it is the launcher, not a worktree.
 - All real work happens in worktrees — a task's at `repos/{repo}/.claude/worktrees/{slug}/`, or `.claude/worktrees/{slug}/` for the workspace repo itself. Source clones at `repos/{repo}/` never take a feature branch.
 - Task work commits in its task worktrees; drawer writes need no commit (gitignored, machine-local).
-- `workspace-scratchpad/` is machine-local and regenerable — losing it costs a re-derivation, not the work. Not all of it is disposable: `session-log.jsonl` is real history no other file carries.
+- `workspace-scratchpad/` is machine-local and regenerable — losing it costs a re-derivation, not the work. Not all of it is disposable: `session-log.jsonl` and `plans/` hold what no other file carries.
 - Hand edits to auto-generated catalogs are overwritten by `build-workspace-context.mjs` — update the source files (or their `description:` frontmatter) instead.
 
 ## Per-repo commands
