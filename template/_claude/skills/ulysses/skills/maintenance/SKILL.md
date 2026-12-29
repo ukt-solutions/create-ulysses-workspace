@@ -1,6 +1,6 @@
 ---
 name: maintenance
-description: Workspace maintenance — audit integrity, clean up stale context, suggest merges. Run periodically or before /release.
+description: Workspace maintenance — audit integrity, clean up stale context, suggest merges, and tidy away what finished work left behind (worktrees, branches, old notes). Run periodically, before /release, or when a session start says there is something to tidy.
 ---
 
 # Maintenance
@@ -11,6 +11,7 @@ Keep the workspace healthy. Combines integrity auditing with active cleanup reco
 - `/maintenance` — full run (audit + cleanup)
 - `/maintenance audit` — integrity checks only (read-only)
 - `/maintenance cleanup` — stale context, suggested merges, reconciliation only
+- `/maintenance tidy` — only what finished work left behind: worktrees, branches, empty chat records and old notes. It skips the audit and the cleanup, and follows **Tidy** below
 
 ## Audit
 
@@ -224,6 +225,37 @@ Act on section 8's findings, one at a time, asking first.
   - Average session length
   - Compaction-to-capture ratio
 
+## Tidy
+
+`/maintenance tidy` clears what finished work left behind. A full `/maintenance` run ends with it too. It is short on purpose: one scan, one list, one yes, then the notes.
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/scripts/tidy.mjs" --root '{launcher-root}'
+```
+
+`{launcher-root}` is the path on the SessionStart hook's `Workspace root:` line, and `{chat}` below is the name on its `Chat record:` line. The launcher is the main checkout: from a chat that sits in a worktree of the workspace, pass the checkout above `.claude/worktrees/`.
+
+The script decides what is finished, and its header says by which rules. Never widen them by hand, and never remove an item another way because the script refused it.
+
+1. **Show `finished` as one list, and ask once for all of it.** Group it by worktrees, branches (here and on the forge) and chat records. For a worktree, name the branch that goes with it, and every file in `copies`: those exist nowhere else, and are copied to this chat's folder before the worktree goes. A deleted forge branch is gone for the whole team, so say which ones are on the forge. The operator may leave items out. On a yes, pass the agreed ids:
+
+   ```bash
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/tidy.mjs" --root '{launcher-root}' --chat '{chat}' --apply '{id}' --apply '{id}'
+   ```
+
+   The script scans again before it removes anything, so an item that changed since the list was made is refused. Report what is in `done`, with each `copiedTo` folder, and what is in `refused`, with its reason.
+
+2. **Then the old notes, sorted into promote, keep and delete.** Skip this when `notes` is empty. Read them first, and suggest one of the three for each, with half a line of why:
+   - **Promote** what a teammate or a later chat would need: a decision and its reasons, research not written down elsewhere. `/promote` moves it.
+   - **Keep** what belongs to work that is not finished, and anything you cannot judge.
+   - **Delete** what is spent: a plan whose work has merged, a PR body, a `compaction-*.md` summary whose points are captured elsewhere. A note is the only copy, so nothing brings it back: say so, and ask before deleting. On a yes, pass the `note:` ids to `--apply` as above.
+
+   With many notes, go chat by chat instead of listing every file.
+
+3. **Last, name what is `uncertain`,** with the reasons the script gives, and `skipped` if it holds anything. These are never part of the yes. For one the operator wants gone all the same, say what would be lost, and leave it to them.
+
+With nothing in `finished` or `notes`, say so in one line and stop.
+
 ## Output Format
 
 ```
@@ -261,10 +293,11 @@ OK (6):
 3. Read session-log.jsonl if it exists (feeds step 15's session log stats)
 4. If cleanup mode: run `node "${CLAUDE_PLUGIN_ROOT}/scripts/build-workspace-context.mjs" --check --root .` — exit `0` = clean (and within budget when one is set), `1` = artifact missing or stale, or canonical still at its old path → regenerate with `--write`, unless the JSON carries `blocked`: then a file the builder did not write is in the way, and it has to be renamed or moved first, as step 5 of the audit says, `2` = artifacts current but canonical body over budget (only possible with a budget set). The `canonical` block in the JSON drives the triage decision; `"budget": null` means the canonical budget is off. Then compare context files pairwise for overlap and scan for stale cross-references; if the post-regen `--check` reports `over-budget`, enter the canonical-budget triage flow described in cleanup step 12.
 5. Compile and present findings grouped by severity (Output Format above): the script's findings plus the residual checks, with cleanup suggestions from steps 3–4 folded in.
+6. On a full run, go on with **Tidy**. `/maintenance tidy` is that section alone, without steps 1–5; `audit` and `cleanup` leave it out.
 
 ## Notes
 - Audit mode is always read-only — never modifies files
-- Cleanup mode asks before acting on any suggestion
+- Cleanup and tidy ask before acting on any suggestion
 - Run before /release to catch drift before it compounds
 - Run after long gaps between sessions to surface stale context
 - Consider running at the start of each work session

@@ -601,7 +601,7 @@ console.log('# prList');
   const listJson = JSON.stringify([
     { iid: 78, title: 'fix: three context bugs', web_url: 'https://x/-/merge_requests/78',
       source_branch: 'chore/framework-modernization', target_branch: 'main',
-      merged_at: '2026-09-06T07:19:52Z', state: 'merged', references: { full: `${PROJECT}!78` } },
+      merged_at: '2026-09-06T07:19:52Z', state: 'merged', sha: 'a1b2c3', references: { full: `${PROJECT}!78` } },
     { iid: 77, title: 'release: v0.17.0-beta.0', web_url: 'https://x/-/merge_requests/77',
       source_branch: 'release/v0.17.0-beta.0', target_branch: 'main',
       merged_at: '2026-08-01T00:00:00Z', state: 'merged', references: {} },
@@ -614,6 +614,7 @@ console.log('# prList');
   if (prs.length === 2) ok(); else fail(`prList returned ${prs.length}`);
   if (prs[0]?.id === `${PROJECT}!78`) ok(); else fail(`prList id wrong: ${prs[0]?.id}`);
   if (prs[1]?.id === `${PROJECT}!77`) ok(); else fail(`prList id falls back to repo!iid: ${prs[1]?.id}`);
+  if (prs[0]?.headSha === 'a1b2c3') ok(); else fail(`prList headSha wrong: ${prs[0]?.headSha}`);
   if (prs[0]?.mergedAt === '2026-09-06T07:19:52Z' && prs[0]?.state === 'MERGED') ok();
   else fail(`prList mergedAt/state wrong: ${JSON.stringify(prs[0])}`);
 }
@@ -699,6 +700,25 @@ console.log('# prList');
     .prList({ search: 'merged:>2026-09-01T00:00:00Z', limit: 2 });
   if (c.truncated === undefined && c.length === 1) ok();
   else fail(`a partial page is complete: len=${c.length} truncated=${c.truncated}`);
+}
+
+// GitLab serves at most 100 rows a page, whatever --per-page asks for, so a
+// larger limit is read page by page — and a full last page still says that
+// more may follow.
+{
+  const rows = (from, n) => JSON.stringify(Array.from({ length: n }, (_, i) => ({ iid: from + i, title: 't', web_url: 'u',
+    source_branch: `b${from + i}`, target_branch: 'main', merged_at: null, state: 'closed' })));
+  const key = (page) => `mr list --repo ${PROJECT} --output json --per-page 100${page > 1 ? ` --page ${page}` : ''} --all`;
+
+  const short = buildSpawn({ [key(1)]: rows(1, 100), [key(2)]: rows(101, 30) });
+  const a = await createForge({ type: 'gitlab', repo: PROJECT }, { spawnFn: short }).prList({ state: 'all', limit: 1000 });
+  if (a.length === 130 && a.truncated === undefined && short.calls.length === 2) ok();
+  else fail(`a partial second page ends the list: len=${a.length} truncated=${a.truncated} calls=${short.calls.length}`);
+
+  const full = buildSpawn({ [key(1)]: rows(1, 100), [key(2)]: rows(101, 100) });
+  const b = await createForge({ type: 'gitlab', repo: PROJECT }, { spawnFn: full }).prList({ state: 'all', limit: 200 });
+  if (b.length === 200 && b.truncated === true && full.calls.length === 2) ok();
+  else fail(`a limit reached exactly is truncated: len=${b.length} truncated=${b.truncated} calls=${full.calls.length}`);
 }
 
 // Any other search passes to glab's own --search verbatim.

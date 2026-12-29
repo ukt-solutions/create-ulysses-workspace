@@ -23,7 +23,7 @@
 // the hook makes — which asks gh nothing until an account is set.
 import { execFileSync, spawnSync } from 'child_process';
 import {
-  cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, existsSync,
+  cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync, existsSync,
 } from 'fs';
 import { tmpdir } from 'os';
 import { join, dirname, resolve } from 'path';
@@ -650,6 +650,32 @@ if (gitForHook.error || gitForHook.status !== 0) {
     // Whatever gh answered, the session started with its context.
     const r = runSessionStart(fx, signedIn);
     assert(typeof r.context === 'string' && r.context.startsWith('Workspace: fixture'), 'and injects its context as before');
+  });
+
+  // 25. What finished work left behind (gh:30): one line when enough has
+  //     piled up, once a day, and nothing otherwise. tidy.test.mjs covers what
+  //     counts; this is the hook saying it, and starting without it.
+  withRepoRemotesFixture({}, (fx) => {
+    const tidyLines = (context) => (context ?? '').split('\n').filter((line) => line.startsWith('Tidy:'));
+    const chats = join(fx.ws, 'workspace-scratchpad', 'chats');
+    const monthAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const oldNote = (chat, name) => {
+      mkdirSync(join(chats, chat), { recursive: true });
+      writeFileSync(join(chats, chat, name), 'x\n');
+      utimesSync(join(chats, chat, name), monthAgo, monthAgo);
+    };
+    writeWorkspaceJson(fx, { name: 'fixture', tidy: { threshold: 2 } });
+    oldNote('closed', 'plan.md');
+    oldNote('session-1', 'mine.md');
+    oldNote('session-1', 'mine-too.md');
+    assertEq(tidyLines(runSessionStart(fx).context), [], 'below the threshold there is no line, and this chat\'s own notes do not count');
+    oldNote('closed', 'research.md');
+    assertEq(tidyLines(runSessionStart(fx).context),
+      ['Tidy: 2 old notes look finished. /maintenance tidy checks them and asks before removing anything.'],
+      'at the threshold the session is told what can be tidied, and how');
+    const again = runSessionStart(fx);
+    assertEq(tidyLines(again.context), [], 'the next chat of the day is not told again');
+    assert(again.context?.startsWith('Workspace: fixture'), 'and the rest of the context is unchanged');
   });
 }
 

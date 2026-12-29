@@ -49,7 +49,7 @@ Config lives in `workspace.json` — read it when a skill needs a value.
 - `/release [version]` — cut a versioned release: bump, tag, forge release with generated notes
 - `/workspace-update` — apply template updates, verified by a post-update audit
 - `/setup-tracker` — wire this workspace to an issue tracker (GitHub Issues shipped; others pluggable)
-- `/maintenance [audit|cleanup]` — scripted health audit and cleanup
+- `/maintenance [audit|cleanup|tidy]` — scripted health audit and cleanup
 - `/context-placement` — decide where durable content belongs and what each destination costs before writing it
 - `/goal-driven-work` — run multi-phase autonomous work under `/goal` with phase artifacts and agent-team dispatch
 - `/migrate-sessions` — drain the work sessions left over from the old session lifecycle

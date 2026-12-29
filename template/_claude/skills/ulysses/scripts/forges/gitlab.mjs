@@ -65,6 +65,8 @@ const GITLAB_DEFAULT_HOST = 'gitlab.com';
 const PIPELINE_TERMINAL = new Set(['success', 'failed', 'canceled', 'skipped']);
 
 const NOT_FOUND_RE = /404|not\s+found/i;
+// The most rows GitLab puts on one page, whatever --per-page asks for.
+const MAX_PER_PAGE = 100;
 
 // sleepFn is how a re-read waits for the forge to answer again (gh:310);
 // unset, it is a real timer. Tests inject one that records instead.
@@ -273,7 +275,8 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 
   // just map the list never see it.
   async function prList({ state = 'merged', base, head, search, limit = 100, repo }) {
     const target = repoFor(repo);
-    const args = ['mr', 'list', '--repo', target, '--output', 'json', '--per-page', String(limit)];
+    const perPage = Math.min(limit, MAX_PER_PAGE);
+    const args = [];
     let mergedAfter = null;
     const searchMatch = search ? String(search).match(/^merged:>\s*(.+)$/) : null;
     if (searchMatch) {
@@ -298,9 +301,16 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 
     }
     if (base) args.push('--target-branch', base);
     if (head) args.push('--source-branch', head);
-    const stdout = glabOrThrow(args).trim();
-    let raw = stdout ? JSON.parse(stdout) : [];
-    const pageFull = raw.length === limit;
+    let raw = [];
+    for (let page = 1; raw.length < limit; page += 1) {
+      const stdout = glabOrThrow(['mr', 'list', '--repo', target, '--output', 'json', '--per-page', String(perPage),
+        ...(page > 1 ? ['--page', String(page)] : []), ...args]).trim();
+      const rows = stdout ? JSON.parse(stdout) : [];
+      raw.push(...rows);
+      if (rows.length < perPage) break;
+    }
+    const pageFull = raw.length >= limit;
+    raw = raw.slice(0, limit);
     let truncated = pageFull;
     if (mergedAfter !== null) {
       const kept = raw.filter((p) => p.merged_at && Date.parse(p.merged_at) > mergedAfter);
@@ -313,6 +323,7 @@ export function createGitlabAdapter(config, { spawnFn = nodeSpawnSync, pollMs = 
       title: p.title,
       url: p.web_url,
       headRefName: p.source_branch,
+      headSha: p.sha ?? null,
       baseRefName: p.target_branch,
       mergedAt: p.merged_at,
       state: mrState(p.state),

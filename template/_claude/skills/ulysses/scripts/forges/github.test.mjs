@@ -541,14 +541,14 @@ console.log('# prList');
 {
   const listJson = JSON.stringify([
     { number: 78, title: 'fix: three context bugs', url: 'https://x/pull/78',
-      headRefName: 'chore/framework-modernization', baseRefName: 'main',
+      headRefName: 'chore/framework-modernization', headRefOid: 'a1b2c3', baseRefName: 'main',
       mergedAt: '2026-09-06T07:19:52Z', state: 'MERGED' },
     { number: 77, title: 'release: v0.17.0-beta.0', url: 'https://x/pull/77',
       headRefName: 'release/v0.17.0-beta.0', baseRefName: 'main',
       mergedAt: '2026-08-01T00:00:00Z', state: 'MERGED' },
   ]);
   const key = 'pr list --repo foo/bar --state merged --limit 100 --json '
-    + 'number,title,url,headRefName,baseRefName,mergedAt,state --base main '
+    + 'number,title,url,headRefName,headRefOid,baseRefName,mergedAt,state --base main '
     + '--search merged:>2026-07-01';
   const spawnFn = buildSpawn({ [key]: listJson });
   const forge = createForge({ type: 'github', repo: 'foo/bar' }, { spawnFn });
@@ -558,6 +558,8 @@ console.log('# prList');
   if (prs[0]?.headRefName === 'chore/framework-modernization') ok();
   else fail(`prList headRefName wrong: ${prs[0]?.headRefName}`);
   if (prs[0]?.mergedAt === '2026-09-06T07:19:52Z') ok(); else fail('prList mergedAt wrong');
+  if (prs[0]?.headSha === 'a1b2c3') ok(); else fail(`prList headSha wrong: ${prs[0]?.headSha}`);
+  if (prs.truncated === undefined) ok(); else fail('a list shorter than the limit is complete');
   if (spawnFn.calls[0].args.includes('--search')) ok(); else fail('prList did not pass --search');
   if (spawnFn.calls[0].args.includes('merged')) ok(); else fail('prList did not pass state');
 }
@@ -566,7 +568,7 @@ console.log('# prList');
   // An empty list is a legitimate answer, not a parse error. gh prints
   // nothing at all in some versions, so the adapter must tolerate '' too.
   const key = 'pr list --repo foo/bar --state merged --limit 100 --json '
-    + 'number,title,url,headRefName,baseRefName,mergedAt,state';
+    + 'number,title,url,headRefName,headRefOid,baseRefName,mergedAt,state';
   const spawnFn = buildSpawn({ [key]: '' });
   const forge = createForge({ type: 'github', repo: 'foo/bar' }, { spawnFn });
   const prs = await forge.prList({});
@@ -582,12 +584,26 @@ console.log('# prList');
       headRefName: 'feature/x', baseRefName: 'main', mergedAt: null, state: 'OPEN' },
   ]);
   const key = 'pr list --repo foo/bar --state open --limit 100 --json '
-    + 'number,title,url,headRefName,baseRefName,mergedAt,state --head feature/x';
+    + 'number,title,url,headRefName,headRefOid,baseRefName,mergedAt,state --head feature/x';
   const spawnFn = buildSpawn({ [key]: listJson });
   const forge = createForge({ type: 'github', repo: 'foo/bar' }, { spawnFn });
   const prs = await forge.prList({ state: 'open', head: 'feature/x' });
   if (prs.length === 1 && prs[0]?.id === 'foo/bar#9' && prs[0]?.state === 'OPEN') ok();
   else fail(`prList head filter wrong: ${JSON.stringify(prs)}`);
+}
+
+{
+  // As many PRs as were asked for: there may be more, and the caller has to
+  // be able to tell, since "no PR targets this branch" is not true of a list
+  // that was cut off.
+  const key = 'pr list --repo foo/bar --state all --limit 2 --json '
+    + 'number,title,url,headRefName,headRefOid,baseRefName,mergedAt,state';
+  const rows = [1, 2].map((number) => ({ number, title: 't', url: 'u', headRefName: `b${number}`,
+    headRefOid: `sha${number}`, baseRefName: 'main', mergedAt: null, state: 'CLOSED' }));
+  const forge = createForge({ type: 'github', repo: 'foo/bar' }, { spawnFn: buildSpawn({ [key]: JSON.stringify(rows) }) });
+  const prs = await forge.prList({ state: 'all', limit: 2 });
+  if (prs.truncated === true && Object.keys(prs).length === 2) ok();
+  else fail(`a full list should be flagged truncated, unenumerably: ${prs.truncated} ${Object.keys(prs)}`);
 }
 
 console.log('# prChecks');

@@ -88,20 +88,25 @@ const SAFE_PERMISSIONS = new Set(['Bash(git:*)', 'Bash(ls:*)']);
 // Windows autocrlf checkout packs about 2.4 kB larger — 409,882 bytes on
 // Node 24 — though the published tarball is built on Linux with LF).
 //
-// The 1.0 budget is 450 kB, set once in gh:189 and not raised release by
-// release. The same change trimmed what no supported upgrade needs: the
-// pre-v0.15 migrators, and the 110 kB migrate-sessions.mjs, which
-// /migrate-sessions now restores from the workspace's own git history. That
-// took the package from 404.6 kB to 360.0 kB, leaving room for the rc
-// fix rounds. Going over the budget means trimming, or a deliberate decision
-// recorded in the PR that raises it — never a silent bump.
+// The 1.0 budget was 450 kB, set once in gh:189 and held through 1.0.0. The
+// same change trimmed what no supported upgrade needs: the pre-v0.15
+// migrators, and the 110 kB migrate-sessions.mjs, which /migrate-sessions now
+// restores from the workspace's own git history. That took the package from
+// 404.6 kB to 360.0 kB, leaving room for the rc fix rounds.
+//
+// The budget for the minor release after 1.0 is 475 kB, the maintainer's
+// decision in gh:30: function hooks and /maintenance tidy brought the package
+// to 449.3 kB with LF, and to 451.6 kB on a Windows autocrlf checkout, which
+// is the larger number this ceiling has to hold. Going over the budget means
+// trimming, or a deliberate decision recorded in the PR that raises it —
+// never a silent bump.
 //
 // No test file ships. The CLI's own tests (lib/**/*.test.mjs) are excluded
 // through a "files" negation in package.json, and checkForbiddenFiles asserts
 // they stay out. The template's tests (template/**/*.test.{mjs,ts,tsx} and
 // the rest) are excluded by template/.npmignore, so installed workspaces never
 // receive them, and checkForbiddenFiles asserts that too.
-const SIZE_LIMIT_BYTES = 450 * 1024;
+const SIZE_LIMIT_BYTES = 475 * 1024;
 
 function runDryRun() {
   const raw = execSync('npm pack --dry-run --json', {

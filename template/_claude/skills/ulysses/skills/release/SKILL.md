@@ -174,6 +174,14 @@ Report the PR, the tag, the release URL, the publish status, and the consumer-fa
 
 If the workspace keeps release state in `workspace-context/` (for example a current-release line in a status file under `shared/locked/`), offer to update it — through a workspace task worktree and PR, never on the launcher.
 
+**Step 9: Offer to tidy, when there is enough to**
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/scripts/tidy.mjs" --root . --check
+```
+
+It prints one line when finished work has left enough behind, and nothing otherwise. With no output, say nothing about it. With a line, end the report with it and ask whether to run `/maintenance tidy` now. The release is finished either way: a no, or no answer, needs no follow-up.
+
 ## Notes
 
 - Never run `npm publish` locally. The publish workflow is the only path that exercises OIDC trusted publishing; a local publish requires a 2FA OTP and bypasses it. If the workflow fails, investigate via `gh run view` — do not fall back to a local publish.
