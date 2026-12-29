@@ -1,14 +1,14 @@
 # Skills
 
-Skills are workflow commands that you invoke by name. Each skill is a markdown file that defines a multi-step process — how to start work, how to finalize a branch, how to capture context. When you type `/start-work`, Claude reads the skill file and follows its instructions. Skills are the verbs of the workspace, and the fifteen the template ships are the `ulysses` plugin's.
+Skills are workflow commands that you invoke by name. Each skill is a markdown file that defines a multi-step process — how to start work, how to finalize a branch, how to capture context. When you type `/start-work`, Claude reads the skill file and follows its instructions. Skills are the verbs of the workspace, and the sixteen the template ships are the `ulysses` plugin's.
 
-This chapter covers what skills are, how they work, and what each of the fifteen the template ships does.
+This chapter covers what skills are, how they work, and what each of the sixteen the template ships does.
 
 ---
 
 ## How Skills Work
 
-A skill is a markdown file called `SKILL.md` in a folder of its own. The fifteen the template ships are the `ulysses` plugin's, at `.claude/skills/ulysses/skills/{name}/SKILL.md`; a skill the workspace adds for itself sits directly under `.claude/skills/{name}/`. An unconditional rule is loaded on every turn; a skill is not. Only the skill's one-line `description` sits in the context from the start, which is how Claude knows the skill exists. The body is read when you invoke it. This keeps the always-loaded context small while making complex workflows available when needed.
+A skill is a markdown file called `SKILL.md` in a folder of its own. The sixteen the template ships are the `ulysses` plugin's, at `.claude/skills/ulysses/skills/{name}/SKILL.md`; a skill the workspace adds for itself sits directly under `.claude/skills/{name}/`. An unconditional rule is loaded on every turn; a skill is not. Only the skill's one-line `description` sits in the context from the start, which is how Claude knows the skill exists. The body is read when you invoke it. This keeps the always-loaded context small while making complex workflows available when needed.
 
 A plugin skill answers to two names. The bare one, `/start-work`, is what CLAUDE.md lists and what this chapter uses. The namespaced one, `/ulysses:start-work`, says which plugin's skill it is, and it is how a plugin skill is still reached when a skill of the workspace's own goes by the same bare name. That is the case with a shadow, a plugin skill the operator kept at its old path when the workspace moved onto the plugin: the bare name is the shadow's, and the namespaced name reaches the plugin's copy ([Chapter 10](10-installation-and-upgrades.md#why-a-skill-shadow-exists)).
 
@@ -16,7 +16,7 @@ When you invoke a skill, Claude reads the SKILL.md file and follows its instruct
 
 Skills are tracked in git, so the team shares the same workflow definitions. CLAUDE.md lists the available skills as a quick reference, but the authoritative definition is always the SKILL.md file.
 
-## The Fifteen Skills
+## The Sixteen Skills
 
 Every skill has its own entry in this chapter, in four groups:
 
@@ -29,6 +29,7 @@ Every skill has its own entry in this chapter, in four groups:
 | `/complete-work` | Lifecycle | Rebase, PR, merge, close the linked issue |
 | `/migrate-sessions` | Lifecycle | Drain the sessions a workspace still holds under the old session lifecycle |
 | `/goal-driven-work` | Lifecycle | Run multi-phase work under `/goal` |
+| `/lead` | Lifecycle | Lead work across tasks or chats from a written plan |
 | `/promote` | Admin | Move personal knowledge into workspace context |
 | `/context-placement` | Admin | Decide where durable content belongs, and what it costs |
 | `/release` | Admin | Cut a versioned release of one project repo |
@@ -85,6 +86,8 @@ Captures a drive-by idea without interrupting the current work. By default it di
 
 These skills carry a piece of work from start to finish. Work is a **task**: one issue, one branch and one worktree per repo the work touches, with the chat staying at the workspace root. That is the only lifecycle. The **session** lifecycle earlier versions had — a self-contained `work-sessions/{name}/` folder with a tracker file — is removed, and `/migrate-sessions` is how a workspace that still holds sessions drains them. [Chapter 2](02-work-sessions.md) covers the model.
 
+One of them sits above the task. `/lead` keeps an outcome on course when it takes several tasks, or several chats. It works from a written plan, and each piece of work is still a task. A workspace that does not need a lead can ignore it. Without `/lead`, nothing changes.
+
 ### /start-work
 
 Starts new work as a task, or resumes a task a chat already has. Which one it does depends on the argument.
@@ -125,6 +128,16 @@ Carries the procedure for multi-phase autonomous work under Claude Code's built-
 **What it produces:** One `goal-{topic}.md` per effort, written in the chat's drawer, with the phase artifacts beside it. The default branch is untouched until `/complete-work` opens the final PR.
 
 It runs inside started work: `/goal` does not replace `/start-work`.
+
+### /lead
+
+Keeps an outcome on course from a written plan, and hands the work to others. The lead decides, briefs, checks results and keeps the plan up to date. It does not do the work itself. Each piece of work is a task, started and completed as usual.
+
+**Parameters:** `/lead {topic}` takes the lead of the plan at `workspace-scratchpad/plans/{topic}.md`, and agrees its outcome with you first when there is none. `/lead` rereads the plan this chat leads. When it leads none, it lists the plans and asks which one.
+
+**When to use it:** An outcome takes several tasks, or several chats, and they depend on each other. Work that fits in one task needs no lead: start it with `/start-work`.
+
+**What it produces:** One plan of about a page. It states the outcome, what counts as done, the stages and what each waits on, the decisions behind them, and what is not being done. One chat leads a plan at a time. The chat's record notes the lead, so every session start, and every compaction, points back to the plan. [Chapter 2](02-work-sessions.md#leading-from-a-plan) covers how the lead is held and how it changes hands.
 
 ## Admin Skills
 
@@ -249,10 +262,10 @@ The chaining is a natural workflow, not enforced coupling: any skill can be invo
 
 ## Key Takeaways
 
-- Skills are on-demand workflow commands. Only a skill's description is always loaded; its body is read when it is invoked. The fifteen ship in the `ulysses` plugin and answer to `/name` and `/ulysses:name`.
-- The template ships fifteen skills: three capture, four lifecycle, seven admin, and one project.
+- Skills are on-demand workflow commands. Only a skill's description is always loaded; its body is read when it is invoked. The sixteen ship in the `ulysses` plugin and answer to `/name` and `/ulysses:name`.
+- The template ships sixteen skills: three capture, five lifecycle, seven admin, and one project.
 - Capture skills (/handoff, /braindump, /aside) turn conversation knowledge into files. The first two write to the chat's drawer, or — in a chat with no drawer — a local-only draft; /aside always writes a local-only draft.
-- Lifecycle skills (/start-work, /complete-work, /migrate-sessions, /goal-driven-work) carry work from start to finish, or drain what an earlier lifecycle left behind.
+- Lifecycle skills (/start-work, /complete-work, /migrate-sessions, /goal-driven-work, /lead) carry a task from start to finish, lead work that takes several tasks or chats from a plan, or drain what an earlier lifecycle left behind.
 - Admin skills (/promote, /context-placement, /release, /maintenance, /setup-tracker, /workspace-init, /workspace-update) manage workspace context, configuration, maintenance and releases.
 - /build-docs-site builds a documentation site for a project repo.
 - Skills chain into a natural workflow, but each can run on its own once its precondition is met.

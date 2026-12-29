@@ -26,7 +26,7 @@ The skills, hooks, agents and scripts are one Claude Code plugin, and its name i
 
 ### Skills
 
-The slash commands, each a directory in the plugin's `skills/` folder (`.claude/skills/ulysses/skills/`): `/aside`, `/braindump`, `/build-docs-site`, `/complete-work`, `/context-placement`, `/goal-driven-work`, `/handoff`, `/maintenance`, `/migrate-sessions`, `/promote`, `/release`, `/setup-tracker`, `/start-work`, `/workspace-init`, `/workspace-update`.
+The slash commands, each a directory in the plugin's `skills/` folder (`.claude/skills/ulysses/skills/`): `/aside`, `/braindump`, `/build-docs-site`, `/complete-work`, `/context-placement`, `/goal-driven-work`, `/handoff`, `/lead`, `/maintenance`, `/migrate-sessions`, `/promote`, `/release`, `/setup-tracker`, `/start-work`, `/workspace-init`, `/workspace-update`.
 
 Each skill answers to two names, and both are the contract: the bare name, `/start-work`, and the namespaced name, `/ulysses:start-work`. The wording of a skill is not.
 
