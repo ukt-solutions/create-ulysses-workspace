@@ -15,6 +15,7 @@ import {
   ReleaseNotFound,
   WorkflowNotFound,
   MergeRejected,
+  BaseChanged,
   ForgeUnavailable,
   isUnavailable,
   readBeforeMerge,
@@ -64,8 +65,8 @@ export function createGithubAdapter(config, { spawnFn = nodeSpawnSync, sleepFn }
     return { id: `${repoFor(repo)}#${number}`, url, number };
   }
 
-  // The PR's merge state, read over REST: `merged`, and where its head
-  // branch lives. `gh pr view` is GraphQL, and GraphQL can keep answering
+  // The PR's merge state, read over REST: `merged`, the branch it targets,
+  // and where its head branch lives. `gh pr view` is GraphQL, and GraphQL can keep answering
   // OPEN for minutes after a PR merged — which is how re-runs came to send
   // a merge again behind a 504 (gh:310). REST answers at once. Only stdout
   // is the PR: gh can print a hint on stderr beside a good read. The forge
@@ -91,7 +92,12 @@ export function createGithubAdapter(config, { spawnFn = nodeSpawnSync, sleepFn }
       throw new Error(`gh api ${path} returned unparseable output: ${err.message}`);
     }
     const head = raw?.head ?? {};
-    return { merged: raw?.merged === true, headRef: head.ref ?? null, headRepo: head.repo?.full_name ?? null };
+    return {
+      merged: raw?.merged === true,
+      baseRef: raw?.base?.ref ?? null,
+      headRef: head.ref ?? null,
+      headRepo: head.repo?.full_name ?? null,
+    };
   }
 
   // gh deletes the head branch itself, but only when its merge call runs
@@ -114,14 +120,16 @@ export function createGithubAdapter(config, { spawnFn = nodeSpawnSync, sleepFn }
 
   // The merge command is run at most once, and only once the PR is known to
   // be unmerged. That first read is what makes a re-run safe behind a 504: a
-  // PR an earlier run merged is read merged, and nothing is sent. And the
+  // PR an earlier run merged is read merged, and nothing is sent. It is also
+  // the last look at where the PR points: with `base` given, one that targets
+  // any other branch by now is refused (gh:328). And the
   // command's exit is not taken as the merge's story — gh can merge a PR and
   // then fail to delete its branch — so after any failure the PR is read
   // once more before anything is reported (settleUnprovenMerge). Read merged
   // is success, with the branch deleted as gh would have; read not merged,
   // the call's own error stands. Behind a 5xx the read is kept up longer,
   // since a merge can land a few seconds after its 504 (gh:310).
-  async function prMerge({ id, strategy = 'merge', deleteBranch = false, repo }) {
+  async function prMerge({ id, strategy = 'merge', deleteBranch = false, base, repo }) {
     if (!id) throw new Error('prMerge: id is required');
     const { number, repo: parsedRepo } = parsePrId(id, repoFor(repo));
     const args = ['pr', 'merge', String(number), '--repo', parsedRepo];
@@ -138,6 +146,7 @@ export function createGithubAdapter(config, { spawnFn = nodeSpawnSync, sleepFn }
     const before = await readBeforeMerge(read, { what: 'the pull request', sleepFn });
     // Merged before this call, so nothing to send — and no branch to delete.
     if (before.merged) return { merged: true, url };
+    if (base && before.baseRef !== base) throw new BaseChanged(id, { expected: base, actual: before.baseRef });
 
     const result = gh(args);
     if (result.status === 0) return { merged: true, url };
