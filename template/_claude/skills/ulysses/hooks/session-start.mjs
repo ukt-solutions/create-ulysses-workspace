@@ -64,7 +64,11 @@ if (chatId) {
     // relabeled with its raw UUID; only a truly new chat falls back to the id.
     const name = resolveChatName(root, { sessionId: chatId, registryName: me?.name });
     chatName = name;
-    const res = reconcile(root, { sessionId: chatId, name });
+    // /clear gives the chat a new session id and leaves its name, so the record
+    // under that name is its own — unless a session still running holds it.
+    const cleared = input.source === 'clear'
+      && !registry.some((r) => r.sessionId === readRecord(root, name)?.sessionId);
+    const res = reconcile(root, { sessionId: chatId, name, cleared });
     if (res.renamed) {
       lines.push(`Chat renamed: ${res.renamed.from} -> ${res.renamed.to} (record and drawer moved)`);
     }

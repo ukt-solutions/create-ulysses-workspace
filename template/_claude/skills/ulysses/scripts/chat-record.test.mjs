@@ -122,6 +122,20 @@ console.log('# an unchanged name is a no-op');
   } finally { clean(r); }
 }
 
+console.log('# a cleared chat goes on with the record under its name');
+{
+  const r = root();
+  try {
+    const tasks = [{ workItem: 'gh:1', branch: 'feature/x', repo: 'app' }];
+    writeRecord(r, { ...emptyRecord('lead', 'sid-before'), tasks });
+    const res = reconcile(r, { sessionId: 'sid-after', name: 'lead', cleared: true });
+    assertEq(res, { renamed: null, created: false, pruned: [] }, 'nothing is created or renamed');
+    assertEq(readRecord(r, 'lead'), { ...emptyRecord('lead', 'sid-after'), tasks }, 'the record keeps what it held, under the new session id');
+    assertEq(reconcile(r, { sessionId: 'sid-first', name: 'other', cleared: true }).created, true, 'a cleared chat with no record gets a new one');
+    assertEq(readRecord(r, 'lead').tasks, tasks, 'and another chat\'s record is left alone');
+  } finally { clean(r); }
+}
+
 console.log('# stale records are pruned only when the live set is supplied');
 {
   const r = root();
@@ -831,6 +845,12 @@ console.log('# setPlan refuses, and writes nothing');
 
     // A chat leads one plan.
     writePlan(r, 'gift-notes');
+    // On a file system that ignores case, "Beta" finds the record of "beta".
+    // A record filed under another spelling of its name stands in for that.
+    writeFileSync(recordPath(r, 'other-spelling'), JSON.stringify({ ...readRecord(r, 'beta'), chat: 'beta' }));
+    assertEq(setPlan(r, 'other-spelling', 'faster-checkout').action, 'unchanged', 'a chat is not refused its own plan over the spelling of its name');
+    rmSync(recordPath(r, 'other-spelling'));
+
     const other = messageOf(() => setPlan(r, 'beta', 'gift-notes'));
     assert(other?.includes('"faster-checkout"') && other.includes('Release it with --clear-plan first'),
       `a chat that leads another plan is refused, naming that plan (said: ${other})`);

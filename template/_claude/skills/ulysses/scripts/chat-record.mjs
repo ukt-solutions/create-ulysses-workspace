@@ -139,12 +139,16 @@ function listRecords(root) {
  *
  * - A record whose `sessionId` matches but whose filename does not is renamed:
  *   the chat was renamed, and the state follows it.
+ * - `cleared` says the chat was just cleared: Claude Code gave it a new
+ *   session id and left its name, so the record filed under that name is this
+ *   chat's own and goes on under the new id, instead of an empty one
+ *   replacing it.
  * - A record with no matching live session is stale. When `liveSessionIds` is
  *   supplied it is pruned; when it is not, pruning is skipped entirely rather
  *   than guessed at — deleting state on incomplete information is worse than
  *   leaving it.
  */
-function reconcile(root, { sessionId, name, liveSessionIds = null } = {}) {
+function reconcile(root, { sessionId, name, liveSessionIds = null, cleared = false } = {}) {
   if (!sessionId || !name) throw new Error('reconcile: sessionId and name are required');
   const result = { renamed: null, created: false, pruned: [] };
 
@@ -168,8 +172,9 @@ function reconcile(root, { sessionId, name, liveSessionIds = null } = {}) {
 
     result.renamed = { from: oldName, to: name };
   } else if (!mine) {
-    writeRecord(root, emptyRecord(name, sessionId));
-    result.created = true;
+    const former = cleared ? readRecord(root, name) : null;
+    writeRecord(root, former ? { ...former, chat: name, sessionId } : emptyRecord(name, sessionId));
+    result.created = !former;
   }
 
   if (Array.isArray(liveSessionIds)) {
@@ -369,7 +374,7 @@ function setPlan(root, chatName, topic) {
   if (!rec) throw new Error(`setPlan: no chat record for "${chatName}"`);
   const path = planPath(root, topic);
   if (!existsSync(path)) throw new Error(`setPlan: no plan at ${path}`);
-  const holder = listRecords(root).find((r) => r.chat !== chatName && r.plan === topic);
+  const holder = listRecords(root).find((r) => r.chat !== rec.chat && r.plan === topic);
   if (holder) {
     throw new Error(`setPlan: the plan "${topic}" is led by the chat "${holder.chat}". `
       + 'It has to be released there with --clear-plan first; that is the operator\'s decision');
