@@ -2938,7 +2938,7 @@ console.log('# --merge refuses a PR that targets another branch than the one rec
           { gitFn: gitWith([pullOk]), forgeFactory: fakeForgeFactory(log, forge), trackerFactory: fakeTrackerFactory(log), sleepFn: () => {} });
       } catch (e) { err = e; }
       const ids = (op) => log.filter((e) => e.op === op).map((e) => e.id);
-      return { out, message: err?.message ?? '', merged: ids('prMerge'), checked: ids('prChecks'), closed: ids('closeIssue') };
+      return { out, err, message: err?.message ?? '', merged: ids('prMerge'), checked: ids('prChecks'), closed: ids('closeIssue') };
     };
     const both = { 'acme/api#1': 'integration/x', 'acme/app#2': 'integration/x' };
 
@@ -2979,6 +2979,15 @@ console.log('# --merge refuses a PR that targets another branch than the one rec
     assert(!late.message.includes('--repo api'), `the repo that merged is not among those to create again: ${late.message}`);
     const rerun = await merge([api, app], { mergedIds: ['acme/api#1'], baseFor: { ...both, 'acme/app#2': 'main' } });
     assert(rerun.message.includes('--repo app --base app=main') && !rerun.message.includes('--repo api'), `nor when an earlier run merged it: ${rerun.message}`);
+
+    const ws = entry('ws', 3, { repo: '.', isWorkspace: true });
+    const wsDone = await merge([app, ws], { mergedIds: ['acme/ws#3'], baseFor: { 'acme/app#2': movesAfter(2), 'acme/ws#3': 'integration/x' } });
+    assert(wsDone.message.includes('--repo app --base app=main') && !wsDone.message.includes('--repo .'), `nor a workspace PR merged by hand, when the project PR moves last: ${wsDone.message}`);
+    assertEq(stillOpenFrom(wsDone.err), ['app: https://github.com/acme/app/pull/2'], 'which is not listed as still open either');
+
+    // A sibling whose view failed may have merged. No list can be exact then.
+    const blind = await merge([api, app], { viewErrors: { 'acme/api#1': new ForgeUnavailable('gh pr view failed: HTTP 502') }, baseFor: { ...both, 'acme/app#2': 'main' } });
+    assert(/targets main now/.test(blind.message) && !blind.message.includes('--repo') && /[Rr]e-run --merge/.test(blind.message), `with a PR that could not be read, no flags are printed: ${blind.message}`);
 
     // While a merge is unconfirmed, which repos are left is not known yet.
     const unsure = await merge([api, app], { unconfirmedMergeIds: ['acme/api#1'], baseFor: { ...both, 'acme/app#2': movesAfter(2) } });

@@ -882,11 +882,17 @@ const shellArg = (v) => (/^[A-Za-z0-9._\/=-]+$/.test(v) ? v : `'${v.replaceAll("
 // the open PR and records that branch's own approval and merge method. It
 // must name every entry that is not merged yet, because its --out replaces
 // the PRs file, and none that is: --create looks for open PRs only, so it
-// would open a second one for a branch already merged.
-function movedBaseAdvice(unmerged, baseNow) {
+// would open a second one for a branch already merged. So the flags are
+// printed only when every entry's state is known, and still with a word to
+// look first, since `gh pr view` can go on saying OPEN after a merge (gh:310).
+function movedBaseAdvice(unmerged, baseNow, { unknown = [] } = {}) {
+  if (unknown.length > 0) {
+    return `Whether ${unknown.map((p) => p.repo).join(', ')} merged is not known: look at the PR on the forge, then re-run --merge first, which reads every PR again and says how to go on with the one that moved.`;
+  }
   const flags = unmerged.map((p) => `--repo ${p.repo} --base ${shellArg(`${p.repo}=${baseNow(p)}`)}`).join(' ');
   return 'To keep the old base, point the PR back at it and re-run --merge. To merge where the PR points now, re-run --create '
-    + `for exactly these repos and bases, and then --merge under the approval that records: ${flags}`;
+    + 'for exactly these repos and bases, and then --merge under the approval that records. Check on the forge first that each of these PRs is still open, because '
+    + `--create opens a second one for a branch that has merged: ${flags}`;
 }
 
 async function mergePrs(args, deps) {
@@ -919,15 +925,16 @@ async function mergePrs(args, deps) {
   // is given the recorded base, reads the PR itself before it sends anything,
   // and sends nothing when that read fails or names another branch.
   const recordedBase = (p) => p.base || defaultBranchFor(rootDir, p.repo, deps.gitFn);
+  const doneBefore = (p) => (modeOfEntry(p) === 'local' ? localEntryMerged(deps.gitFn, rootDir, p) : alreadyMerged.has(p.id));
   const refuseMovedBases = (views) => {
-    const isMerged = (p) => (modeOfEntry(p) === 'local'
-      ? localEntryMerged(deps.gitFn, rootDir, p)
-      : alreadyMerged.has(p.id) || views.get(p.id)?.state === 'MERGED');
+    const isMerged = (p) => doneBefore(p) || views.get(p.id)?.state === 'MERGED';
     const baseNow = (p) => views.get(p.id)?.baseRefName || recordedBase(p);
     const moved = prs.filter((p) => modeOfEntry(p) === 'forge' && !isMerged(p) && baseNow(p) !== recordedBase(p));
     if (moved.length === 0) return;
     throw new Error(`this run merged nothing — ${moved.map((p) => movedBaseText(p, recordedBase(p), baseNow(p))).join('; ')}. `
-      + movedBaseAdvice(prs.filter((p) => !isMerged(p)), baseNow));
+      + movedBaseAdvice(prs.filter((p) => !isMerged(p)), baseNow, {
+        unknown: prs.filter((p) => modeOfEntry(p) === 'forge' && !isMerged(p) && !views.has(p.id)),
+      }));
   };
   const views = new Map();
   const alreadyMerged = new Set();
@@ -1039,7 +1046,10 @@ async function mergePrs(args, deps) {
   if (failures.length === 0 && workspaceEntry) await attemptMerge(workspaceEntry);
   if (failures.length > 0) {
     const named = (p) => `${p.repo}: ${p.url ?? p.branch}`;
-    const open = prs.filter((p) => !merged.includes(p) && !unconfirmed.has(p)).map(named);
+    // The workspace entry is not attempted after a failure, but it may have
+    // been merged before this run.
+    const left = prs.filter((p) => !merged.includes(p) && !doneBefore(p));
+    const open = left.filter((p) => !unconfirmed.has(p)).map(named);
     // A clause is printed only when it has an entry: "Still open:" with
     // nothing after it would say less than nothing.
     const clauses = [];
@@ -1047,17 +1057,11 @@ async function mergePrs(args, deps) {
     if (unconfirmed.size > 0) {
       clauses.push(`Not confirmed: ${prs.filter((p) => unconfirmed.has(p)).map(named).join(', ')}`);
     }
-    // A base that moved has its own way on, which names the repos left to
-    // merge — not known while a merge is unconfirmed. The next run settles
-    // that one, and then gives the advice itself.
-    let next = 'fix the failure and re-run --merge.';
-    if (movedTo.size > 0 && unconfirmed.size > 0) {
-      next = 'some merges are not confirmed: re-run --merge first, which settles them and then says how to go on with the PR that targets another branch.';
-    } else if (movedTo.size > 0) {
-      next = movedBaseAdvice(prs.filter((p) => !merged.includes(p)), (p) => movedTo.get(p) ?? recordedBase(p));
-    }
+    const next = movedTo.size === 0
+      ? 'Fix the failure and re-run --merge.'
+      : movedBaseAdvice(left, (p) => movedTo.get(p) ?? recordedBase(p), { unknown: [...unconfirmed] });
     throw new Error(
-      `merge stopped (${failures.join('; ')}). ${clauses.join('. ')}. The workspace repo is never merged ahead of the project repos — ${next}`,
+      `merge stopped (${failures.join('; ')}). ${clauses.join('. ')}. The workspace repo is never merged ahead of the project repos. ${next}`,
     );
   }
 
