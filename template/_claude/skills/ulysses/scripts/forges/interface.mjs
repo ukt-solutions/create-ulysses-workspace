@@ -11,14 +11,16 @@
 //
 //   prCreate({ title, body, draft = false, base, head, repo? })
 //     → { id, url, number }
-//   prMerge({ id, strategy = 'merge', deleteBranch = false, repo? })
+//   prMerge({ id, strategy = 'merge', deleteBranch = false, base?, repo? })
 //     → { merged: true, url }
 //     strategy: 'merge' | 'squash' | 'rebase'
 //     The PR is read before anything is sent, so a merge is never sent
 //     without knowing the PR is unmerged: one that is already merged —
 //     behind a `prView` that has gone stale, say (gh:310) — is success,
-//     nothing is sent, and no branch is deleted. The merge command is run
-//     at most once. Its exit is not taken as the merge's story, because a
+//     nothing is sent, and no branch is deleted. `base` is the branch the
+//     caller was given leave to merge into: the same read must say that an
+//     unmerged PR targets it, or BaseChanged is thrown and nothing is sent
+//     (gh:328). The merge command is run at most once. Its exit is not taken as the merge's story, because a
 //     CLI can merge and still fail: gh merges, then cannot delete the
 //     branch; glab's client resends a merge after a 5xx and reports the
 //     resend. So after any failure the PR is read before anything is
@@ -32,7 +34,7 @@
 //     starts with the read.
 //   prView({ id, repo?, json? })
 //     → { id, url, state, mergeable, mergeStateStatus, reviewDecision, title,
-//         createdAt }
+//         baseRefName, createdAt }
 //     json may name additional fields to pass through. createdAt (an ISO
 //     timestamp) is when the PR opened — a caller judging whether a
 //     "no checks yet" read is a race needs it.
@@ -145,6 +147,20 @@ export class MergeRejected extends ForgeError {
     this.name = 'MergeRejected';
     this.id = id;
     this.reason = reason;
+  }
+}
+
+// The PR targets another branch than the one the caller was given leave to
+// merge it into, so no merge was sent (gh:328). A PR's base can change after
+// it was opened: somebody edits it, or the forge retargets the PR because
+// its base was merged and deleted.
+export class BaseChanged extends ForgeError {
+  constructor(id, { expected, actual }) {
+    super(`${id} targets ${actual ?? 'an unknown branch'} now, not ${expected} — no merge was sent`, 'BASE_CHANGED');
+    this.name = 'BaseChanged';
+    this.id = id;
+    this.expected = expected;
+    this.actual = actual ?? null;
   }
 }
 
