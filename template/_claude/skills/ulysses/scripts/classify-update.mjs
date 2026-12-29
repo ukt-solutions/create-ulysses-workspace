@@ -111,10 +111,16 @@
 //                *.test.mjs (see staleTests), anything gitignored
 //                (machine-local), paths under .claude/worktrees/,
 //                .claude/template-modifications.json (the workspace's own
-//                registry, never shipped), and the registry's `localFiles`
+//                registry, never shipped), the registry's `localFiles`
 //                entries (.claude/-relative paths or globs for files this
 //                workspace owns; the legacy workspace.json →
-//                workspace.localFiles array still counts, gh:180/gh:194).
+//                workspace.localFiles array still counts, gh:180/gh:194), and
+//                the generated canonical rule: .claude/rules/canonical.md
+//                while it carries the builder's header (gh:315). It is
+//                written in each workspace by build-workspace-context.mjs and
+//                never shipped, so it is the builder's to rewrite and no
+//                update's to remove or ask about. A file of the workspace's
+//                own at that path is reported like any other.
 //                Markers refine the per-file offer: `{ file, referencedBy }`
 //                (gh:190) — a removed hook that a workspace-only
 //                settings.json entry still registers (the config-diff
@@ -371,13 +377,16 @@
 //                     carries: @-includes, word for word (droppedIncludes
 //                     names them, gh:196), and prose lines (droppedLines
 //                     names them), word for word or by the shape that makes
-//                     them the template's —
-//                     plus the `@{path}` include lines the merged file carries
-//                     whose targets don't exist at the root (machine-local
-//                     local-only-* targets exempt). The skill shows the diff
-//                     against the current file before writing, and asks on
-//                     each missing include instead of leaving it dangling
-//                     (gh:190).
+//                     them the template's. Two includes are retired only
+//                     where their target is absent: the code map's (gh:235)
+//                     and workspace-context/canonical.md (gh:315), which is
+//                     what still loads canonical until the builder deletes
+//                     it. missingIncludes names the `@{path}` include lines
+//                     the merged file carries whose targets don't exist at
+//                     the root (machine-local local-only-* targets exempt).
+//                     The skill shows the diff against the current file
+//                     before writing, and asks on each missing include
+//                     instead of leaving it dangling (gh:190).
 //   --prune-empty     remove the folders that a deletion left empty, so an
 //                     update that removes a whole skill or rule leaves no
 //                     empty folder behind for the audit to count as
@@ -412,6 +421,11 @@ import {
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gitIgnoredPaths } from './build-workspace-context.mjs';
+import {
+  isGeneratedCanonical,
+  CANONICAL_RULE_PATH,
+  LEGACY_CANONICAL_PATH,
+} from '../lib/canonical-rule.mjs';
 import { compareVersions } from '../lib/registry-check.mjs';
 import {
   BASELINE_PATH,
@@ -857,6 +871,13 @@ export function classifyUpdate({ root, payload, baseline: baselineArg = null }) 
     // A config file the payload dropped stays with the workspace: it holds
     // user content the template never deletes.
     if (CONFIG_PATHS.has(rel)) continue;
+    // The canonical rule is generated in each workspace by
+    // build-workspace-context.mjs and never shipped, so no payload copy exists
+    // to judge it by: it is the builder's to rewrite, and no update's to
+    // remove or ask about, so it is in no list (gh:315). Known by its header
+    // and not its name — a rule of the workspace's own called canonical.md is
+    // its own, and is reported like any other file.
+    if (rel === CANONICAL_RULE_PATH && isGeneratedCanonical(join(absRoot, rel))) continue;
     // An active rule whose .skip twin is in the payload is an activated rule,
     // not a removed one.
     if (rel.startsWith('.claude/rules/') && rel.endsWith('.md') && skipSet.has(`${rel}.skip`)) continue;
@@ -1399,12 +1420,24 @@ function leftoverCopy(absRoot, rel, baseline) {
 // would advertise a skill that no longer exists and a layout nothing writes
 // to.
 const RETIRED_INCLUDES = ['workspace.json'];
-// Retired only where its target is absent: the code map (gh:235). The
-// template stopped shipping `@CODEBASE.md`; codebase-map.mjs --write adds it
-// beside the map it writes. A workspace that has the map keeps the line as
-// its own. One that does not would carry an include of nothing, so the line
-// is dropped and named like any retired include.
-const RETIRED_WHEN_ABSENT = ['CODEBASE.md'];
+// Retired only where its target is absent, and only once this payload no
+// longer ships the line: the code map (gh:235), and the old canonical (gh:315).
+//
+// The code map: the template stopped shipping `@CODEBASE.md`;
+// codebase-map.mjs --write adds it beside the map it writes. A workspace that
+// has the map keeps the line as its own. One that does not would carry an
+// include of nothing, so the line is dropped and named like any retired
+// include.
+//
+// The old canonical: the builder writes `.claude/rules/canonical.md`, a rule
+// that loads on its own, and deletes `workspace-context/canonical.md`. Until
+// it does, that file is what loads canonical in this workspace, so its line
+// stays. Dropped ahead of the builder, the line would leave a workspace with
+// no canonical until /workspace-update's post-update step rebuilt the
+// catalogs — and for good on an update that declines or skips that step. Once
+// the file is gone the line includes nothing, and it is dropped and named the
+// same way as the code map's.
+const RETIRED_WHEN_ABSENT = ['CODEBASE.md', LEGACY_CANONICAL_PATH];
 // Retired word for word: two Quick Reference bullets the template reworded.
 // Plain prose that the template rewords would otherwise be kept in its old
 // wording from the end of the section, in every workspace that upgrades. The

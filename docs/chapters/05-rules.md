@@ -12,7 +12,7 @@ A rule is a markdown file that gives Claude standing instructions. Unlike skills
 
 Rules live in `.claude/rules/` and are tracked in git. Every `.md` file in this directory is loaded on every turn — unless it declares `paths:` frontmatter, which defers loading until a matching file is touched (see "Path-Scoped Rules" below). This means the team shares the same behavioral constraints, and changes to rules are versioned and reviewable like any other code change.
 
-The template ships seventeen rules: eight active, one of which is path-scoped, and nine optional.
+The template ships seventeen rules: eight active, one of which is path-scoped, and nine optional. One more file in the folder is not a rule anyone writes: `canonical.md` is generated from `workspace-context/shared/locked/` ([Chapter 3](03-workspace-context.md)), so edit the files there, and do not give a rule of your own that name.
 
 ## Active Rules
 

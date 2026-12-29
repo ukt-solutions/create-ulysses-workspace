@@ -151,7 +151,7 @@ console.log('# classify-update');
     readFileSync(join(here, 'template-modifications.mjs'), 'utf8'),
   );
   mkdirSync(join(payload, '.claude', 'lib'), { recursive: true });
-  for (const f of ['session-frontmatter.mjs', 'registry-check.mjs', 'require-node.mjs', 'usage.mjs']) {
+  for (const f of ['canonical-rule.mjs', 'session-frontmatter.mjs', 'registry-check.mjs', 'require-node.mjs', 'usage.mjs']) {
     writeFileSync(
       join(payload, '.claude', 'lib', f),
       readFileSync(join(here, '..', 'lib', f), 'utf8'),
@@ -171,6 +171,7 @@ console.log('# classify-update');
   assertEq(
     parsed.new,
     [
+      '.claude/lib/canonical-rule.mjs',
       '.claude/lib/registry-check.mjs',
       '.claude/lib/require-node.mjs',
       '.claude/lib/session-frontmatter.mjs',
@@ -1300,6 +1301,125 @@ console.log('# classify-update');
     '.claude/rules/optional.md',
   ], 'the .skip baseline twin proves the template shipped an activated rule; unrecorded files stay userOwned');
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+// 7g. The canonical rule (gh:315). build-workspace-context.mjs writes
+//     .claude/rules/canonical.md into each workspace, and the template never
+//     ships it, so the removed-files walk is the only place a list could hold
+//     it. A generated one is in no list at all — nothing for an update to
+//     install, remove or ask about — with a baseline or without. One of the
+//     workspace's own at that path is its own file like any other: userOwned
+//     where a baseline can say the template never shipped it, a plain removal
+//     where nothing can, and no removal once it is claimed in localFiles.
+{
+  const sha = (s) => createHash('sha256').update(s).digest('hex');
+  const RULE = '.claude/rules/canonical.md';
+  // What the builder wrote before canonical was a rule: the header without
+  // the folder, and the `generated:` stamp its first versions carried.
+  const EARLY = [
+    '---', 'type: canonical', 'generated: 2026-04-27T00:00:00.000Z', '---', '',
+    '# workspace-context — canonical truths', '',
+    '> Auto-generated concatenation of `shared/locked/*.md`. Hand edits will be overwritten — update source files instead.', '',
+    '## truth', '', 'Truths are true.', '',
+  ].join('\n');
+  const OURS = '# Canonical\n\nOur own rules, by hand.\n';
+  const setupRule = (content, { baseline = true, localFiles = null } = {}) => {
+    const root = setupWorkspace();
+    setupPayload(root);
+    mkdirSync(join(root, '.claude', 'rules'), { recursive: true });
+    if (content !== null) writeFileSync(join(root, ...RULE.split('/')), content);
+    if (baseline) {
+      writeFileSync(join(root, '.claude', '.template-baseline.json'), JSON.stringify({
+        templateVersion: '1.0.0-rc.11',
+        files: { '.claudeignore': sha('scratch/\n') },
+      }) + '\n');
+    }
+    if (localFiles !== null) {
+      writeFileSync(join(root, '.claude', 'template-modifications.json'), JSON.stringify({ localFiles }) + '\n');
+    }
+    return root;
+  };
+  const clean = (root) => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  // The whole classification, as the skill reads it.
+  const mentionedIn = (result) => JSON.stringify(result).includes(RULE);
+
+  // What the builder writes now is known by its header, wherever it is read:
+  // this is the builder's own output, not a copy of it.
+  const built = setupRule(null);
+  mkdirSync(join(built, 'workspace-context', 'shared', 'locked'), { recursive: true });
+  writeFileSync(join(built, 'workspace-context', 'shared', 'locked', 'truth.md'), '---\ndescription: Truth.\n---\n\nTruths are true.\n');
+  const wrote = spawnSync(process.execPath, [join(here, 'build-workspace-context.mjs'), '--write', '--root', built], { encoding: 'utf8' });
+  assertEq(wrote.status, 0, `the builder writes the rule (stderr: ${wrote.stderr.slice(0, 200)})`);
+  assertTrue(existsSync(join(built, ...RULE.split('/'))), 'and it sits at .claude/rules/canonical.md');
+  assertTrue(!mentionedIn(classifyUpdate({ root: built })),
+    'a generated canonical rule is in no list, with a baseline: not removed, not userOwned, nothing');
+  clean(built);
+
+  const earlyRoot = setupRule(EARLY, { baseline: false });
+  assertTrue(!mentionedIn(classifyUpdate({ root: earlyRoot })),
+    'nor without a baseline, where every other unshipped file is a plain removal');
+  clean(earlyRoot);
+
+  const blankRoot = setupRule('  \n', { baseline: false });
+  assertTrue(!mentionedIn(classifyUpdate({ root: blankRoot })), 'a blank file at the rule path is the builder\u0027s, and in no list');
+  clean(blankRoot);
+
+  // One of the workspace's own: reported exactly as any unshipped file is.
+  const oursRoot = setupRule(OURS);
+  assertEq(classifyUpdate({ root: oursRoot }).removed, [{ file: RULE, userOwned: true }],
+    'a rule of the workspace\u0027s own at that path stays userOwned');
+  clean(oursRoot);
+
+  const plainRoot = setupRule(OURS, { baseline: false });
+  assertEq(classifyUpdate({ root: plainRoot }).removed, [RULE], 'and stays a plain removal without a baseline');
+  clean(plainRoot);
+
+  const claimedRoot = setupRule(OURS, { localFiles: ['rules/canonical.md'] });
+  const claimed = classifyUpdate({ root: claimedRoot });
+  assertEq(claimed.removed, [], 'and is no removal at all once claimed in the registry\u0027s localFiles');
+  assertTrue(!mentionedIn(claimed), 'in no other list either');
+  clean(claimedRoot);
+
+  // --write-baseline records the payload's files and nothing else, so the
+  // generated rule gains no entry — not even one carried over from a
+  // baseline that held it.
+  const upgrading = setupRule(EARLY);
+  writeFileSync(join(upgrading, '.claude', '.template-baseline.json'), JSON.stringify({
+    templateVersion: '1.0.0-rc.11',
+    files: { [RULE]: sha(EARLY), '.claude/hooks/session-start.mjs': sha('// template v1\n') },
+  }) + '\n');
+  writeFileSync(join(upgrading, '.workspace-update', '.manifest.json'), JSON.stringify({ templateVersion: '1.1.0' }) + '\n');
+  writeFileSync(join(upgrading, '.workspace-update', '.claude', 'hooks', 'session-start.mjs'), '// template v2\n');
+  const rewritten = spawnSync(
+    process.execPath,
+    [join(here, 'classify-update.mjs'), '--root', upgrading, '--payload', join(upgrading, '.workspace-update'), '--write-baseline'],
+    { cwd: tmpdir(), encoding: 'utf8' },
+  );
+  assertEq(rewritten.status, 0, `--write-baseline exits 0 (stderr: ${rewritten.stderr.slice(0, 200)})`);
+  const baseline = JSON.parse(readFileSync(join(upgrading, '.claude', '.template-baseline.json'), 'utf8'));
+  assertEq(baseline.templateVersion, '1.1.0', 'the baseline moved on to the payload');
+  assertEq(Object.keys(baseline.files), ['.claude/hooks/session-start.mjs'],
+    '--write-baseline records the generated rule not at all, and drops an entry an earlier baseline held for it');
+  clean(upgrading);
+
+  // A symbolic link at the rule path is the workspace's own, wherever it points.
+  const linked = setupRule(null);
+  const elsewhere = join(linked, 'elsewhere.md');
+  writeFileSync(elsewhere, EARLY);
+  let madeLink = true;
+  try {
+    symlinkSync(elsewhere, join(linked, ...RULE.split('/')), 'file');
+  } catch (err) {
+    // Creating a file symlink needs a privilege Windows sessions lack.
+    if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EINVAL', 'ENOSYS', 'UNKNOWN'].includes(err.code)) throw err;
+    madeLink = false;
+    console.log('  (skip: a file symlink needs privileges on Windows)');
+  }
+  if (madeLink) {
+    assertEq(classifyUpdate({ root: linked }).removed, [{ file: RULE, userOwned: true }],
+      'a link to a generated canonical is the workspace\u0027s own file, and stays userOwned');
+  }
+  clean(linked);
 }
 
 // 8. three-way classification with a baseline: a file the template changed
@@ -2622,6 +2742,251 @@ console.log('# classify-update');
   rmSync(bare, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
+
+// 11b. The old canonical include (gh:315). Canonical is generated as a rule
+//      at .claude/rules/canonical.md and loads from there. A CLAUDE.md that
+//      still imports workspace-context/canonical.md loses the line only once
+//      that file is gone: until then the import is what loads canonical in
+//      the workspace, and the merge judges the file by its presence alone.
+{
+  const IMPORT = '@workspace-context/canonical.md';
+  const OLD = 'workspace-context/canonical.md';
+  // The old file as the builder last wrote it beside the indexes.
+  const EARLY = [
+    '---', 'type: canonical', '---', '',
+    '# workspace-context — canonical truths', '',
+    '> Auto-generated concatenation of `shared/locked/*.md`. Hand edits will be overwritten — update source files instead.', '',
+    '## truth', '', 'Truths are true.', '',
+  ].join('\n');
+  const CURRENT = '## Workspace: acme\n\n## Team Knowledge\n@workspace-context/canonical.md\n@workspace-context/index.md\n\n## Skills\n- `/acme-deploy` — ours\n';
+  const TEMPLATE = '## Workspace: {{project-name}}\n\n## Team Knowledge\n@workspace-context/index.md\n';
+  const setupMerging = ({ old = null, current = CURRENT, template = TEMPLATE } = {}) => {
+    const root = setupWorkspace();
+    const payload = setupPayload(root);
+    writeFileSync(join(payload, 'CLAUDE.md.tmpl'), template);
+    writeFileSync(join(root, 'workspace.json'), JSON.stringify({ workspace: { name: 'acme' } }) + '\n');
+    writeFileSync(join(root, 'CLAUDE.md'), current);
+    mkdirSync(join(root, 'workspace-context'), { recursive: true });
+    writeFileSync(join(root, 'workspace-context', 'index.md'), '# index\n');
+    if (old !== null) writeFileSync(join(root, ...OLD.split('/')), old);
+    return { root, payload };
+  };
+  const merge = (root, payload) => {
+    const r = spawnSync(
+      process.execPath,
+      [join(here, 'classify-update.mjs'), '--root', root, '--payload', payload, '--merge-claude-md'],
+      { cwd: tmpdir(), encoding: 'utf8' },
+    );
+    assertEq(r.status, 0, `--merge-claude-md exits 0 (stderr: ${r.stderr.slice(0, 200)})`);
+    return JSON.parse(r.stdout);
+  };
+  const clean = (root) => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+  // While the old file is there, the line stays: it is what loads canonical.
+  const kept = setupMerging({ old: EARLY });
+  const first = merge(kept.root, kept.payload);
+  assertEq([first.droppedIncludes, first.missingIncludes], [[], []],
+    'with workspace-context/canonical.md still on disk the include is neither dropped nor reported missing');
+  assertEq(first.claudeMd.split('\n').filter((line) => line === IMPORT), [IMPORT], 'and stands in the merged text, once');
+  assertTrue(first.claudeMd.includes('@workspace-context/index.md') && first.claudeMd.includes('- `/acme-deploy` — ours'),
+    'the include the template still ships and the workspace\u0027s own line are kept around it');
+
+  // Once it is gone, the line includes nothing: it is dropped and named.
+  rmSync(join(kept.root, ...OLD.split('/')));
+  const second = merge(kept.root, kept.payload);
+  assertEq(second.droppedIncludes, [OLD], 'with the old file gone the include is dropped and named');
+  assertTrue(!second.claudeMd.includes(IMPORT), 'and the merged text no longer carries it');
+  assertEq(second.missingIncludes, [], 'dropped, it is never reported as a missing include');
+  assertTrue(second.claudeMd.includes('@workspace-context/index.md') && second.claudeMd.includes('- `/acme-deploy` — ours'),
+    'the lines around it survive the drop');
+
+  // A second merge over the first one\u0027s result drops nothing and changes nothing.
+  writeFileSync(join(kept.root, 'CLAUDE.md'), second.claudeMd);
+  const again = merge(kept.root, kept.payload);
+  assertEq([again.droppedIncludes, again.droppedLines, again.missingIncludes], [[], [], []], 'a second merge drops nothing');
+  assertEq(again.claudeMd, second.claudeMd, 'and returns the text unchanged');
+  clean(kept.root);
+
+  // Only once this payload no longer ships it: an older payload\u0027s template
+  // still carries the line, so it merges like any template line — and, its
+  // target being absent, it reports as a missing include.
+  const older = setupMerging({ template: CURRENT.replace('acme', '{{project-name}}').replace('\n\n## Skills\n- `/acme-deploy` — ours\n', '') });
+  const fromOlder = merge(older.root, older.payload);
+  assertEq([fromOlder.droppedIncludes, fromOlder.missingIncludes], [[], [OLD]],
+    'an include this payload still ships is never dropped, only reported missing');
+  assertTrue(fromOlder.claudeMd.includes(IMPORT), 'and stays in the merged text');
+  clean(older.root);
+
+  // The file\u0027s presence is all the merge reads: a hand-written one keeps
+  // its import too. That file is the workspace\u0027s own, and the builder says so.
+  const handwritten = setupMerging({ old: 'Our own notes on what is canonical here.\n' });
+  const keptToo = merge(handwritten.root, handwritten.payload);
+  assertEq(keptToo.droppedIncludes, [], 'a hand-written file at the old path keeps its import as well');
+  clean(handwritten.root);
+
+  // Under CRLF the drop leaves the file\u0027s line endings alone.
+  const crlfCurrent = CURRENT.replace(/\n/g, '\r\n');
+  const crlfGone = setupMerging({ current: crlfCurrent });
+  const dropped = merge(crlfGone.root, crlfGone.payload);
+  assertEq(dropped.droppedIncludes, [OLD], 'CRLF retires the include once the old file is gone');
+  assertTrue(!dropped.claudeMd.includes(IMPORT) && !/[^\r]\n/.test(dropped.claudeMd), 'and the result stays CRLF throughout');
+  clean(crlfGone.root);
+  const crlfThere = setupMerging({ current: crlfCurrent, old: EARLY.replace(/\n/g, '\r\n') });
+  const held = merge(crlfThere.root, crlfThere.payload);
+  assertEq([held.droppedIncludes, held.missingIncludes], [[], []], 'and keeps it while a CRLF copy of the old file is there');
+  assertTrue(held.claudeMd.includes(`${IMPORT}\r\n`), 'in its place, CRLF and all');
+  clean(crlfThere.root);
+}
+
+// 11c. Canonical loads exactly once at every point of an update (gh:315).
+//      A workspace holds the old canonical, a CLAUDE.md importing it and a
+//      baseline. The update installs files, merges CLAUDE.md, writes the
+//      baseline and runs the builder — in whatever order the operator\u0027s
+//      answers allow, with any step declined or skipped. After every step,
+//      however it went, canonical is loaded by exactly one of two things: the
+//      old file through its import, or the rule at .claude/rules/canonical.md.
+{
+  const sha = (s) => createHash('sha256').update(s).digest('hex');
+  const RULE = '.claude/rules/canonical.md';
+  const OLD = 'workspace-context/canonical.md';
+  const IMPORT = `@${OLD}`;
+  // The old canonical as the last version wrote it.
+  const EARLY = [
+    '---', 'type: canonical', '---', '',
+    '# workspace-context — canonical truths', '',
+    '> Auto-generated concatenation of `shared/locked/*.md`. Hand edits will be overwritten — update source files instead.', '',
+    '## truth', '', 'Truths are true.', '',
+  ].join('\n');
+  const hasImport = (root) => readFileSync(join(root, 'CLAUDE.md'), 'utf8').split(/\r?\n/).some((line) => line.trim() === IMPORT);
+  const loads = (root) =>
+    (existsSync(join(root, ...OLD.split('/'))) && hasImport(root) ? 1 : 0)
+    + (existsSync(join(root, ...RULE.split('/'))) ? 1 : 0);
+
+  // A workspace mid-way between two template versions: the old canonical, the
+  // CLAUDE.md that imports it, a baseline, and a staged payload with a new
+  // plugin file and the template without the canonical include.
+  const upgrading = () => {
+    const root = setupWorkspace();
+    const payload = setupPayload(root);
+    mkdirSync(join(root, 'workspace-context', 'shared', 'locked'), { recursive: true });
+    writeFileSync(join(root, 'workspace-context', 'shared', 'locked', 'truth.md'), '---\ndescription: Truth.\n---\n\nTruths are true.\n');
+    writeFileSync(join(root, ...OLD.split('/')), EARLY);
+    writeFileSync(join(root, 'workspace-context', 'index.md'), 'stale index\n');
+    writeFileSync(join(root, 'workspace.json'), JSON.stringify({ workspace: { name: 'acme' } }) + '\n');
+    writeFileSync(join(root, 'CLAUDE.md'), `## Workspace: acme\n\n## Team Knowledge\n${IMPORT}\n@workspace-context/index.md\n`);
+    writeFileSync(join(root, '.claude', 'skills', 'kept', 'SKILL.md'), '# Same\n');
+    writeFileSync(join(root, '.claude', '.template-baseline.json'), JSON.stringify({
+      templateVersion: '1.0.0-rc.11',
+      files: { '.claude/skills/kept/SKILL.md': sha('# Same\n') },
+    }) + '\n');
+    writeFileSync(join(payload, '.manifest.json'), JSON.stringify({ templateVersion: '1.1.0', action: 'upgrade' }) + '\n');
+    writeFileSync(join(payload, '.claude', 'skills', 'kept', 'SKILL.md'), '# Same\n');
+    mkdirSync(join(payload, '.claude', 'skills', 'ulysses', 'scripts'), { recursive: true });
+    writeFileSync(join(payload, '.claude', 'skills', 'ulysses', 'scripts', 'new.mjs'), '// new\n');
+    writeFileSync(join(payload, 'CLAUDE.md.tmpl'), '## Workspace: {{project-name}}\n\n## Team Knowledge\n@workspace-context/index.md\n');
+    return { root, payload };
+  };
+
+  // One step of the update, as the skill runs it. Each returns what it did.
+  const cli = (script, args) => {
+    const r = spawnSync(process.execPath, [join(here, script), ...args], { cwd: tmpdir(), encoding: 'utf8' });
+    return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+  };
+  const steps = {
+    // The batch `new` files land where the payload has them.
+    install: ({ root, payload }) => {
+      for (const rel of classifyUpdate({ root }).new) {
+        mkdirSync(dirname(join(root, rel)), { recursive: true });
+        cpSync(join(payload, rel), join(root, rel));
+      }
+      return 'new files installed';
+    },
+    // The operator approves the merged CLAUDE.md.
+    merge: (ws) => {
+      const r = cli('classify-update.mjs', ['--root', ws.root, '--payload', ws.payload, '--merge-claude-md']);
+      assertEq(r.status, 0, `--merge-claude-md exits 0 (stderr: ${r.stderr.slice(0, 200)})`);
+      writeFileSync(join(ws.root, 'CLAUDE.md'), JSON.parse(r.stdout).claudeMd);
+      return JSON.parse(r.stdout).droppedIncludes.length > 0
+        ? `CLAUDE.md merged, ${IMPORT} dropped`
+        : 'CLAUDE.md merged, its canonical include kept';
+    },
+    baseline: (ws) => {
+      const r = cli('classify-update.mjs', ['--root', ws.root, '--payload', ws.payload, '--write-baseline']);
+      assertEq(r.status, 0, `--write-baseline exits 0 (stderr: ${r.stderr.slice(0, 200)})`);
+      return 'baseline written';
+    },
+    // /workspace-update's post-update rebuild of the catalogs.
+    build: (ws) => {
+      const r = cli('build-workspace-context.mjs', ['--write', '--root', ws.root]);
+      assertEq(r.status, 0, `--write exits 0 (stderr: ${r.stderr.slice(0, 200)})`);
+      return JSON.parse(r.stdout).removed ? 'catalogs rebuilt, the old canonical removed' : 'catalogs rebuilt';
+    },
+    // What the operator did instead of a step.
+    declined: (_ws, what) => `${what} declined`,
+    skipped: (_ws, _what) => 'nothing',
+  };
+  // Walk one update from the starting workspace, asserting after every step
+  // and naming each in the failure message.
+  const walk = (label, sequence) => {
+    const ws = upgrading();
+    const trail = [];
+    const check = (after) => assertEq(loads(ws.root), 1,
+      `${label}: canonical loads exactly once after ${after} [${trail.join(' → ')}]`);
+    check('the update begins');
+    for (const [name, ...rest] of sequence) {
+      const did = steps[name](ws, ...rest);
+      trail.push(did);
+      check(trail[trail.length - 1]);
+    }
+    // A count of one is also what a workspace gets that never moved at all,
+    // so a walk that ends with the rebuild says where canonical ended: on
+    // the rule, with the old file gone.
+    if (sequence[sequence.length - 1][0] === 'build') {
+      assertEq(
+        [existsSync(join(ws.root, ...OLD.split('/'))), existsSync(join(ws.root, ...RULE.split('/')))],
+        [false, true],
+        `${label}: the rebuild leaves the rule in place and the old file gone [${trail.join(' → ')}]`,
+      );
+    }
+    rmSync(ws.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  };
+
+  // The four ways an update goes.
+  walk('builder before the merge', [['install'], ['build'], ['merge'], ['baseline'], ['build']]);
+  walk('the merge before the builder', [['install'], ['merge'], ['baseline'], ['build']]);
+  walk('the merge declined', [['install'], ['build'], ['declined', 'the merge'], ['baseline'], ['build']]);
+  walk('the builder step skipped', [['install'], ['merge'], ['baseline'], ['skipped', 'the builder'], ['build']]);
+
+  // What each ends in, read once more than as a count. With the merge before
+  // the builder the old file was still there to keep the include, so the line
+  // outlives its file: it loads nothing, and the next update drops it.
+  const dangling = upgrading();
+  for (const name of ['install', 'merge', 'baseline', 'build']) steps[name](dangling);
+  assertTrue(hasImport(dangling.root), 'after an update that merged before it rebuilt, CLAUDE.md still carries the old include');
+  assertEq(loads(dangling.root), 1, 'which loads nothing: canonical comes from the rule alone');
+  const next = cli('classify-update.mjs', ['--root', dangling.root, '--payload', dangling.payload, '--merge-claude-md']);
+  assertEq(JSON.parse(next.stdout).droppedIncludes, [OLD], 'and the next update drops the line, naming it');
+  rmSync(dangling.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+  // Skipped, the rebuild leaves the old file and its import in place: the
+  // workspace stays on the canonical it had until the builder runs.
+  const postponed = upgrading();
+  steps.install(postponed);
+  steps.merge(postponed);
+  steps.baseline(postponed);
+  assertTrue(existsSync(join(postponed.root, ...OLD.split('/'))) && hasImport(postponed.root),
+    'an update that never ran the builder still loads canonical from the old file');
+  assertEq(loads(postponed.root), 1, 'once, through its import');
+  rmSync(postponed.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+  // And every order of the two steps that move canonical, each taken or not,
+  // with the rebuild running last as a later update would run it. The
+  // baseline step is left out here: it touches none of the three paths.
+  for (const order of [[], ['merge'], ['build'], ['merge', 'build'], ['build', 'merge']]) {
+    walk(`every order: install → ${order.join(' → ') || 'nothing'} → build`,
+      [['install'], ...order.map((name) => [name]), ['build']]);
+  }
+}
 
 // 16. CLI --prune-empty — the folders a deletion left empty. /workspace-update
 //     deletes a removed file and then runs this on its path: from the file's

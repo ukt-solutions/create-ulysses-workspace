@@ -61,7 +61,7 @@ Once you confirm, the workspace creates:
 - A worktree at `repos/my-app/.claude/worktrees/feature-add-auth/` — the branch name with `/` turned into `-`
 - An entry for the task on this chat's record, in `workspace-scratchpad/chats/`
 
-Claude tells you where the work happens. You stay in this chat at the workspace root and reach the worktree by path; the chat keeps the workspace's rules and hooks, which a chat started inside the worktree would not load.
+Claude tells you where the work happens. You stay in this chat at the workspace root and reach the worktree by path; the chat keeps the workspace's hooks and commands, which a chat started inside the worktree would not load.
 
 ## Step 5: Do Your Work
 

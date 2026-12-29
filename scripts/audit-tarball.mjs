@@ -12,15 +12,26 @@
 // On any violation: prints `Audit failed:` to stderr followed by one line per
 // violation, then exits 1. On success: one line `Audit OK — N files, X.X kB.`
 // and exits 0.
+//
+// The template checks — checkCLAUDEMdTmpl and the forbidden-file list — are
+// exported for audit-tarball.test.mjs, which runs them against fixture trees.
+// Importing this file runs nothing: the audit runs when the file is invoked.
 
 import { execSync } from 'node:child_process';
-import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, existsSync, realpathSync } from 'node:fs';
 import { join, extname, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanShellExecFiles } from './shell-exec-scan.mjs';
 import { checkPluginManifest, checkHooksExecForm, checkHooksRegistered, checkSettingsHasNoHooks, checkNoLegacyPaths, checkNoInlineNode } from './plugin-audit.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+function isMainModule(metaUrl) {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(metaUrl)) === realpathSync(process.argv[1]);
+  } catch { return false; }
+}
 
 // The machinery — skills, agents, hooks, scripts and lib — ships as the
 // skills-dir plugin `ulysses`; it installs as .claude/skills/ulysses/.
@@ -186,7 +197,7 @@ function scanContentDenylist(files) {
   return violations;
 }
 
-function checkForbiddenFiles(files) {
+export function checkForbiddenFiles(files) {
   const forbidden = [
     { name: '.env file', re: /\.env(\..+)?$/ },
     { name: '.DS_Store', re: /\.DS_Store$/ },
@@ -201,6 +212,13 @@ function checkForbiddenFiles(files) {
     { name: 'local-only path', re: /local-only-/ },
     { name: 'shared-context in template', re: /template\/shared-context\// },
     { name: 'work-sessions in template', re: /template\/work-sessions\// },
+    // The canonical rule is generated in each workspace by
+    // build-workspace-context.mjs, from that workspace's own locked files. A
+    // copy in the template would be installed into every workspace, as a
+    // rule loading beside the generated one or as a .skip an update would
+    // offer to activate — and, carrying the generator's header, it would
+    // read as the generated file itself (gh:315).
+    { name: 'generated canonical rule', re: /^template\/_claude\/rules\/canonical\.md(?:\.skip)?$/ },
   ];
   const violations = [];
   for (const file of files) {
@@ -443,18 +461,29 @@ function checkReadmeCounts() {
   return violations;
 }
 
-function checkCLAUDEMdTmpl() {
-  const tmplPath = join(REPO_ROOT, 'template/CLAUDE.md.tmpl');
+// What template/CLAUDE.md.tmpl imports (gh:315). The shared index is an
+// import: navigation, read from the root. Canonical is not. It is generated
+// in each workspace as a rule under .claude/rules/, which loads in every
+// session that can see the workspace — where an import in the root CLAUDE.md
+// reaches a session started at the root alone. Imported as well, it would
+// load twice in that one.
+export function checkCLAUDEMdTmpl(root = REPO_ROOT) {
+  const tmplPath = join(root, 'template/CLAUDE.md.tmpl');
   const content = readFileSync(tmplPath, 'utf8');
   const violations = [];
   if (!content.includes('## Quick Reference'))
     violations.push({ kind: 'claude-md-tmpl', details: 'missing "## Quick Reference" heading' });
-  if (!content.includes('@workspace-context/canonical.md'))
-    violations.push({ kind: 'claude-md-tmpl', details: 'missing "@workspace-context/canonical.md" import' });
+  if (!content.includes('@workspace-context/index.md'))
+    violations.push({ kind: 'claude-md-tmpl', details: 'missing "@workspace-context/index.md" import' });
+  if (content.includes('@workspace-context/canonical.md'))
+    violations.push({
+      kind: 'claude-md-tmpl',
+      details: '"@workspace-context/canonical.md" import: canonical is generated as a rule at .claude/rules/canonical.md and loads from there, so the import would load it twice',
+    });
   // The size of the template's content, with line endings as they are
   // authored (LF). A Windows autocrlf checkout stores a CR on every line;
-  // that belongs to the checkout, not to the template — 2978 bytes of
-  // template read as 3033 there, over the ceiling.
+  // that belongs to the checkout, not to the template — 2960 bytes of
+  // template read as 3011 there, over the ceiling.
   const bytes = Buffer.byteLength(content.replace(/\r\n/g, '\n'), 'utf8');
   if (bytes >= 3000)
     violations.push({ kind: 'claude-md-tmpl', details: `CLAUDE.md.tmpl is ${bytes} bytes (ceiling 3000)` });
@@ -540,4 +569,4 @@ function main() {
   process.exit(0);
 }
 
-main();
+if (isMainModule(import.meta.url)) main();
