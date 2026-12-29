@@ -33,7 +33,8 @@
 //              head, and no PR targets it. The default branch, recorded bases,
 //              claimed branches and branches with an open PR are not listed.
 //   record     a chat record that holds nothing, with no notes, untouched for
-//              {days}, of a chat that is not running.
+//              {days}, of a chat that is not running. A plan the chat leads
+//              counts as something held, and keeps its notes off `notes` too.
 //
 // Git calls a worktree clean whatever its ignored files hold, so those are
 // read here: each one the main checkout does not hold too is named in
@@ -192,12 +193,14 @@ function filesUnder(dir, rel = '') {
   });
 }
 
+// Only the notes of a chat that is finished: not running, no open task, and
+// leading no plan (/lead). A plan is work in hand, so its folder stays.
 function oldNotes(state) {
   let names = [];
   try { names = readdirSync(state.chatsDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch { /* no chats */ }
   return names
     .filter((name) => !state.running(name) && !state.unreadable.has(name)
-      && !state.records.some((r) => r.name === name && r.tasks.length > 0))
+      && !state.records.some((r) => r.name === name && (r.tasks.length > 0 || r.rec.plan)))
     .flatMap((name) => filesUnder(join(state.chatsDir, name)).filter((f) => state.old(f.ms)).map((f) => ({
       id: `note:${name}/${f.rel}`, chat: name, bytes: f.bytes, modified: new Date(f.ms).toISOString().slice(0, 10),
     })));
