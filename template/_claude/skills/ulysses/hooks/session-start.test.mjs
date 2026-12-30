@@ -23,7 +23,7 @@
 // the hook makes — which asks gh nothing until an account is set.
 import { execFileSync, spawnSync } from 'child_process';
 import {
-  cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync, existsSync,
+  cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync, existsSync,
 } from 'fs';
 import { tmpdir } from 'os';
 import { join, dirname, resolve } from 'path';
@@ -378,12 +378,12 @@ if (gitForHook.error || gitForHook.status !== 0) {
 
   // `env` replaces the fixture's environment for one run; `source` is the
   // SessionStart source Claude Code reports.
-  function runSessionStart(fx, env = fx.env, source = 'startup') {
+  function runSessionStart(fx, env = fx.env, source = 'startup', sessionId = 'session-1') {
     const r = spawnSync(process.execPath, [installed(fx, 'hooks', 'session-start.mjs')], {
       cwd: fx.cwd,
       env,
       encoding: 'utf-8',
-      input: JSON.stringify({ session_id: 'session-1', hook_event_name: 'SessionStart', source }),
+      input: JSON.stringify({ session_id: sessionId, hook_event_name: 'SessionStart', source }),
     });
     let context = null;
     try { context = JSON.parse(r.stdout).hookSpecificOutput?.additionalContext ?? ''; } catch {}
@@ -676,6 +676,148 @@ if (gitForHook.error || gitForHook.status !== 0) {
     const again = runSessionStart(fx);
     assertEq(tidyLines(again.context), [], 'the next chat of the day is not told again');
     assert(again.context?.startsWith('Workspace: fixture'), 'and the rest of the context is unchanged');
+  });
+
+  // A chat that leads a plan (/lead) is pointed back to it. The plan is a
+  // file under the scratchpad; the chat's record holds its topic, and the
+  // line is built from the record the hook has just reconciled.
+  const planLines = (context) => (context ?? '').split('\n').filter((line) => line.startsWith('Plan:'));
+  const planFile = (fx, topic) => join(fx.ws, 'workspace-scratchpad', 'plans', `${topic}.md`);
+  const recordFile = (fx, chat) => join(fx.ws, 'workspace-scratchpad', 'chats', `${chat}.json`);
+  const writePlan = (fx, topic) => {
+    mkdirSync(dirname(planFile(fx, topic)), { recursive: true });
+    writeFileSync(planFile(fx, topic), '# Faster checkout\n');
+  };
+  // The chat takes the plan the way the skill does.
+  const setPlan = (fx, chat, topic) => spawnSync(process.execPath,
+    [installed(fx, 'scripts', 'chat-record.mjs'), '--root', fx.ws, '--set-plan', topic, '--chat', chat], { encoding: 'utf-8' });
+  // The context without the lines a filter picks out.
+  const without = (context, filter) => (context ?? '').split('\n').filter((line) => !filter(line)).join('\n');
+  const isPlanLine = (line) => line.startsWith('Plan:');
+  const LEADS = 'You lead this plan. It may have changed';
+  const READS = 'Read it before acting, and invoke ulysses:lead if its rules are not in context.';
+
+  // 26. One line, right after `Chat record:`, with the plan's absolute path.
+  //     After a compaction it says the plan may have changed since the
+  //     summary was written. It is the only line a plan adds: a chat with no
+  //     plan gets what it always got.
+  withRepoRemotesFixture({}, (fx) => {
+    runSessionStart(fx); // the first start adds the repo remote, later ones say nothing
+    const plain = runSessionStart(fx).context;
+    assertEq(planLines(plain), [], 'a chat with no plan has no Plan line');
+    const at = plain.split('\n');
+    assertEq(at[at.indexOf('Chat record: session-1') + 1], `Workspace root: ${fx.ws}`, 'and the line after its record is the workspace root');
+    const plainCompact = runSessionStart(fx, fx.env, 'compact').context;
+
+    writePlan(fx, 'faster-checkout');
+    assertEq(without(runSessionStart(fx).context, isPlanLine), plain, 'a plan file alone adds no line');
+    assertEq(setPlan(fx, 'session-1', 'faster-checkout').status, 0, 'the chat takes the lead');
+    const path = planFile(fx, 'faster-checkout');
+
+    for (const source of ['startup', 'resume', 'clear']) {
+      const r = runSessionStart(fx, fx.env, source);
+      assertEq(r.status, 0, `source ${source}: the hook exits 0`);
+      assertEq(planLines(r.context), [`Plan: ${path}. ${LEADS} since you last read it. ${READS}`], `source ${source}: one line, naming the plan and telling the chat to read it`);
+      assertEq(without(r.context, isPlanLine), plain, `source ${source}: and nothing else changes`);
+      const after = r.context.split('\n');
+      assertEq(after[after.indexOf('Chat record: session-1') + 1].startsWith('Plan: '), true, `source ${source}: it comes right after the chat record`);
+    }
+    const compact = runSessionStart(fx, fx.env, 'compact');
+    assertEq(compact.status, 0, 'source compact: the hook exits 0');
+    assertEq(planLines(compact.context), [`Plan: ${path}. ${LEADS} since the summary was written. ${READS}`],
+      'source compact: the same line, about the time since the summary was written');
+    assertEq(without(compact.context, isPlanLine), plainCompact, 'source compact: and nothing else changes');
+    const lines = compact.context.split('\n');
+    assertEq(lines.slice(lines.indexOf('Chat record: session-1'), lines.indexOf('Chat record: session-1') + 3).map((line) => line.split(/[.:]/)[0]),
+      ['Chat record', 'Plan', 'This chat was just compacted'], 'it sits between the chat record and the compaction line');
+
+    writePlan(fx, 'gift-notes');
+    const second = setPlan(fx, 'session-1', 'gift-notes');
+    assert(second.status === 2 && second.stderr.includes('already leads the plan "faster-checkout"'), 'control: a second plan is refused, so one line is all there can be');
+    assertEq(JSON.parse(spawnSync(process.execPath,
+      [installed(fx, 'scripts', 'chat-record.mjs'), '--root', fx.ws, '--clear-plan', '--chat', 'session-1'], { encoding: 'utf-8' }).stdout).action, 'cleared', 'the chat releases the plan');
+    assertEq(runSessionStart(fx).context, plain, 'and the next start is as it was before the plan');
+  });
+
+  // 27. A plan file that is gone is said to be, and a value on the record
+  //     that is no topic adds no line and breaks nothing.
+  withRepoRemotesFixture({}, (fx) => {
+    runSessionStart(fx);
+    const plain = runSessionStart(fx).context;
+    writePlan(fx, 'faster-checkout');
+    assertEq(setPlan(fx, 'session-1', 'faster-checkout').status, 0, 'the chat takes the lead');
+    const path = planFile(fx, 'faster-checkout');
+    rmSync(path);
+    for (const source of ['startup', 'compact']) {
+      const r = runSessionStart(fx, fx.env, source);
+      assertEq(r.status, 0, `the plan file gone, source ${source}: the hook exits 0`);
+      assertEq(planLines(r.context), [`Plan: ${path} is missing, although this chat leads it. Tell the operator before acting on it.`],
+        `the plan file gone, source ${source}: the line says so`);
+    }
+
+    for (const value of ['Not a Topic', '../elsewhere/plan', 'faster checkout', 'plan\ninjection', 7, '', null]) {
+      const rec = JSON.parse(readFileSync(recordFile(fx, 'session-1'), 'utf-8'));
+      rec.plan = value;
+      writeFileSync(recordFile(fx, 'session-1'), `${JSON.stringify(rec, null, 2)}\n`);
+      const r = runSessionStart(fx, fx.env, 'compact');
+      assertEq(r.status, 0, `a plan of ${JSON.stringify(value)} on the record: the hook exits 0`);
+      assertEq(planLines(r.context), [], `a plan of ${JSON.stringify(value)} on the record: no line`);
+      assertEq(without(r.context, (line) => line.startsWith('This chat was just compacted.')), plain,
+        `a plan of ${JSON.stringify(value)} on the record: and the rest is as it was`);
+    }
+  });
+
+  // 28. The chat is renamed between two starts: the registry gives the same
+  //     session a new name, the record moves to it, and the line is there.
+  withRepoRemotesFixture({}, (fx) => {
+    runSessionStart(fx);
+    writePlan(fx, 'faster-checkout');
+    assertEq(setPlan(fx, 'session-1', 'faster-checkout').status, 0, 'the chat takes the lead');
+    const path = planFile(fx, 'faster-checkout');
+    const line = `Plan: ${path}. ${LEADS} since you last read it. ${READS}`;
+
+    const sessions = join(fx.env.HOME, '.claude', 'sessions');
+    mkdirSync(sessions, { recursive: true });
+    writeFileSync(join(sessions, '1.json'), JSON.stringify({ sessionId: 'session-1', name: 'checkout-lead' }));
+    const renamed = runSessionStart(fx);
+    assertEq(renamed.status, 0, 'the hook exits 0 after a rename');
+    assert(renamed.context?.includes('Chat renamed: session-1 -> checkout-lead (record and drawer moved)'), `the rename is announced: ${renamed.context}`);
+    assertEq(planLines(renamed.context), [line], 'the plan line is still there, at the same path');
+    assert(existsSync(recordFile(fx, 'checkout-lead')) && !existsSync(recordFile(fx, 'session-1')), 'the record moved to the new name');
+    assertEq(JSON.parse(readFileSync(recordFile(fx, 'checkout-lead'), 'utf-8')).plan, 'faster-checkout', 'with its plan');
+    assertEq(planLines(runSessionStart(fx).context), [line], 'and the next start has it too');
+
+    // A rename is no reason to trust a value that is no topic.
+    const rec = JSON.parse(readFileSync(recordFile(fx, 'checkout-lead'), 'utf-8'));
+    rec.plan = 'Not a Topic';
+    writeFileSync(recordFile(fx, 'checkout-lead'), JSON.stringify(rec));
+    writeFileSync(join(sessions, '1.json'), JSON.stringify({ sessionId: 'session-1', name: 'renamed-again' }));
+    const again = runSessionStart(fx);
+    assertEq([again.status, planLines(again.context)], [0, []], 'a value that is no topic adds no line across a rename either');
+    assertEq(JSON.parse(readFileSync(recordFile(fx, 'renamed-again'), 'utf-8')).plan, 'Not a Topic', 'and is left as it was');
+  });
+
+  // 29. /clear gives the chat a new session id and leaves its name. The chat
+  //     keeps its record, with the plan it leads and its open tasks.
+  withRepoRemotesFixture({}, (fx) => {
+    const sessions = join(fx.env.HOME, '.claude', 'sessions');
+    mkdirSync(sessions, { recursive: true });
+    const register = (pid, sessionId) => writeFileSync(join(sessions, `${pid}.json`), JSON.stringify({ sessionId, name: 'checkout-lead' }));
+    const onDisk = () => JSON.parse(readFileSync(recordFile(fx, 'checkout-lead'), 'utf-8'));
+    register(1, 'session-1');
+    runSessionStart(fx);
+    writePlan(fx, 'faster-checkout');
+    assertEq(setPlan(fx, 'checkout-lead', 'faster-checkout').status, 0, 'the chat takes the lead');
+    const tasks = [{ workItem: 'gh:1', branch: 'feature/x', repo: 'app' }];
+    writeFileSync(recordFile(fx, 'checkout-lead'), JSON.stringify({ ...onDisk(), tasks }));
+
+    register(1, 'session-2');
+    const cleared = runSessionStart(fx, fx.env, 'clear', 'session-2');
+    assertEq(planLines(cleared.context), [`Plan: ${planFile(fx, 'faster-checkout')}. ${LEADS} since you last read it. ${READS}`], 'after /clear the chat is still pointed to its plan');
+    assertEq([onDisk().sessionId, onDisk().plan, onDisk().tasks], ['session-2', 'faster-checkout', tasks], 'its record goes on under the new session id, with its plan and its tasks');
+
+    register(2, 'session-3');
+    assertEq(planLines(runSessionStart(fx, fx.env, 'clear', 'session-3').context), [], 'a second chat of the same name does not take the plan of one still running');
   });
 }
 

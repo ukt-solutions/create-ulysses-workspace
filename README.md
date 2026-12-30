@@ -92,7 +92,7 @@ Four things, in the order you'll touch them:
 
 A scaffolded workspace with:
 
-- **15 skills** covering the workflow lifecycle, releases, handoffs, and maintenance
+- **16 skills** covering the workflow lifecycle, releases, handoffs, and maintenance
 - **8 active rules** + **9 optional `.skip` rules** for behaviors you can opt into
 - **10 hooks** for SessionStart, SubagentStart, PreCompact, and the rest of the small set the conventions rely on
 - **4 agents** for research, review, implementation and background research
@@ -111,7 +111,7 @@ The rules, skills, hooks, agents and scripts ship as one Claude Code plugin name
 │   └── ulysses/                   # the `ulysses` plugin
 │       ├── .claude-plugin/
 │       │   └── plugin.json        # the manifest
-│       ├── skills/                # the 15 skills
+│       ├── skills/                # the 16 skills
 │       ├── hooks/                 # the 10 hooks, and hooks.json, which registers them
 │       ├── agents/                # the 4 agents
 │       ├── scripts/               # helper scripts, forge and tracker adapters

@@ -5,15 +5,18 @@
 // Every case builds its own fixture under tmpdir. Nothing reads the real
 // workspace or the real session registry.
 
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readdirSync, utimesSync } from 'node:fs';
+import {
+  mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, utimesSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   recordPath, drawerPath, emptyRecord, readRecord, writeRecord,
   listRecords, reconcile, parseArgs, resolveChatName,
   addTask, removeTask, setScope, whoami, findOwner,
+  PLANS_DIR, planPath, isPlanTopic, setPlan, clearPlan,
 } from './chat-record.mjs';
 
 let passed = 0;
@@ -35,7 +38,17 @@ function throwsSaying(fn, text, msg) {
     assert(String(err.message).includes(text), `${msg} (said: ${err.message})`);
   }
 }
+function messageOf(fn) {
+  try { fn(); return null; } catch (err) { return err.message; }
+}
 const root = () => mkdtempSync(join(tmpdir(), 'chat-record-'));
+// A plan file where the record's plan points.
+const writePlan = (r, topic) => {
+  mkdirSync(join(r, PLANS_DIR), { recursive: true });
+  writeFileSync(planPath(r, topic), '---\nname: A plan\n---\n\n## Outcome\n\nDone.\n');
+};
+// A record file as it is on disk, to see whether anything was written to it.
+const onDisk = (r, chat) => readFileSync(recordPath(r, chat), 'utf8');
 const clean = (r) => rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
 console.log('# write and read round-trip');
@@ -106,6 +119,20 @@ console.log('# an unchanged name is a no-op');
     const res = reconcile(r, { sessionId: 'sid-2', name: 'same' });
     assertEq(res.renamed, null, 'no rename reported');
     assertEq(res.created, false, 'nothing created');
+  } finally { clean(r); }
+}
+
+console.log('# a cleared chat goes on with the record under its name');
+{
+  const r = root();
+  try {
+    const tasks = [{ workItem: 'gh:1', branch: 'feature/x', repo: 'app' }];
+    writeRecord(r, { ...emptyRecord('lead', 'sid-before'), tasks });
+    const res = reconcile(r, { sessionId: 'sid-after', name: 'lead', cleared: true });
+    assertEq(res, { renamed: null, created: false, pruned: [] }, 'nothing is created or renamed');
+    assertEq(readRecord(r, 'lead'), { ...emptyRecord('lead', 'sid-after'), tasks }, 'the record keeps what it held, under the new session id');
+    assertEq(reconcile(r, { sessionId: 'sid-first', name: 'other', cleared: true }).created, true, 'a cleared chat with no record gets a new one');
+    assertEq(readRecord(r, 'lead').tasks, tasks, 'and another chat\'s record is left alone');
   } finally { clean(r); }
 }
 
@@ -727,6 +754,299 @@ console.log('# a task entry keeps the base it merges into (gh:313)');
   } finally { clean(r); }
   assertEq(parseArgs(['node', 's', '--add-task', '--chat', 'c', '--branch', 'b', '--base', 'integration/w']).base, 'integration/w', '--base parses');
   throws(() => parseArgs(['node', 's', '--remove-task', '--chat', 'c', '--branch', 'b', '--base', 'x']), '--base belongs to --add-task');
+}
+
+console.log('# a record with no plan has no plan key');
+{
+  const keys = ['chat', 'sessionId', 'scope', 'concerns', 'tasks'];
+  assertEq(Object.keys(emptyRecord('alpha', 'sid-1')), keys, 'an empty record has the keys it always had');
+  const r = root();
+  try {
+    reconcile(r, { sessionId: 'sid-p', name: 'plain' });
+    assertEq(Object.keys(readRecord(r, 'plain')), keys, 'a new record on disk has no plan key');
+    const rec = emptyRecord('kept', 'sid-k');
+    rec.concerns.push('engine');
+    writeRecord(r, rec);
+    assertEq(Object.keys(readRecord(r, 'kept')), keys, 'a written record gains none');
+    clearPlan(r, 'plain');
+    assertEq(Object.keys(readRecord(r, 'plain')), keys, 'and a clear that clears nothing adds none');
+  } finally { clean(r); }
+}
+
+console.log('# isPlanTopic and planPath');
+{
+  assertEq(PLANS_DIR, join('workspace-scratchpad', 'plans'), 'plans live under scratchpad/plans');
+  const r = root();
+  try {
+    const p = planPath(r, 'faster-checkout');
+    assertEq(p, join(resolve(r), 'workspace-scratchpad', 'plans', 'faster-checkout.md'), 'the plan is {topic}.md there, under the root');
+    assert(isAbsolute(p), 'and the path is absolute');
+  } finally { clean(r); }
+  for (const topic of ['a', '0', 'checkout', 'faster-checkout', 'faster.checkout', 'v2', 'a-1.b-2', 'checkout-v2']) {
+    assertEq(isPlanTopic(topic), true, `${JSON.stringify(topic)} is a plan topic`);
+  }
+  // Separators stay out, so do "..", spaces, quotes, newlines and upper case.
+  for (const value of [
+    '', '-checkout', 'checkout-', '.checkout', 'checkout.', 'a--b', 'a-.b', 'a..b', 'a.b.', 'a.b-',
+    'Checkout', 'CHECKOUT', 'café', 'two words', ' lead', 'lead ', 'a_b', 'a/b', 'a\\b', '..', '../etc',
+    'a:b', 'a"b', "a'b", 'tab\t', 'line\nbreak', 'checkout\n', 'checkout\r\n', 'checkout\r',
+  ]) {
+    assertEq(isPlanTopic(value), false, `${JSON.stringify(value)} is not a plan topic`);
+  }
+  for (const value of [null, undefined, 42, true, {}, ['a'], new String('a')]) {
+    assertEq(isPlanTopic(value), false, `a ${value === null ? 'null' : typeof value} is not a plan topic`);
+  }
+}
+
+console.log('# setPlan records the plan a chat leads');
+{
+  const r = root();
+  try {
+    reconcile(r, { sessionId: 'sid-lead', name: 'lead' });
+    writePlan(r, 'faster-checkout');
+    const res = setPlan(r, 'lead', 'faster-checkout');
+    assertEq([res.action, res.record.plan], ['set', 'faster-checkout'], 'a new lead reports action "set"');
+    assertEq(res.record, readRecord(r, 'lead'), 'the returned record is the one on disk');
+    assertEq(readRecord(r, 'lead').plan, 'faster-checkout', 'the record holds the topic');
+
+    const again = setPlan(r, 'lead', 'faster-checkout');
+    assertEq([again.action, again.record], ['unchanged', res.record], 'leading the same plan again reports action "unchanged"');
+  } finally { clean(r); }
+}
+
+console.log('# setPlan refuses, and writes nothing');
+{
+  const r = root();
+  try {
+    reconcile(r, { sessionId: 'sid-a', name: 'alpha' });
+    writePlan(r, 'faster-checkout');
+    let before = onDisk(r, 'alpha');
+
+    for (const bad of ['', 'Faster-Checkout', 'two words', 'a/b', '..', 'a..b', 'line\nbreak', null, undefined, 7]) {
+      throwsSaying(() => setPlan(r, 'alpha', bad), 'is not a plan topic', `the topic ${JSON.stringify(bad)} is refused`);
+      assertEq(onDisk(r, 'alpha'), before, `and the record is untouched (${JSON.stringify(bad)})`);
+    }
+
+    throwsSaying(() => setPlan(r, 'ghost', 'faster-checkout'), 'no chat record for "ghost"', 'a chat with no record is refused');
+    assert(!existsSync(recordPath(r, 'ghost')), 'and no record is made for it');
+    assertEq(onDisk(r, 'alpha'), before, 'and the other record is untouched');
+
+    throwsSaying(() => setPlan(r, 'alpha', 'gift-notes'), planPath(r, 'gift-notes'), 'a plan with no file is refused, naming the path it looked for');
+    assertEq(onDisk(r, 'alpha'), before, 'and the record is untouched');
+
+    // A plan has one lead. Which chat leads it is the operator's decision.
+    reconcile(r, { sessionId: 'sid-b', name: 'beta' });
+    setPlan(r, 'beta', 'faster-checkout');
+    const beta = onDisk(r, 'beta');
+    const said = messageOf(() => setPlan(r, 'alpha', 'faster-checkout'));
+    assert(said?.includes('"beta"') && said.includes('--clear-plan first') && said.includes('operator'),
+      `a plan another chat leads is refused, naming that chat, how it is released and whose decision it is (said: ${said})`);
+    assertEq([onDisk(r, 'alpha'), onDisk(r, 'beta')], [before, beta], 'and neither record is touched');
+
+    // A chat leads one plan.
+    writePlan(r, 'gift-notes');
+    // On a file system that ignores case, "Beta" finds the record of "beta".
+    // A record filed under another spelling of its name stands in for that.
+    writeFileSync(recordPath(r, 'other-spelling'), JSON.stringify({ ...readRecord(r, 'beta'), chat: 'beta' }));
+    assertEq(setPlan(r, 'other-spelling', 'faster-checkout').action, 'unchanged', 'a chat is not refused its own plan over the spelling of its name');
+    rmSync(recordPath(r, 'other-spelling'));
+
+    const other = messageOf(() => setPlan(r, 'beta', 'gift-notes'));
+    assert(other?.includes('"faster-checkout"') && other.includes('Release it with --clear-plan first'),
+      `a chat that leads another plan is refused, naming that plan (said: ${other})`);
+    assertEq(onDisk(r, 'beta'), beta, 'and its record is untouched');
+  } finally { clean(r); }
+}
+
+console.log('# a refusal writes nothing where there was no record at all');
+{
+  const r = root();
+  try {
+    writePlan(r, 'faster-checkout');
+    throws(() => setPlan(r, 'ghost', 'faster-checkout'), 'setPlan on a missing record throws');
+    throws(() => clearPlan(r, 'ghost'), 'clearPlan on a missing record throws');
+    assert(!existsSync(join(r, 'workspace-scratchpad', 'chats')), 'the chats folder is not made');
+  } finally { clean(r); }
+}
+
+console.log('# clearPlan takes the plan off');
+{
+  const r = root();
+  try {
+    reconcile(r, { sessionId: 'sid-c', name: 'lead' });
+    const none = clearPlan(r, 'lead');
+    assertEq([none.action, none.plan], ['unchanged', null], 'a chat that leads no plan reports action "unchanged" with plan null');
+    assertEq('plan' in none.record, false, 'and gains no plan key');
+
+    writePlan(r, 'faster-checkout');
+    setPlan(r, 'lead', 'faster-checkout');
+    const off = clearPlan(r, 'lead');
+    assertEq([off.action, off.plan], ['cleared', 'faster-checkout'], 'clearing reports action "cleared" with the topic it took off');
+    assertEq('plan' in off.record, false, 'the returned record has no plan key');
+    assertEq('plan' in readRecord(r, 'lead'), false, 'nor has the record on disk');
+    assertEq(readRecord(r, 'lead').tasks, [], 'and the rest of the record is as it was');
+
+    assertEq(clearPlan(r, 'lead').action, 'unchanged', 'clearing again reports action "unchanged"');
+    assertEq(readRecord(r, 'lead'), off.record, 'and writes nothing');
+
+    // Released, the plan can be led by another chat.
+    reconcile(r, { sessionId: 'sid-d', name: 'next' });
+    assertEq(setPlan(r, 'next', 'faster-checkout').action, 'set', 'a released plan can be led by another chat');
+    // A value that is no topic still comes off, rather than being left on the record.
+    const rec = readRecord(r, 'next');
+    rec.plan = 'Not a topic';
+    writeRecord(r, rec);
+    assertEq(clearPlan(r, 'next').plan, 'Not a topic', 'a value that is no topic is taken off too');
+    assertEq('plan' in readRecord(r, 'next'), false, 'and is gone');
+  } finally { clean(r); }
+}
+
+console.log('# the plan survives a rename, twice in a row');
+{
+  const r = root();
+  try {
+    writePlan(r, 'faster-checkout');
+    reconcile(r, { sessionId: 'sid-r', name: 'one' });
+    setPlan(r, 'one', 'faster-checkout');
+    reconcile(r, { sessionId: 'sid-r', name: 'two' });
+    assert(!existsSync(recordPath(r, 'one')), 'the first rename moved the record');
+    assertEq(readRecord(r, 'two').plan, 'faster-checkout', 'the plan came with it');
+    reconcile(r, { sessionId: 'sid-r', name: 'three' });
+    assert(!existsSync(recordPath(r, 'two')), 'and so did the second');
+    assertEq([readRecord(r, 'three').chat, readRecord(r, 'three').plan], ['three', 'faster-checkout'], 'the plan is still on it');
+    reconcile(r, { sessionId: 'sid-r', name: 'three' });
+    assertEq(readRecord(r, 'three').plan, 'faster-checkout', 'a start under the same name keeps it');
+    assertEq(listRecords(r).map((x) => x.plan), ['faster-checkout'], 'one record, one lead');
+  } finally { clean(r); }
+}
+
+console.log('# the plan is kept through task and scope changes');
+{
+  const r = root();
+  try {
+    writePlan(r, 'faster-checkout');
+    reconcile(r, { sessionId: 'sid-k', name: 'worker' });
+    setPlan(r, 'worker', 'faster-checkout');
+    const plan = () => readRecord(r, 'worker').plan;
+    addTask(r, 'worker', { workItem: 'gh:1', branch: 'feature/a', repo: 'app' });
+    assertEq(plan(), 'faster-checkout', 'addTask keeps the plan');
+    addTask(r, 'worker', { workItem: 'gh:1', branch: 'feature/a', repo: 'app' });
+    assertEq(plan(), 'faster-checkout', 'and so does adding the same task again');
+    setScope(r, 'worker', { epic: 'storefront', labels: ['feat'], paths: [] });
+    assertEq(plan(), 'faster-checkout', 'setScope keeps the plan');
+    removeTask(r, 'worker', { workItem: 'gh:1' });
+    assertEq(plan(), 'faster-checkout', 'removeTask keeps the plan');
+    removeTask(r, 'worker', { workItem: 'gh:9' });
+    assertEq(plan(), 'faster-checkout', 'and so does a removal that takes nothing');
+    // The other way round: a task is still found beside a plan.
+    addTask(r, 'worker', { workItem: 'gh:2', branch: 'feature/b', repo: 'app' });
+    assertEq(findOwner(r, 'gh:2').chat, 'worker', 'the tasks on a record with a plan are still found');
+  } finally { clean(r); }
+}
+
+console.log('# plan CLI: --set-plan and --clear-plan print their result as JSON');
+{
+  const r = root();
+  try {
+    writePlan(r, 'faster-checkout');
+    reconcile(r, { sessionId: 'sid-cli', name: 'lead' });
+    const script = fileURLToPath(new URL('./chat-record.mjs', import.meta.url));
+    const run = (...args) => spawnSync(process.execPath, [script, '--root', r, ...args], { encoding: 'utf8' });
+    // A stdout that is not JSON shows up as itself in the assertion.
+    const json = (res) => { try { return JSON.parse(res.stdout); } catch { return res.stdout; } };
+
+    const set = run('--set-plan', 'faster-checkout', '--chat', 'lead');
+    assertEq([set.status, set.stderr], [0, ''], 'a set exits 0 and prints nothing on stderr');
+    assertEq(json(set), { record: readRecord(r, 'lead'), action: 'set' }, 'stdout is the JSON of the set');
+    assertEq(readRecord(r, 'lead').plan, 'faster-checkout', 'the plan is on the record on disk');
+
+    const again = run('--set-plan', 'faster-checkout', '--chat', 'lead');
+    assertEq([again.status, json(again).action, json(again).record.plan], [0, 'unchanged', 'faster-checkout'],
+      'setting the same plan again reports action "unchanged"');
+
+    const clear = run('--clear-plan', '--chat', 'lead');
+    assertEq([clear.status, clear.stderr], [0, ''], 'a clear exits 0 and prints nothing on stderr');
+    assertEq(json(clear), { record: readRecord(r, 'lead'), action: 'cleared', plan: 'faster-checkout' }, 'stdout is the JSON of the clear');
+    assertEq('plan' in readRecord(r, 'lead'), false, 'the key is off the record on disk');
+
+    const cleared = run('--clear-plan', '--chat', 'lead');
+    assertEq([cleared.status, json(cleared).action, json(cleared).plan], [0, 'unchanged', null],
+      'clearing again reports action "unchanged" with plan null');
+  } finally { clean(r); }
+}
+
+console.log('# plan CLI: a refusal exits 2, says why on stderr, and leaves the records as they were');
+{
+  const r = root();
+  try {
+    writePlan(r, 'faster-checkout');
+    reconcile(r, { sessionId: 'sid-x', name: 'holder' });
+    reconcile(r, { sessionId: 'sid-y', name: 'asker' });
+    setPlan(r, 'holder', 'faster-checkout');
+    const before = [onDisk(r, 'holder'), onDisk(r, 'asker')];
+    const script = fileURLToPath(new URL('./chat-record.mjs', import.meta.url));
+    const run = (...args) => spawnSync(process.execPath, [script, '--root', r, ...args], { encoding: 'utf8' });
+
+    const held = run('--set-plan', 'faster-checkout', '--chat', 'asker');
+    assertEq([held.status, held.stdout], [2, ''], 'a plan another chat leads: exit 2, nothing on stdout');
+    assert(held.stderr.startsWith('chat-record: ') && held.stderr.includes('"holder"') && held.stderr.includes('--clear-plan first'),
+      `and stderr names the chat and how it releases the plan: ${held.stderr}`);
+    const missing = run('--set-plan', 'gift-notes', '--chat', 'asker');
+    assertEq(missing.status, 2, 'a plan with no file exits 2');
+    assert(missing.stderr.includes(planPath(r, 'gift-notes')), `and stderr names the path it looked for: ${missing.stderr}`);
+    const badTopic = run('--set-plan', 'Not A Topic', '--chat', 'asker');
+    assertEq(badTopic.status, 2, 'a topic that is not one exits 2');
+    const other = run('--set-plan', 'faster-checkout', '--chat', 'holder');
+    assertEq(other.status, 0, 'control: the chat that leads the plan may say so again');
+
+    writePlan(r, 'gift-notes');
+    const twice = run('--set-plan', 'gift-notes', '--chat', 'holder');
+    assertEq(twice.status, 2, 'a second plan for one chat exits 2');
+    assert(twice.stderr.includes('"faster-checkout"'), `and stderr names the plan it leads: ${twice.stderr}`);
+
+    const noChat = run('--set-plan', 'faster-checkout', '--chat', 'ghost');
+    assertEq(noChat.status, 2, 'a chat with no record exits 2');
+    const noChatClear = run('--clear-plan', '--chat', 'ghost');
+    assertEq(noChatClear.status, 2, 'and so does clearing one');
+    assert(!existsSync(recordPath(r, 'ghost')), 'with no record made for it');
+
+    assertEq([onDisk(r, 'holder'), onDisk(r, 'asker')], before, 'and both records are as they were');
+  } finally { clean(r); }
+}
+
+console.log('# plan CLI: a flag given without its value is an error');
+{
+  const r = root();
+  try {
+    writePlan(r, 'faster-checkout');
+    reconcile(r, { sessionId: 'sid-v', name: 'lead' });
+    const script = fileURLToPath(new URL('./chat-record.mjs', import.meta.url));
+    const run = (...args) => spawnSync(process.execPath, [script, '--root', r, ...args], { encoding: 'utf8' });
+    const before = onDisk(r, 'lead');
+    for (const [args, line] of [
+      [['--set-plan'], '--set-plan: --set-plan needs a value'],
+      [['--set-plan', 'faster-checkout', '--chat'], '--set-plan: --chat needs a value'],
+      [['--set-plan', 'faster-checkout'], '--set-plan requires --chat'],
+      [['--clear-plan', '--chat'], '--clear-plan: --chat needs a value'],
+      [['--clear-plan'], '--clear-plan requires --chat'],
+    ]) {
+      const res = run(...args);
+      assertEq([res.status, res.stdout, res.stderr], [2, '', `chat-record: ${line}\n`], `${args.join(' ')} is refused`);
+    }
+    assertEq(onDisk(r, 'lead'), before, 'and the record is as it was');
+
+    // What --help prints: the two command lines, beside the others.
+    const help = spawnSync(process.execPath, [script, '--help'], { encoding: 'utf8' });
+    assertEq([help.status, help.stderr], [0, ''], '--help exits 0');
+    assert(/^Usage:\n/.test(help.stdout) && /--set-plan +<topic> --chat <n>/m.test(help.stdout) && /--clear-plan +--chat <n>/m.test(help.stdout),
+      `the usage names both modes: ${help.stdout}`);
+
+    const set = parseArgs(['node', 's', '--set-plan', 'faster-checkout', '--chat', 'lead']);
+    assertEq([set.mode, set.plan, set.chat], ['set-plan', 'faster-checkout', 'lead'], '--set-plan parses with its topic and chat');
+    const clear = parseArgs(['node', 's', '--clear-plan', '--chat', 'lead']);
+    assertEq([clear.mode, clear.chat], ['clear-plan', 'lead'], '--clear-plan parses with its chat');
+    throwsSaying(() => parseArgs(['node', 's']), '--set-plan <topic>', "the 'is required' message names the plan modes");
+  } finally { clean(r); }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

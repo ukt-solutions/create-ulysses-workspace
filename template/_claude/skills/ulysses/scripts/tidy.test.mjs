@@ -320,6 +320,37 @@ console.log('# chat records and notes');
   check('and nothing else', existsSync(join(chats, 'closed/deep/research.md')) && existsSync(join(chats, 'working/plan.md')) && existsSync(join(root, 'workspace.json')) && done.refused.length === 2, done);
 }
 
+console.log('# a chat that leads a plan is not finished');
+{
+  const { root } = workspace();
+  const chats = join(root, 'workspace-scratchpad/chats');
+  record(root, 'lead-bare', { plan: 'faster-checkout' });
+  record(root, 'leading', { plan: 'gift-notes' });
+  record(root, 'released');
+  write(root, 'workspace-scratchpad/chats/leading/plan-notes.md');
+  write(root, 'workspace-scratchpad/chats/leading/deep/research.md');
+  write(root, 'workspace-scratchpad/chats/closed/old.md');
+  const r = await scan(root, deps());
+  check('finished: a record that leads a plan holds something, so only the others are offered', JSON.stringify(ids(r.finished)) === '["record:released"]', r.finished);
+  check('old notes: the folder of a chat that leads a plan is left alone, like one with an open task', JSON.stringify(ids(r.notes)) === '["note:closed/old.md"]', r.notes);
+
+  const done = await apply(root, ['record:lead-bare', 'note:leading/plan-notes.md'], deps());
+  check('and --apply refuses both', done.done.length === 0 && done.refused.length === 2 && done.refused.every((x) => /not on the list/.test(x.reason))
+    && existsSync(join(chats, 'lead-bare.json')) && existsSync(join(chats, 'leading', 'plan-notes.md')), done);
+
+  // Released, they are finished work again.
+  for (const chat of ['lead-bare', 'leading']) {
+    const file = join(chats, `${chat}.json`);
+    const rec = JSON.parse(readFileSync(file, 'utf8'));
+    delete rec.plan;
+    writeFileSync(file, JSON.stringify(rec));
+  }
+  const after = await scan(root, deps());
+  check('once the plan is released, the record and the notes are on the lists again',
+    ids(after.finished).join() === 'record:lead-bare,record:released'
+      && ids(after.notes).join() === 'note:closed/old.md,note:leading/deep/research.md,note:leading/plan-notes.md', after);
+}
+
 console.log('# where it runs');
 {
   const { root } = workspace();

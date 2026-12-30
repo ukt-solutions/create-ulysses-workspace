@@ -2,7 +2,7 @@
 
 Work in a workspace has one lifecycle: the **task**. A task is one tracker issue, one branch, one worktree per repo the work touches, and a chat that stays at the workspace root. There is no folder to create and no tracker file to keep. The issue, the branch and the chat's record are the entire state.
 
-This chapter explains what a task is, where it lives on disk, how several run at once, how one stays a single unit of work across repositories, and what became of the sessions earlier versions had.
+This chapter explains what a task is, where it lives on disk, how several run at once, how one stays a single unit of work across repositories, how work that takes several can be led from a plan, and what became of the sessions earlier versions had.
 
 ---
 
@@ -80,6 +80,16 @@ The record lists the chat's open tasks. A task that touches two repositories is 
 The drawer holds what is not ready for the team: designs, plans, goal artifacts, braindumps and research, written by `/braindump`, `/handoff` and the skills that draft specs. Nothing there is committed, because the drawer is gitignored. At completion, `/complete-work` lists the drawer and asks what deserves to move into `workspace-context/`.
 
 Both are machine-local. The SessionStart hook injects two lines into every chat, so skills never have to guess either: `Chat record: {chat}` names the record, and `Workspace root: {path}` anchors the launcher. And because a drawer belongs to one chat on one machine, nothing in it reaches another chat by itself. Whatever the next chat needs in order to continue a task — or a teammate on another machine — goes on the issue as a comment.
+
+## Leading From a Plan
+
+An outcome that takes several tasks, or several chats, can be led from a written plan. One chat runs `/lead`. It keeps the plan, hands out the work and checks the result. It does not do the work itself. Each piece is still a task, with its issue, branch and worktree.
+
+The plan is one file at `workspace-scratchpad/plans/{topic}.md`. [Chapter 6](06-skills.md#lead) says what it holds. It sits outside the chat's drawer because it is not the chat's. A drawer is named after its chat and moves when the chat is renamed. A plan outlives that name, and it can pass to another chat, which has to find it where it was left.
+
+One chat holds a plan at a time. The chat's record carries the topic, as `plan`: `chat-record.mjs --set-plan` records the lead and `--clear-plan` releases it ([Chapter 7](07-hooks-and-scripts.md#chat-recordmjs)). A second chat that asks for a plan already held is refused, and told which chat holds it. So a plan changes hands in two steps, and only on the operator's decision. The chat that holds it brings the plan up to date and releases it. Then the operator runs `/lead {topic}` in the new chat, which takes the lead. The new chat starts from the plan alone, so anything it needs has to be in the plan. To close a plan, the lead records what is left on the issues, confirms that the work is merged, checks with `/maintenance tidy` for leftover worktrees, releases the plan and proposes archiving the chat.
+
+Every session start points the lead back to its plan. One line after `Chat record:` gives the plan's path and tells the chat to read it before acting. Claude Code runs the same hook again after each compaction. There the line says the plan may have changed since the summary was written. The summary describes an earlier state of the chat. The plan is what holds now, so the chat reads it again before it acts.
 
 ## Worktrees
 
@@ -187,4 +197,5 @@ The rule that holds it together: a migration only ever touches the workspace it 
 - Multi-repo tasks share one branch name across all repos for traceability, and their pull requests are opened and merged together by `/complete-work`, the workspace repo's last. A repo can join a task that is already running.
 - A task merges into each repo's default branch unless its record entry names another base, such as an integration branch.
 - Parallel tasks run in separate worktrees, in one chat or several, without conflict.
+- Work that takes several tasks or chats can be led from a plan at `workspace-scratchpad/plans/{topic}.md`. One chat holds a plan at a time, and only the operator moves it to another.
 - Sessions from earlier versions are resumed and completed by no skill. `/migrate-sessions` is how each one leaves: finished, archived, or — for an empty shell — removed.

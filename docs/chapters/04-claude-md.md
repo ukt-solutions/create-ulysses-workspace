@@ -12,7 +12,7 @@ When Claude Code starts a conversation in a workspace directory, it reads CLAUDE
 
 The active rules in `.claude/rules/` are loaded alongside CLAUDE.md. Among them is `canonical.md`, generated from the canonical truths. So is the file CLAUDE.md imports with `@`: the index of team-visible context. `CLAUDE.local.md`, when present, adds your personal index. Together, these form the "always-loaded" context that Claude has on every turn — before any conversation happens, before any skill is invoked.
 
-A rule is part of that cost only if it has no `paths:` frontmatter. A rule that declares `paths:` loads when a file matching one of its globs is read, and costs nothing until then. Skills work the same way at a finer grain: a skill's one-line description is always in context, so Claude knows the skill exists, but its body is read only when it is invoked. When you invoke `/start-work`, Claude reads the skill file at that moment, from the `ulysses` plugin that holds all fifteen. When the skill completes, its instructions are no longer actively loaded. This keeps the always-loaded footprint small.
+A rule is part of that cost only if it has no `paths:` frontmatter. A rule that declares `paths:` loads when a file matching one of its globs is read, and costs nothing until then. Skills work the same way at a finer grain: a skill's one-line description is always in context, so Claude knows the skill exists, but its body is read only when it is invoked. When you invoke `/start-work`, Claude reads the skill file at that moment, from the `ulysses` plugin that holds all sixteen. When the skill completes, its instructions are no longer actively loaded. This keeps the always-loaded footprint small.
 
 ## Structure
 
@@ -41,6 +41,7 @@ Config lives in `workspace.json` — read it when a skill needs a value.
 ## Skills
 - `/workspace-init` — first-time workspace setup (clone repos, install template, activate rules)
 - `/start-work [issue|handoff|blank]` — start a task, or resume one this chat already has
+- `/lead [topic]` — lead work across tasks or chats from a written plan
 - `/handoff [name]` — save workstream state
 - `/braindump [name]` — capture discussion/reasoning
 - `/aside [--quick] <thought>` — capture a drive-by idea without interrupting current work
@@ -51,7 +52,7 @@ Config lives in `workspace.json` — read it when a skill needs a value.
 - `/setup-tracker` — wire this workspace to an issue tracker (GitHub Issues shipped; others pluggable)
 - `/maintenance [audit|cleanup|tidy]` — scripted health audit and cleanup
 - `/context-placement` — decide where durable content belongs and what each destination costs before writing it
-- `/goal-driven-work` — run multi-phase autonomous work under `/goal` with phase artifacts and agent-team dispatch
+- `/goal-driven-work` — run multi-phase autonomous work under `/goal`
 - `/migrate-sessions` — drain the work sessions left over from the old session lifecycle
 - `/build-docs-site` — build a comprehensive Docusaurus documentation site for a project
 
@@ -80,7 +81,7 @@ Each section has a purpose:
 
 **Team Knowledge** imports one file. `@workspace-context/index.md` lists every file under `workspace-context/shared/`, one line each — the canonical files first, then the team-visible working documents — so Claude knows what exists. The working documents are never loaded as content; they are read on demand. The canonical truths themselves need no import: every file in `workspace-context/shared/locked/` is generated, verbatim, into the rule `.claude/rules/canonical.md`, read on every turn. Both files are generated from what is on disk — [Chapter 3](03-workspace-context.md) explains how. A workspace with a large repo may have a second line here, `@CODEBASE.md`, the code map described below.
 
-**Skills** lists the available workflow commands — all fifteen the template ships, each with a one-line summary. They are the `ulysses` plugin's skills, listed by their bare names; each also answers to its namespaced name, as in `/ulysses:start-work` ([Chapter 6](06-skills.md)). This serves as both documentation for you and a reference for Claude to know what skills exist.
+**Skills** lists the available workflow commands — all sixteen the template ships, each with a one-line summary. They are the `ulysses` plugin's skills, listed by their bare names; each also answers to its namespaced name, as in `/ulysses:start-work` ([Chapter 6](06-skills.md)). This serves as both documentation for you and a reference for Claude to know what skills exist.
 
 **Compact Instructions** tells Claude what to carry through an auto-compaction and what to drop. It ends by naming what survives compaction because it is on disk: files in `workspace-context/` or the task's chat drawer, and any `design-*.md` or `plan-*.md` in them.
 

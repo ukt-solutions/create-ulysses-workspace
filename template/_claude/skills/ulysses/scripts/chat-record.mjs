@@ -4,8 +4,8 @@
 // The framework assumed one task spanning many chats and built a folder and a
 // tracker file around it. Practice is one chat spanning many tasks (gh:132).
 // The durable per-chat state is small — a declared scope, the concerns it
-// subscribes to, and the tasks currently open under it — and it is
-// machine-local, because chats are.
+// subscribes to, the tasks currently open under it, and the plan the chat
+// leads — and it is machine-local, because chats are.
 //
 // Keyed on sessionId, filed under the chat name. Claude Code lets a session be
 // renamed at any time, so a record keyed only by name is orphaned by a rename
@@ -14,7 +14,8 @@
 // reconcile() renames it when the chat's name changes.
 //
 // Lives in workspace-scratchpad/ because it is machine-local and regenerable —
-// losing it costs one re-declaration of scope, not the work.
+// losing it costs a re-declaration of scope and of the plan a chat leads, not
+// the work.
 //
 // Usage:
 //   node chat-record.mjs --root <dir> --list
@@ -24,6 +25,8 @@
 //   node chat-record.mjs --root <dir> --owner <work-item>
 //   node chat-record.mjs --root <dir> --add-task    --chat <n> --branch <b> [--repo <r>] [--work-item <id>] [--base <b>]
 //   node chat-record.mjs --root <dir> --remove-task --chat <n> (--work-item <id> [--branch <b>] | --branch <b>) [--repo <r>]
+//   node chat-record.mjs --root <dir> --set-plan    <topic> --chat <n>
+//   node chat-record.mjs --root <dir> --clear-plan  --chat <n>
 //
 // --base names the branch the task merges into in that repo, when it is not
 // the repo's default (gh:313): an integration branch. /complete-work rebases
@@ -46,6 +49,15 @@
 // from repo to base when any entry has one — and nothing with exit 1 when no
 // record lists it: /start-work uses it to offer adopting a task another chat
 // started (gh:188).
+//
+// --set-plan / --clear-plan record which plan a chat leads (/lead), as `plan`
+// on the record: the topic of workspace-scratchpad/plans/{topic}.md. A chat
+// leads one plan, and a plan has one chat. --set-plan reports `action`: "set" |
+// "unchanged" when the chat already leads it. It refuses, and writes nothing,
+// when another chat leads the plan — it has to be released there with
+// --clear-plan first, which is the operator's decision — or when this chat
+// leads another. --clear-plan reports "cleared", with the topic it took off
+// as `plan`, or "unchanged" with `plan: null`.
 
 import {
   readFileSync, writeFileSync, existsSync, mkdirSync,
@@ -65,6 +77,7 @@ function isMainModule(metaUrl) {
 }
 
 const CHATS_DIR = join('workspace-scratchpad', 'chats');
+const PLANS_DIR = join('workspace-scratchpad', 'plans');
 
 function chatsDir(root) {
   return join(resolve(root), CHATS_DIR);
@@ -126,12 +139,16 @@ function listRecords(root) {
  *
  * - A record whose `sessionId` matches but whose filename does not is renamed:
  *   the chat was renamed, and the state follows it.
+ * - `cleared` says the chat was just cleared: Claude Code gave it a new
+ *   session id and left its name, so the record filed under that name is this
+ *   chat's own and goes on under the new id, instead of an empty one
+ *   replacing it.
  * - A record with no matching live session is stale. When `liveSessionIds` is
  *   supplied it is pruned; when it is not, pruning is skipped entirely rather
  *   than guessed at — deleting state on incomplete information is worse than
  *   leaving it.
  */
-function reconcile(root, { sessionId, name, liveSessionIds = null } = {}) {
+function reconcile(root, { sessionId, name, liveSessionIds = null, cleared = false } = {}) {
   if (!sessionId || !name) throw new Error('reconcile: sessionId and name are required');
   const result = { renamed: null, created: false, pruned: [] };
 
@@ -155,8 +172,9 @@ function reconcile(root, { sessionId, name, liveSessionIds = null } = {}) {
 
     result.renamed = { from: oldName, to: name };
   } else if (!mine) {
-    writeRecord(root, emptyRecord(name, sessionId));
-    result.created = true;
+    const former = cleared ? readRecord(root, name) : null;
+    writeRecord(root, former ? { ...former, chat: name, sessionId } : emptyRecord(name, sessionId));
+    result.created = !former;
   }
 
   if (Array.isArray(liveSessionIds)) {
@@ -334,8 +352,58 @@ function setScope(root, chatName, { epic = null, labels = [], paths = [] } = {})
   return rec;
 }
 
+// A chat that leads a plan (/lead) records its topic as `plan`. The plan is a
+// file of its own, outside the drawer: a drawer moves when its chat is
+// renamed, and a plan can pass to another chat. A chat leads one plan and a
+// plan has one chat, so taking one that is led is refused and writes nothing.
+// Whether it changes hands is the operator's decision, not a script's.
+//
+// A topic is lower case letters and digits, separated by "." or "-": no path
+// separator, "..", space, quote, newline or upper case reaches a file name.
+function planPath(root, topic) {
+  return join(resolve(root), PLANS_DIR, `${topic}.md`);
+}
+
+function isPlanTopic(value) {
+  return typeof value === 'string' && /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(value);
+}
+
+function setPlan(root, chatName, topic) {
+  if (!isPlanTopic(topic)) throw new Error(`setPlan: "${String(topic)}" is not a plan topic`);
+  const rec = readRecord(root, chatName);
+  if (!rec) throw new Error(`setPlan: no chat record for "${chatName}"`);
+  const path = planPath(root, topic);
+  if (!existsSync(path)) throw new Error(`setPlan: no plan at ${path}`);
+  const holder = listRecords(root).find((r) => r.chat !== rec.chat && r.plan === topic);
+  if (holder) {
+    throw new Error(`setPlan: the plan "${topic}" is led by the chat "${holder.chat}". `
+      + 'It has to be released there with --clear-plan first; that is the operator\'s decision');
+  }
+  const current = rec.plan || null;
+  if (current === topic) return { record: rec, action: 'unchanged' };
+  if (current) {
+    throw new Error(`setPlan: the chat "${chatName}" already leads the plan "${current}". Release it with --clear-plan first`);
+  }
+  rec.plan = topic;
+  writeRecord(root, rec);
+  return { record: rec, action: 'set' };
+}
+
+function clearPlan(root, chatName) {
+  const rec = readRecord(root, chatName);
+  if (!rec) throw new Error(`clearPlan: no chat record for "${chatName}"`);
+  const plan = rec.plan || null;
+  if (plan === null) return { record: rec, action: 'unchanged', plan };
+  delete rec.plan;
+  writeRecord(root, rec);
+  return { record: rec, action: 'cleared', plan };
+}
+
 function parseArgs(argv) {
-  const args = { root: '.', mode: null, chat: null, sessionId: null, name: null, workItem: null, branch: null, repo: null, base: null };
+  const args = {
+    root: '.', mode: null, chat: null, sessionId: null, name: null, workItem: null, branch: null, repo: null, base: null,
+    plan: null,
+  };
   const rest = argv.slice(2);
   for (let i = 0; i < rest.length; i += 1) {
     const a = rest[i];
@@ -347,6 +415,8 @@ function parseArgs(argv) {
     if (a === '--owner') { args.mode = 'owner'; args.workItem = rest[++i]; continue; }
     if (a === '--add-task') { args.mode = 'add-task'; continue; }
     if (a === '--remove-task') { args.mode = 'remove-task'; continue; }
+    if (a === '--set-plan') { args.mode = 'set-plan'; args.plan = rest[++i]; continue; }
+    if (a === '--clear-plan') { args.mode = 'clear-plan'; continue; }
     if (a === '--chat') { args.chat = rest[++i]; continue; }
     if (a === '--work-item') { args.workItem = rest[++i]; continue; }
     if (a === '--branch') { args.branch = rest[++i]; continue; }
@@ -356,7 +426,10 @@ function parseArgs(argv) {
     if (a === '--name') { args.name = rest[++i]; continue; }
     throw new Error(`unknown argument: ${a}`);
   }
-  if (!args.mode) throw new Error('one of --list, --read <chat>, --reconcile, --whoami, --owner <work-item> is required');
+  if (!args.mode) {
+    throw new Error('one of --list, --read <chat>, --reconcile, --whoami, --owner <work-item>, '
+      + '--add-task, --remove-task, --set-plan <topic>, --clear-plan is required');
+  }
   if (args.mode === 'owner' && !args.workItem) {
     throw new Error('--owner requires a work item');
   }
@@ -378,6 +451,17 @@ function parseArgs(argv) {
   }
   if (args.mode === 'remove-task' && (!args.chat || (!args.workItem && !args.branch))) {
     throw new Error('--remove-task requires --chat and --work-item or --branch');
+  }
+  // --set-plan with no topic, or either of the two with no --chat, is refused
+  // the same way: by the name of the flag.
+  if (args.mode === 'set-plan') {
+    if (args.plan === undefined) throw new Error('--set-plan: --set-plan needs a value');
+    if (args.chat === undefined) throw new Error('--set-plan: --chat needs a value');
+    if (!args.chat) throw new Error('--set-plan requires --chat');
+  }
+  if (args.mode === 'clear-plan') {
+    if (args.chat === undefined) throw new Error('--clear-plan: --chat needs a value');
+    if (!args.chat) throw new Error('--clear-plan requires --chat');
   }
   return args;
 }
@@ -421,7 +505,9 @@ function main() {
       ].filter(([, v]) => v !== null).map(([flag, v]) => `${flag} ${JSON.stringify(v)}`).join(' ');
       process.stderr.write(`chat-record: nothing removed: no task of chat "${args.chat}" matches ${given}\n`);
     }
-  } else out = reconcile(args.root, { sessionId: args.sessionId, name: args.name });
+  } else if (args.mode === 'set-plan') out = setPlan(args.root, args.chat, args.plan);
+  else if (args.mode === 'clear-plan') out = clearPlan(args.root, args.chat);
+  else out = reconcile(args.root, { sessionId: args.sessionId, name: args.name });
   process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
 }
 
@@ -439,4 +525,5 @@ export {
   recordPath, drawerPath, emptyRecord, readRecord, writeRecord,
   listRecords, reconcile, parseArgs, readSessionRegistry, resolveChatName,
   addTask, removeTask, setScope, whoami, findOwner, CHATS_DIR,
+  PLANS_DIR, planPath, isPlanTopic, setPlan, clearPlan,
 };
